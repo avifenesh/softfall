@@ -1,0 +1,13 @@
+{
+  "uuid": "softfall@avifenesh",
+  "name": "Softfall",
+  "description": "Tell your computer what to do and watch it happen.",
+  "shell-version": [
+    "48",
+    "49",
+    "50"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.softfall",
+  "url": "https://github.com/avifenesh/softfall",
+  "version": 1
+}

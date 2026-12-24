@@ -1,0 +1,377 @@
+"""Turn speech into actions while it is still arriving.
+
+feed() gets the whole utterance so far, again and again. It returns only what has
+become safe to do. Opening, focusing, scrolling and clicking a uniquely named
+control start on partial speech. Typing waits for the end of its clause. Anything
+that is not a plain command is left for the planner when the utterance ends.
+"""
+
+import re
+import sys
+from dataclasses import dataclass, field
+
+MAC = sys.platform == "darwin"
+CMD = "Super_L" if MAC else "Control_L"  # the key that shortcuts use
+FILLER = r"(?:(?:um+|uh+|please|okay|ok|so|now|just|hey|hi|softfall|can you|could you|would you|will you|i want you to|i need you to|i'd like you to|let's|go ahead and|and|then|also)\b[\s,.]*)*"
+VERB = (
+    r"(?:open(?: up)?|launch|start|switch (?:over )?to|focus(?: on)?|bring up|"
+    r"scroll|click(?: on)?|press|tap(?: on)?|hit|select|choose|toggle|check|"
+    r"type|write|enter|dictate|"
+    r"close|minimi[sz]e|undo|redo|copy|paste|cut|save|go to|go back|search for|search|"
+    r"show me|point (?:to|at)|where is|where's)"
+)
+# A new clause starts at a joiner followed by a verb, so commas inside dictated text stay put.
+JOIN = re.compile(
+    rf"(?:[,.;!?]+\s*|\s+)(?:(?:and then|and|then|after that)\b[\s,]*){FILLER}(?={VERB}\b)|[,.;!?]+\s+{FILLER}(?={VERB}\b)",
+    re.IGNORECASE,
+)
+HEAD = re.compile(rf"^{FILLER}({VERB})\b[\s,]*(.*)$", re.IGNORECASE | re.DOTALL)
+STOP = {"stop", "stop watching", "cancel", "never mind", "nevermind", "wait", "hold on", "stop it", "stop that", "no stop", "no", "pause"}
+NOW = STOP - {"no", "wait", "pause"}  # these end what is under way even before the sentence is over
+CLOSE = {"go to sleep", "stop listening", "close softfall", "goodbye softfall", "that's all", "that is all"}
+CLEAR = re.compile(r"(?:clear|remove|hide|erase|wipe)(?: away)? (?:the |all |your |my |those |these |that |all the )*(?:drawings?|marks?|notes?|circles?|arrows?|annotations?|box(?:es)?)(?: (?:on|from|off) (?:the |my )?screen)?")
+UNMUTE = {"unmute", "unmute yourself", "listen again", "unmute the microphone", "unmute the mic"}
+MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your microphone", "mute the orb", "mute softfall"}
+# Work or money may be lost, so these need a yes.
+LOSES = re.compile(
+    r"\b(?:close|quit|exit(?! full)|force quit|end task|kill|terminate|delete|remove|erase|discard|don['’]t save|empty|uninstall|format (?:disk|drive|volume|partition)|replace all|"
+    r"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart)\b",
+    re.IGNORECASE,
+)
+# Hard to take back, but clear once asked for. These wait a moment, so they can be cancelled.
+RISKY = re.compile(r"\b(?:send|publish|post|submit|unsubscribe)\b", re.IGNORECASE)
+TERMINAL = re.compile(r"terminal|console|ptyxis|iterm|ghostty|kitty|alacritty|wezterm|warp", re.IGNORECASE)
+CHAT = re.compile(r"messages|slack|discord|telegram|signal|whatsapp|mail", re.IGNORECASE)
+ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|perplexity|notion|teams|zoom|linear", re.IGNORECASE)
+BROWSER = re.compile(r"chrom|firefox|safari|brave|edge|vivaldi|opera|\bzen\b|\barc\b", re.IGNORECASE)
+# A recognizer writes "Yeah." for coughs, noise and sometimes for "no", so that word alone is not a yes.
+YES = re.compile(r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*")
+# How the speech models write "close it" and "delete it" when they get them wrong. Only an answer to that question may sound like this.
+SOUNDS = {
+    "close it": re.compile(r"(?:close[ds]?|clothes?|clothing) (?:it|eat|that|this)(?: (?:please|now))*|closes"),
+    "delete it": re.compile(r"deleted? (?:it|eat|that|this)(?: (?:please|now))*|deleted"),
+}
+# "write Dana as the name, put ... in the message, and send it" fills in a form. Only the planner can do that.
+FORM = re.compile(
+    r"\bas (?:the|my|a|an) \w|\b(?:in|into|under|on|to) the (?:[\w-]+ ){0,3}(?:field|box|form|cell|column|row|window|page|document)\b|"
+    r"[,.;]\s+(?:and |then )*(?:put|fill|set|add)\b.*\b(?:in|into|as|to) (?:the|my)\b|(?:,|\band\b|\bthen\b)\s+(?:send|submit|post) (?:it|that|this|the \w+)[.!]?$",
+    re.IGNORECASE,
+)
+# In "type into the terminal", "type it here" or "type what I said" these are not the words to type.
+NOT_WORDS = re.compile(r"\b(?:in|into|inside|on|onto|to|at|out|here|u+h+|u+m+|er+m*)\b|^(?:it|that|this|what|something|the same|again|my|a|an|some)\b", re.IGNORECASE)
+WRITE = re.compile(r"\b(?:type|write|dictate|reply|answer|draft|compose)\b", re.IGNORECASE)
+# Says where, but not yet what.
+WHERE_ONLY = re.compile(r"(?:type|write|enter|dictate)(?: (?:in|into|inside|on|to|at)(?: (?:the|my|this|that))?(?: \w+){1,2}| (?:here|there|something|it|this|that))?")
+hold_words, ask_words = [], []  # more words that wait or need a yes, from the settings
+
+
+def bare(text):
+    """An order without what people say around it: "okay stop please" is "stop"."""
+    return re.sub(r"(?: (?:please|now|softfall))+$", "", re.sub(rf"^{FILLER}", "", norm(text)))
+
+
+def agrees(text, answer=""):
+    """Is this a yes to a question that asked for these words?"""
+    said = bare(text)
+    return any(YES.fullmatch(x) for x in (norm(text), said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
+
+
+def has(words, name):
+    return any(re.search(rf"\b{re.escape(w)}\b", name, re.IGNORECASE) for w in words)
+
+
+def closes(keys):
+    """Does this shortcut close something?"""
+    mods, key = set(keys[:-1]), keys[-1].lower()
+    return key in ("w", "q") and CMD in mods or key == "q" and "Super_L" in mods or key == "f4" and "Alt_L" in mods
+
+
+def danger(kind, what, app="", words=""):
+    """What an action needs first: "ask" for a yes, "wait" for a moment to cancel, or "" for nothing.
+
+    It looks at what is about to happen, not at how it was asked for, so a misheard word is caught too.
+    """
+    if kind == "click":
+        if has(ask_words, what):
+            return "ask"
+        # A browser brings a closed tab back.
+        if LOSES.search(what) and not (norm(what) in ("close", "close tab") and BROWSER.search(app) and "tab" in norm(words).split()):
+            return "ask"
+        return "wait" if RISKY.search(what) or has(hold_words, what) else ""
+    if kind == "key":
+        keys = what.split("+")
+        if closes(keys):
+            tab = keys[-1].lower() == "w" and len(keys) == 2 and BROWSER.search(app) and "tab" in norm(words).split()
+            return "" if tab else "ask"
+        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\"):
+            return "ask"  # ends what runs there
+        if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
+            return "ask"
+        # Return can run a command or send a message.
+        return "wait" if keys[-1] == "Return" and (TERMINAL.search(app) or CHAT.search(app)) else ""
+    if kind == "drag":
+        return "ask" if re.search(r"\b(?:trash|bin|delete|remove)\b", what, re.IGNORECASE) else ""
+    if kind == "type" and "\n" in what.strip() and TERMINAL.search(app):
+        return "wait"  # a plain shell runs every line
+    return ""
+
+
+def line_break(app):
+    """The keys for a new line inside text. Return alone sends the first half in chats, terminals and many web pages."""
+    if TERMINAL.search(app):
+        return ("Control_L", "j")  # a new line for the agents that run there, in every terminal
+    return ("Shift_L", "Return") if CHAT.search(app) or BROWSER.search(app) or ASSISTANT.search(app) else ("Return",)
+
+
+KEYS = {
+    "enter": "Return", "return": "Return", "escape": "Escape", "tab": "Tab", "space": "space", "backspace": "BackSpace",
+    "delete": "Delete", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End",
+    "page up": "Page_Up", "page down": "Page_Down",
+}
+MODS = {"control": "Control_L", "ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L", "command": "Super_L", "cmd": "Super_L", "option": "Alt_L"}
+ALIAS = {
+    "browser": ("safari",) * MAC + ("firefox", "google chrome", "chrome", "chromium", "brave"),
+    "chrome": ("google chrome",),
+    "settings": ("system settings",),
+    "terminal": ("terminal", "ptyxis", "console", "ghostty", "kitty", "alacritty"),
+    "files": ("files", "nautilus", "finder"),
+    "file manager": ("files", "nautilus", "finder"),
+    "notepad": ("text editor", "textedit"),
+    "editor": ("text editor", "textedit"),
+    "text editor": ("textedit",),
+}
+
+
+@dataclass(frozen=True)
+class Act:
+    kind: str
+    arg: str = ""
+    keys: tuple = ()
+    amount: float = 1.0
+
+
+@dataclass
+class World:
+    apps: dict = field(default_factory=dict)  # spoken name -> desktop id
+    controls: list = field(default_factory=list)  # names in the focused window
+
+
+def norm(text):
+    return " ".join(re.findall(r"[\w'+]+", text.casefold()))
+
+
+def plain(name):
+    return re.sub(r"^(?:the|my|a|an)\s+", "", norm(name))
+
+
+def app_for(name, apps, closed):
+    name = re.sub(r"\s+(?:app|application|window|program)$", "", plain(name))
+    if not name:
+        return None
+    for option in (name, *ALIAS.get(name, ())):
+        if option in apps:
+            # "text" must wait while "text editor" is still possible.
+            if closed or not any(other.startswith(option + " ") for other in apps):
+                return apps[option]
+            return None
+    if closed:
+        hits = {i for other, i in apps.items() if name in other.split() or other.endswith(" " + name) or other.startswith(name + " ")}
+        if len(hits) == 1:
+            return hits.pop()
+    return None
+
+
+def control_for(name, controls, closed):
+    want = plain(name)
+    short = re.sub(r"\s+(?:button|link|tab|menu|icon|checkbox|check box|item|option|field)$", "", want)
+    names = {}
+    for c in controls:
+        names.setdefault(norm(c), c)
+    for option in (want, short):
+        if option and option in names:
+            if closed or option != want or not any(o.startswith(option + " ") for o in names):
+                return names[option]
+            return None
+    if closed and len(short) > 2:
+        hits = [n for n in names if n.startswith(short + " ") or n.endswith(" " + short)]
+        if len(hits) == 1:
+            return names[hits[0]]
+    return None
+
+
+def keys_for(text):
+    words = norm(text).replace("+", " ").split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    if words[-1:] == ["key"]:
+        words = words[:-1]
+    mods = []
+    while words and words[0] in MODS:
+        mods.append(MODS[words.pop(0)])
+    rest = " ".join(words)
+    if rest in KEYS:
+        return (*mods, KEYS[rest])
+    if mods and len(rest) == 1:
+        return (*mods, rest)
+    return None
+
+
+def split(text):
+    return [c.strip() for c in JOIN.split(text.strip()) if c and c.strip()]
+
+
+class Intent:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.done = []  # one entry per clause already handled
+        self.said = []  # what each of those clauses said when it was handled
+        self.last = {}
+        self.stuck = False
+
+    def feed(self, text, final, world):
+        """Return (actions, rest). rest is for the planner, and only when final."""
+        whole = norm(text)
+        # "Stop" may be the beginning of "stop the timer", so it counts once the sentence is over.
+        for act, said in ((Act("stop"), whole in STOP or bare(text) in STOP), (Act("close"), whole in CLOSE), (Act("clear"), CLEAR.fullmatch(re.sub(rf"^{FILLER}", "", whole))), (Act("mute", "on"), whole in MUTE), (Act("mute", "off"), whole in UNMUTE)):
+            if said:
+                self.reset()
+                return [act] if final else [], ""
+        clauses = split(text)
+        out = []
+        for i, clause in enumerate(clauses):
+            closed = final or i < len(clauses) - 1
+            if i < len(self.done):
+                out += self.extend(i, clause)
+                continue
+            # "Open the calculator and work out 3 times 4, then scroll down": the middle is nobody's yet.
+            self.stuck = self.stuck or bool(i and self.tail(clauses[i - 1]))
+            if self.stuck:
+                break
+            act = self.match(clause, closed, world)
+            if act is None:
+                self.stuck = closed
+                break
+            # Partial text wobbles, so an early action needs the same answer twice.
+            if not closed and self.last.get(i) != act:
+                self.last[i] = act
+                break
+            self.done.append(act)
+            self.said.append(clause)
+            out.append(act)
+            # What follows depends on the window this opens, so later clauses wait for a new look.
+            if act.kind in ("open", "click"):
+                break
+        return out, self.left(text) if final and (self.stuck or len(clauses) == len(self.done)) else ""
+
+    def left(self, text):
+        """What the utterance asks for beyond the clauses already handled."""
+        clauses, n = split(text), len(self.done)
+        tail = self.tail(clauses[n - 1]) if 0 < n <= len(clauses) else ""
+        return ", then ".join([tail] * bool(tail) + clauses[n:])
+
+    def beyond(self, text, world):
+        """True once half a sentence is clearly more than a plain command, so the planner can start on it.
+
+        The newest words are often misheard until more follow, and a question about "put the word bad"
+        only delays the one about "put the word banana in the", so it takes a few words to begin.
+        """
+        clauses, n = split(text), len(self.done)
+        if len(self.left(text).split()) < 7:
+            return False
+        return self.stuck or n >= len(clauses) or self.match(clauses[n], True, world) is None
+
+    def tail(self, clause):
+        """ "Open the calculator and work out..." opened early. Return what came after."""
+        before = norm(self.said[-1]).split()
+        words = clause.split()
+        if self.done[-1].kind == "type" or [norm(w) for w in words[: len(before)]] != before:
+            return ""
+        after = " ".join(words[len(before) :])
+        joined = re.match(r"^[,.;\s]*(?:and then|and|then|to)\s+(.+)$", after, re.IGNORECASE | re.DOTALL)
+        return joined[1].strip() if joined and len(joined[1].split()) > 1 else ""
+
+    def extend(self, i, clause):
+        """Scrolling starts at once. "...to the bottom" may still follow."""
+        act = self.done[i]
+        if act.kind != "scroll" or act.arg.startswith("to "):
+            return []
+        end = re.search(r"\b(?:to|all the way|until) .*?(bottom|end|top|start|beginning)\b", clause, re.IGNORECASE)
+        if not end:
+            return []
+        self.said[i] = clause
+        self.done[i] = Act("scroll", "to top" if end[1].lower() in ("top", "start", "beginning") else "to bottom")
+        return [self.done[i]]
+
+    def match(self, clause, closed, world):
+        m = HEAD.match(clause)
+        if not m:
+            return None
+        verb, arg = norm(m[1]), m[2].strip()
+        bare = arg.rstrip(" .!?,")
+        if verb in ("open", "open up", "launch", "start", "switch to", "switch over to", "focus", "focus on", "bring up"):
+            app = app_for(bare, world.apps, closed)
+            if app:
+                return Act("open", app)
+            if verb.startswith("open") and closed:
+                name = control_for(bare, world.controls, closed)
+                return Act("click", name) if name else None
+            return None
+        if verb == "scroll":
+            way = re.match(r"(?:a (?:bit|little)|slightly|back)?\s*(up|down)\b", bare, re.IGNORECASE)
+            end = re.search(r"\b(bottom|end|top|beginning)\b", bare, re.IGNORECASE)
+            if end:
+                return Act("scroll", "to bottom" if end[1].lower() in ("bottom", "end") else "to top")
+            if way:
+                little = re.search(r"\b(?:bit|little|slightly)\b", bare, re.IGNORECASE)
+                return Act("scroll", way[1].lower(), amount=0.2 if little else 0.5)
+            return Act("scroll", "down", amount=0.5) if closed and not bare else None
+        if verb in ("press", "hit", "tap", "tap on"):
+            keys = keys_for(bare)
+            if keys:
+                return Act("key", keys=keys)
+        if verb in ("click", "click on", "press", "tap", "tap on", "hit", "select", "choose", "toggle", "check"):
+            name = control_for(bare, world.controls, closed)
+            return Act("click", name) if name else None
+        if verb in ("show me", "point to", "point at", "where is", "where's"):
+            name = control_for(bare, world.controls, closed)
+            return Act("point", name) if name else None
+        if verb in ("type", "write", "enter", "dictate"):
+            if not closed or not arg:
+                return None
+            if re.fullmatch(r"[\"“'].+[\"”'][.]?", arg):
+                return Act("type", dictated(arg))
+            # "type hello there" is dictation. "Write ..." says what to write about, "type into the terminal" says where,
+            # and a long text has an "uh" in it. That takes the whole sentence and a reader.
+            if verb == "write" or FORM.search(arg) or len(arg.split()) > 10 or NOT_WORDS.search(arg):
+                return None
+            return Act("type", dictated(arg))
+        if verb in ("go to",) and closed and re.fullmatch(r"(?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+(?:/\S*)?", bare):
+            return Act("url", re.sub(r"\s?(?:\.| dot )\s?", ".", bare).lower())
+        if closed and not re.sub(r"\b(?:it|that|this|the|file|window|document|tab)\b", "", norm(bare)).strip():
+            tab = "tab" in norm(bare).split()
+            keys = {
+                "undo": (CMD, "z"), "redo": (CMD, "Shift_L", "z"), "copy": (CMD, "c"),
+                "paste": (CMD, "v"), "cut": (CMD, "x"), "save": (CMD, "s"),
+                "go back": (CMD, "bracketleft") if MAC else ("Alt_L", "Left"), "close": (CMD, "w") if tab or MAC else ("Alt_L", "F4"),
+                "minimize": ("Super_L", "m" if MAC else "h"), "minimise": ("Super_L", "m" if MAC else "h"),
+            }.get(verb)
+            if verb == "save":
+                name = control_for("save", world.controls, True)
+                if name:
+                    return Act("click", name)
+            if keys:
+                return Act("key", keys=keys)
+        return None
+
+
+def dictated(text):
+    text = text.strip()
+    quoted = re.fullmatch(r"[\"“'](.+)[\"”'][.]?", text)
+    if quoted:
+        return quoted[1]
+    # Recognizers close every utterance with a period. Keep it only for real sentences.
+    if text.endswith(".") and len(text.split()) < 6 and "." not in text[:-1]:
+        text = text[:-1]
+    return text

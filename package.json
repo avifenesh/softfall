@@ -1,0 +1,45 @@
+{
+  "name": "softfall",
+  "version": "0.4.0",
+  "description": "Tell your computer what to do and watch it happen. A voice orb for Linux and Mac that works with any model.",
+  "license": "MIT",
+  "author": "Avi Fenesh <aviarchi1994@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/avifenesh/softfall.git"
+  },
+  "homepage": "https://github.com/avifenesh/softfall#readme",
+  "bugs": "https://github.com/avifenesh/softfall/issues",
+  "keywords": [
+    "voice",
+    "computer-use",
+    "desktop",
+    "linux",
+    "macos",
+    "gnome",
+    "wayland",
+    "speech",
+    "agent",
+    "mcp"
+  ],
+  "bin": {
+    "softfall": "launch/softfall.js"
+  },
+  "files": [
+    "launch/softfall.js",
+    "softfall/*.py",
+    "softfall/gate.json",
+    "shell/extension.js",
+    "shell/metadata.json",
+    "shell/stylesheet.css",
+    "shell/schemas/*.xml",
+    "softfall.svg"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

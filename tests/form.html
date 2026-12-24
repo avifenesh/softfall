@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Contact us</title>
+<style>body{font:18px system-ui;max-width:560px;margin:60px auto;color:#1c2430}label{display:block;margin:18px 0 6px}input,textarea{font:inherit;width:100%;padding:10px;border:1px solid #b9c2cf;border-radius:8px;box-sizing:border-box}button{font:inherit;margin-top:20px;padding:10px 26px;border:0;border-radius:8px;background:#1d5fd1;color:#fff}</style>
+<h1>Contact us</h1>
+<form onsubmit="document.title='Sent: '+name.value+' / '+message.value;this.innerHTML='<p>Thanks, we got it.</p>';return false">
+<label for="name">Your name</label><input id="name"><label for="message">Message</label><textarea id="message" rows="5"></textarea><button>Send message</button></form>

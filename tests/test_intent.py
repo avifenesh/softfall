@@ -1,0 +1,121 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+from intent import CMD, WHERE_ONLY, YES, Act, Intent, World, danger, line_break
+
+world = World(
+    apps={"text editor": "te", "calculator": "calc", "files": "files", "firefox": "ff", "text tools": "tt", "calendar": "cal"},
+    controls=["Save", "Save As", "Open", "Send", "Main Menu", "Close"],
+)
+
+
+def stream(text, w=world):
+    """Feed word by word, twice each, as a recognizer does. Returns [(words heard, action)] and the rest."""
+    it, words, got = Intent(), text.split(), []
+    for n in range(1, len(words) + 1):
+        for _ in range(2):
+            got += [(n, a) for a in it.feed(" ".join(words[:n]), False, w)[0]]
+    rest = ""
+    while not rest:
+        acts, rest = it.feed(text, True, w)
+        got += [(len(words) + 1, a) for a in acts]
+        if not acts or acts[0].kind == "stop":
+            break
+    return got, rest
+
+
+class Streaming(unittest.TestCase):
+    def test_starts_before_the_sentence_ends(self):
+        got, _ = stream("Open the calculator and then scroll down")
+        self.assertEqual(got[0], (3, Act("open", "calc")))
+        self.assertEqual(got[1][1].kind, "scroll")
+
+    def test_waits_while_a_longer_name_is_possible(self):
+        self.assertEqual(stream("Open text editor please")[0][0][0], 3)
+
+    def test_typing_waits_for_its_clause(self):
+        got, _ = stream("Type hello, world and click close")
+        self.assertEqual([a for _, a in got], [Act("type", "hello, world"), Act("click", "Close")])
+        self.assertGreaterEqual(got[0][0], 5)
+
+    def test_ambiguous_click_waits_for_the_end(self):
+        self.assertEqual(stream("Click save")[0], [(3, Act("click", "Save"))])
+        self.assertEqual(stream("Click save as")[0], [(3, Act("click", "Save As"))])
+
+    def test_scroll_extends(self):
+        got, _ = stream("scroll down to the bottom")
+        self.assertEqual([(n, a.arg) for n, a in got], [(2, "down"), (5, "to bottom")])
+
+    def test_risky_is_marked(self):
+        for what, need in (("Send", "wait"), ("Main Menu", ""), ("Close", "ask"), ("Don’t Save", "ask"), ("Delete chat", "ask"), ("Exit full screen", ""), ("Closed captions", "")):
+            self.assertEqual(danger("click", what), need, what)
+
+    def test_closing_needs_a_yes(self):
+        for text in ("close", "close it", "close the window", "close the tab"):
+            act = stream(text)[0][0][1]
+            self.assertEqual(danger("key", "+".join(act.keys), "kitty", text), "ask", text)
+        self.assertEqual(danger("key", f"{CMD}+w", "Google Chrome", "close the tab"), "")
+        self.assertEqual(danger("key", f"{CMD}+w", "Google Chrome", "close"), "ask")
+        self.assertEqual(danger("key", f"{CMD}+q", "Google Chrome", "close the tab"), "ask")
+        self.assertEqual(danger("key", "Control_L+c", "kitty"), "ask")
+        self.assertEqual(danger("key", f"{CMD}+s", "kitty"), "")
+        self.assertEqual((danger("key", "Return", "kitty"), danger("key", "Return", "Google Chrome")), ("wait", ""))
+
+    def test_a_place_alone_needs_words(self):
+        for text in ("type into the terminal", "write in the text editor", "type here", "type"):
+            self.assertTrue(WHERE_ONLY.fullmatch(text), text)
+        for text in ("type hello there", "write to dana that we moved", "type into the terminal hello and goodbye"):
+            self.assertFalse(WHERE_ONLY.fullmatch(text), text)
+
+    def test_write_needs_a_reader(self):
+        for text in ("Write into kitty because we are moving everything", "Write hello", "Type uh we are moving", "Type into the terminal", "Type into the terminal hello", "Type hello in the terminal", "Type it here", "Type we are moving everything to the new machine because we want it clean"):
+            got, rest = stream(text)
+            self.assertEqual(got, [], text)
+            self.assertTrue(rest, text)
+        self.assertEqual(stream('Type "write it down"')[0][-1][1].arg, "write it down")
+
+    def test_a_line_break_does_not_send(self):
+        for app, keys in (("Slack", ("Shift_L", "Return")), ("Google Chrome", ("Shift_L", "Return")), ("kitty", ("Control_L", "j")), ("Terminal", ("Control_L", "j")), ("TextEdit", ("Return",)), ("Code", ("Return",))):
+            self.assertEqual(line_break(app), keys, app)
+
+    def test_a_yes_is_the_whole_sentence(self):
+        for text in ("yes", "yes please", "yeah close it", "yes do it", "do it", "close it"):
+            self.assertTrue(YES.fullmatch(text), text)
+        for text in ("yeah", "yep", "yeah yeah", "yes i told him", "please", "softfall", "no", "yes but not now", "close", "ok"):
+            self.assertFalse(YES.fullmatch(text), text)
+
+    def test_open_requests_go_to_the_planner(self):
+        got, rest = stream("Write an email to Dana about Friday")
+        self.assertEqual((got, rest), ([], "Write an email to Dana about Friday"))
+        got, rest = stream("Open the calculator and work out fifteen times four")
+        self.assertEqual(got, [(3, Act("open", "calc"))])
+        self.assertEqual(rest, "work out fifteen times four")
+
+    def test_filling_a_form_is_not_dictation(self):
+        for text in ("Write Dana as the name, put the meeting is on Friday in the message, and send it.", "Type Dana in the name field", "Enter Dana as the name and click close"):
+            got, rest = stream(text)
+            self.assertEqual((got, rest.split()[1]), ([], "Dana"), text)
+        self.assertEqual(stream("Type see you soon")[0][-1][1], Act("type", "see you soon"))
+        self.assertEqual(stream("Type I will put it back, and thank you")[0][-1][1].arg, "I will put it back, and thank you")
+
+    def test_plan_keeps_only_what_is_left(self):
+        got, rest = stream("Open the calculator, then go to the hardest puzzle you can find")
+        self.assertEqual([a.kind for _, a in got], ["open"])
+        self.assertEqual(rest, "go to the hardest puzzle you can find")
+
+    def test_stop(self):
+        for text in ("stop", "Okay, stop.", "Hold on."):
+            self.assertEqual(stream(text)[0], [(len(text.split()) + 1, Act("stop"))])  # not before the sentence is over
+        for text in ("Stop the timer in the clock", "Cancel the meeting with Dana", "That's all I know about it"):
+            self.assertEqual(stream(text)[0], [], text)
+        self.assertEqual(stream("no problem at all")[0], [])
+
+    def test_keys(self):
+        self.assertEqual(stream("press control s")[0][0][1].keys, ("Control_L", "s"))
+        self.assertEqual(stream("hit enter")[0][0][1].keys, ("Return",))
+
+
+if __name__ == "__main__":
+    unittest.main()

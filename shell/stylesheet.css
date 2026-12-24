@@ -1,0 +1,28 @@
+.softfall-caption {
+  font-size: 14px;
+  font-weight: 500;
+  color: #f4f5f8;
+  background-color: rgba(18, 19, 24, 0.86);
+  border-radius: 14px;
+  padding: 9px 15px;
+  max-width: 460px;
+}
+.softfall-entry {
+  font-size: 14px;
+  color: #f4f5f8;
+  caret-color: #8fd8ff;
+  background-color: rgba(18, 19, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 18px;
+  padding: 9px 16px;
+  width: 340px;
+}
+.softfall-entry:focus {
+  border-color: rgba(143, 216, 255, 0.55);
+  box-shadow: none;
+}
+.softfall-target {
+  border: 2px solid rgba(143, 216, 255, 0.95);
+  background-color: rgba(143, 216, 255, 0.10);
+  border-radius: 9px;
+}

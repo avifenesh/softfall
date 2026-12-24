@@ -1,0 +1,5 @@
+__pycache__/
+shell/schemas/gschemas.compiled
+mac/build/
+dist/
+target/

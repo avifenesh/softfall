@@ -1,0 +1,50 @@
+#!/bin/bash
+# Make the spoken samples the benchmark plays, with Parlar's local voice.
+set -euo pipefail
+mkdir -p "$HOME/.cache/softfall/wav"
+cd "$HOME/.cache/softfall/wav"
+say() { [ -s "$1.wav" ] || parlard speak --engine local --out "$1.wav" -- "$2" > /dev/null; }
+say calc "Open the calculator."
+say two "Open the calculator and then open the text editor."
+say save "Type hello world and click save."
+say scroll "Scroll down."
+say sum "Work out fifteen times four on the calculator."
+say apple "Put the word apple in the practice window, save it and scroll to the bottom."
+say banana "Put the word banana in the practice window and save it."
+say long "Put the word banana in the practice window, and after that save it, and when all of that is done scroll all the way down to the bottom of the page."
+say tour "I would like to see the calculator now, and once it is open please work out how much twelve times five is."
+say web-go "Go to wikipedia dot org."
+say web-search "Search for Alan Turing, open the article and scroll down."
+say web-link "Scroll back to the top, and click on the link that says Bletchley Park."
+say web-tab "Open a new tab and go to python dot org."
+say web-form "Go to localhost port 8765 slash form dot html, then write Dana as the name, put the meeting is on Friday in the message, and send it."
+say web-fill "Write Dana as the name, put the meeting is on Friday in the message, and send it."
+say aim-type "Type hello there."
+say remember "Remember that I drink green tea."
+say guide "I want to do it myself. Show me how to download the report."
+say mute "Mute yourself."
+say aim-same "Now put the same text in the country field."
+say close "Close."
+say close-window "Close the window."
+say yes "Yes."
+say close-it "Close it."
+say long-poem "Write a poem of four short lines about the sea."
+say pause-a "Type the meeting on Friday moves to the big room upstairs"
+say pause-b "so please bring your own chair and a notebook."
+# One text with a pause for thought in the middle, longer than the pause that ends a sentence.
+[ -s long-pause.wav ] || ffmpeg -v error -i pause-a.wav -i pause-b.wav -filter_complex "[0]apad=pad_dur=0.5[a];[a][1]concat=n=2:v=0:a=1" long-pause.wav
+say think-a "Type that we are moving everything to the new machine because"
+say think-b "we want to do it in a clean way, and not just copy everything."
+[ -s long-think.wav ] || ffmpeg -v error -i think-a.wav -i think-b.wav -filter_complex "[0]apad=pad_dur=2[a];[a][1]concat=n=2:v=0:a=1" long-think.wav
+say long-message "Write to Dana that, uh, we are moving everything to the new machine, and we want to do it in a clean way, not just copy everything."
+say long-about "It started typing because I said the word write in the middle of a sentence, and that is not what I wanted."
+say send-a "Write that I will be late because of the train"
+say send-b "and that Dana has the keys. Now send it."
+[ -s long-send.wav ] || ffmpeg -v error -i send-a.wav -i send-b.wav -filter_complex "[0]apad=pad_dur=1.2[a];[a][1]concat=n=2:v=0:a=1" long-send.wav
+say long-place "Type into the message box."
+say safe "Blue whale."
+say no "No."
+say chatter "Yeah so I told him we would be there around six, and then we can get something to eat."
+say lesson "The lake was calm this morning, and a thin mist lay over the water. Two boats drifted near the old pier, and somebody was whistling a song I half remembered. The lake was calm this morning, and a thin mist lay over the water."
+# Somebody else, asking for the same thing.
+[ -s stranger.wav ] || espeak-ng -v en-us+m3 -s 150 -w stranger.wav "Open the calculator."

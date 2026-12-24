@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Pad</title>
+<style>body{font:18px system-ui;max-width:760px;margin:40px auto;user-select:none}.row{display:flex;gap:18px;margin:26px 0}
+button,.card{font:inherit;padding:18px 26px;border:1px solid #888;border-radius:10px;background:#eef}#basket{height:120px;border:2px dashed #888;border-radius:12px;padding:16px}</style>
+<div class="row"><button class="card">Apples</button><button class="card">Pears</button><button class="card">Plums</button></div>
+<div id="basket" role="group" aria-label="Basket">Basket</div>
+<div class="row"><button id="prefs">Preferences</button><button id="get">Download report</button><button id="open" hidden>Open report</button></div>
+<p id="state" role="status">No download</p>
+<script>
+const did={};let held=null;
+const show=()=>document.title='Pad '+Object.entries(did).map(([k,v])=>k+'='+v).join(' ');
+for(const c of document.querySelectorAll('.card')){
+  c.oncontextmenu=e=>{e.preventDefault();did.right=c.textContent;show()};
+  c.ondblclick=()=>{did.double=c.textContent;show()};
+  c.onmousedown=e=>{if(e.button==0)held=c.textContent};
+}
+onmouseup=e=>{if(held&&basket.contains(e.target)){did.dropped=held;show()}held=null};
+prefs.onclick=()=>{did.prefs=1;show()};
+get.onclick=()=>{state.textContent='Downloading';did.download='busy';show();setTimeout(()=>{state.textContent='Download finished';open_.hidden=false;did.download='ready';show()},9000)};
+const open_=document.getElementById('open');open_.onclick=()=>{did.opened=1;show()};
+</script>

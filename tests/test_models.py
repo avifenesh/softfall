@@ -1,0 +1,475 @@
+"""Settings, keys, both API shapes and what may run before the sentence ends, against stand-ins."""
+
+import json
+import os
+import re
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+import computer
+import doctor
+import gate
+import models
+import settings
+from hands import Look
+from planner import Planner, Talk
+
+STEPS = ['{"do":"open",', '"app":"files"}\n{"do":', '"done"}']
+
+
+class Stand(BaseHTTPRequestHandler):
+    seen, blind = [], False
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.seen.append((self.path, dict(self.headers), body))
+        if self.path.startswith("/moved"):
+            self.send_response(302)
+            self.send_header("Location", "/v1/chat/completions")
+            self.end_headers()
+            return
+        if self.blind and "image" in json.dumps(body["messages"]):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b"no pictures here")
+            return
+        self.send_response(200)
+        self.end_headers()
+        for text in STEPS:
+            e = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}} if "/messages" in self.path else {"choices": [{"delta": {"content": text}}]}
+            self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n")
+        if not self.path.startswith("/cut"):
+            self.wfile.write(b'data: {"type": "message_stop"}\n\n' if "/messages" in self.path else b"data: [DONE]\n\n")
+
+    def log_message(self, *_):
+        pass
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        settings.path = Path(self.dir.name) / "settings.toml"
+
+
+class Apis(Base):
+    def setUp(self):
+        super().setUp()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Stand)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        Stand.seen, Stand.blind = [], False
+        os.environ["SOFTFALL_TEST_KEY"] = "not-a-real-key"
+
+    def model(self, name, base="/v1"):
+        conf = {**settings.load(), "planner": name}
+        conf[name] = {**conf[name], "url": f"http://127.0.0.1:{self.server.server_port}{base}", "key_env": "SOFTFALL_TEST_KEY", "model": "some"}
+        return models.connect(conf, "rules")
+
+    def ask(self, model, picture=None):
+        return [json.loads(x)["do"] for x in model.ask("hello", lambda: None, picture)]
+
+    def test_openai(self):
+        m = self.model("openai")
+        self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
+        self.assertEqual(self.ask(m), ["open", "done"])
+        (path, head, body), (_, _, second) = Stand.seen
+        self.assertEqual((path, head["Authorization"]), ("/v1/chat/completions", "Bearer not-a-real-key"))
+        self.assertEqual(body["messages"][1]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,cGlj")
+        self.assertEqual([x["role"] for x in second["messages"]], ["system", "user", "assistant", "user"])
+
+    def test_anthropic(self):
+        m = self.model("anthropic")
+        self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
+        self.assertEqual(self.ask(m), ["open", "done"])
+        (path, head, body), (_, _, second) = Stand.seen
+        self.assertEqual((path, {k.lower(): v for k, v in head.items()}["x-api-key"], body["system"][0]["text"]), ("/v1/messages", "not-a-real-key", "rules"))
+        self.assertEqual(body["messages"][0]["content"][1]["source"]["data"], "cGlj")
+        self.assertEqual([x["role"] for x in second["messages"]], ["user", "assistant", "user"])
+
+    def test_an_answer_that_breaks_off_is_not_a_whole_one(self):
+        with self.assertRaisesRegex(models.Trouble, "broke off"):
+            self.ask(self.model("openai", "/cut"))
+
+    def test_a_model_without_eyes_still_answers(self):
+        Stand.blind = True
+        m = self.model("local")
+        self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
+        self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
+        self.assertEqual(len(Stand.seen), 3)
+
+    def test_the_key_does_not_follow_a_redirect(self):
+        with self.assertRaises(models.Trouble):
+            self.ask(self.model("openai", "/moved"))
+        self.assertEqual(len(Stand.seen), 1)
+
+    def test_no_key_over_plain_http(self):
+        m = self.model("openai")
+        m.conf["url"] = "http://example.com/v1"
+        with self.assertRaisesRegex(models.Trouble, "https"):
+            self.ask(m)
+
+
+class File(Base):
+    def test_change_keeps_the_rest(self):
+        settings.path.write_text('# mine\nplanner = "local"  # at home\n\n[local]\n# the big one\nmodel = "a"\n\n[voice]\npause = 0.4\n')
+        settings.save("local.model", 'b "x"')
+        settings.save("planner", "codex")
+        settings.save("local.url", "http://127.0.0.1:1/v1")
+        settings.save("orb.position", "bottom")
+        settings.save("behavior.hold_words", ["merge", "ship it"])
+        got = settings.load()
+        self.assertEqual((got["planner"], got["local"]["model"], got["local"]["url"]), ("codex", 'b "x"', "http://127.0.0.1:1/v1"))
+        self.assertEqual((got["voice"]["pause"], got["orb"]["position"], got["behavior"]["hold_words"]), (0.4, "bottom", ["merge", "ship it"]))
+        with self.assertRaisesRegex(settings.Wrong, "safe word"):
+            settings.save("behavior.safe_word", "Yeah.")
+        self.assertEqual(settings.load()["behavior"]["safe_word"], "")
+        settings.save("behavior.safe_word", "blue whale")
+        self.assertEqual(settings.load()["behavior"]["safe_word"], "blue whale")
+        self.assertIn("# mine", settings.path.read_text())
+        self.assertIn("# the big one", settings.path.read_text())
+
+    def test_first_change_makes_the_file(self):
+        settings.save("voice.pause", 0.7)
+        settings.save("planner", "pi")
+        self.assertEqual((settings.load()["voice"]["pause"], settings.load()["planner"]), (0.7, "pi"))
+
+    def test_mistakes_are_named(self):
+        for text, word in (('planner = "clade"', "planner"), ("[voice]\npause = true", "voice.pause"), ("[voice]\npuase = 1", "puase"), ("oops", "settings.toml")):
+            settings.path.write_text(text)
+            with self.assertRaisesRegex(settings.Wrong, word):
+                settings.load()
+
+    def test_every_setting_refuses_what_it_cannot_use(self):
+        names = [(t, k) for t, v in settings.DEFAULTS.items() if isinstance(v, dict) for k in v] + [("", "planner")]
+        for table, key in names:
+            name = f"{table}.{key}".strip(".")
+            default = settings.DEFAULTS[table][key] if table else settings.DEFAULTS[key]
+            settings.save(name, default)  # what it starts with is always fine
+            wrong = [None, [1]] + ([True, "1"] if isinstance(default, (int, float)) and not isinstance(default, bool) else ["yes"] if isinstance(default, (bool, list, dict)) else [3])
+            if name in settings.RANGES:
+                low, high = settings.RANGES[name]
+                settings.save(name, low)
+                settings.save(name, high)
+                wrong += [low - 0.01, high + 1, float("nan")]
+            if name in settings.CHOICES:
+                for each in settings.CHOICES[name]:
+                    settings.save(name, each)
+                wrong += ["nonsense"]
+            if key == "url":
+                wrong += ["example.com", "ftp://example.com", "https://", "http://a b"]
+            for value in wrong:
+                before = settings.path.read_text()
+                with self.subTest(name=name, value=value), self.assertRaises(settings.Wrong):
+                    settings.save(name, value)
+                self.assertEqual(settings.path.read_text(), before)
+        settings.load()
+
+    def test_what_the_windows_offer_is_allowed(self):
+        """Every slider and every list in both windows stays inside what the settings take."""
+        root = Path(settings.__file__).resolve().parents[1]
+        found = re.findall(r'self\.scale\("([\w.]+)", ([\d.]+), ([\d.]+)', (root / "softfall/window.py").read_text())
+        mac = re.findall(r'name: "([\w.]+)", range: ([\d.]+)\.\.\.([\d.]+)', (root / "mac/Sources/Settings.swift").read_text())
+        self.assertEqual({n for n, _, _ in found}, set(settings.RANGES))
+        self.assertEqual(sorted(found), sorted(mac))
+        for name, low, high in found:
+            least, most = settings.RANGES[name]
+            self.assertTrue(least <= float(low) < float(high) <= most, name)
+
+    def test_start_over_keeps_the_old_file(self):
+        settings.save("planner", "pi")
+        settings.reset()
+        self.assertEqual(settings.load(), settings.DEFAULTS)
+        self.assertIn("pi", settings.path.with_suffix(".toml.old").read_text())
+
+
+class Early(unittest.TestCase):
+    look = SimpleNamespace(nodes=[{"index": 1, "name": "Save"}, {"index": 2, "name": "Send"}, {"index": 3, "text": {"content": "milk"}}, {"index": 4, "text": {"content": "a\nb"}}])
+
+    def test_only_safe_steps_run_before_the_sentence_ends(self):
+        for step, said, want in (
+            ({"do": "open", "app": "files"}, "open my files and", True),
+            ({"do": "click", "n": 1}, "please save it and then", True),
+            ({"do": "click", "n": 1}, "put it in the box and", False),
+            ({"do": "click", "n": 2}, "send it to", False),
+            ({"do": "click", "x": 5, "y": 5, "what": "Delete"}, "delete the last one and", False),
+            ({"do": "type", "text": "bread"}, "write bread", False),
+            ({"do": "type", "text": "bread"}, "write bread in the box and", True),
+            ({"do": "type", "text": "bread", "n": 3, "replace": True}, "write bread in the box and", True),
+            ({"do": "type", "text": "bread", "n": 4, "replace": True}, "write bread in the box and", False),
+            ({"do": "type", "text": "bread", "replace": True}, "write bread in the box and", False),
+            ({"do": "type", "text": "Dear Dana, I"}, "write to Dana about friday and then", False),
+            ({"do": "key", "keys": "enter"}, "press enter and then", False),
+            ({"do": "url", "url": "x.com"}, "go to x.com and then", False),
+        ):
+            self.assertEqual(Planner.early(step, self.look, said), want, (step, said))
+
+    def test_held_steps_run_only_if_the_sentence_ended_there(self):
+        planner = Planner(SimpleNamespace(alive=lambda: None), None)
+        talk = Talk()
+        talk.update("Write bread", False)
+        threading.Timer(0.1, talk.update, ("Write bread", True)).start()
+        self.assertTrue(planner.settled(talk, str, "write bread."))
+        talk = Talk()
+        talk.update("Write bread", False)
+        threading.Timer(0.1, talk.update, ("Write bread and butter", True)).start()
+        self.assertFalse(planner.settled(talk, str, "write bread"))
+
+
+    def test_every_look_is_a_new_one(self):
+        asked, looks = [], iter(range(1, 9))
+
+        def see():
+            return Look({"id": 1, "title": f"Page {next(looks)}", "app": "Browser"})
+
+        def ask(text, _alive, _picture):
+            asked.append(text)
+            return ['{"do":"done"}' if "Page 3" in text else '{"do":"look"}'] if len(asked) < 6 else ['{"do":"done"}']
+
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=see, fresh=threading.Event(), say=self.fail, steps=[])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
+        planner.model = SimpleNamespace(ask=ask)
+        talk = Talk()
+        talk.update("Scroll down once it has loaded", True)
+        planner.steps(talk, str, see())
+        self.assertEqual(len(asked), 3)
+
+
+    def test_the_same_step_without_effect_ends(self):
+        look, did, said = Look({"id": 1, "title": "Page", "app": "Browser"}), [], []
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=lambda: look, fresh=threading.Event(), say=said.append, steps=[])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
+        planner.model = SimpleNamespace(ask=lambda *_: ['{"do":"key","keys":"tab"}'])
+        planner.step = lambda step, _: did.append(step)
+        talk = Talk()
+        talk.update("Go on", True)
+        planner.steps(talk, str, look)
+        self.assertEqual(len(did), 3)
+        self.assertIn("stopped", said[0])
+
+
+class Here(Base):
+    """Servers on this machine, found by asking the usual ports."""
+
+    def serve(self, name, listed, loaded=(), status=200):
+        seen = []
+
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):
+                out = {"/v1/models": {"data": [{"id": m, "owned_by": name} for m in listed] or None}, "/api/ps": {"models": [{"name": m} for m in loaded]}}.get(self.path)
+                self.answer(status if out else 404, json.dumps(out).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(body)
+                self.answer(200, b'data: {"choices":[{"delta":{"content":"pass"}}]}\n\ndata: [DONE]\n\n')
+
+            def answer(self, code, body):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        models.PORTS[server.server_port] = "A server"
+        return f"http://127.0.0.1:{server.server_port}/v1", seen
+
+    def setUp(self):
+        super().setUp()
+        keep = dict(models.PORTS)
+        self.addCleanup(lambda: (models.PORTS.clear(), models.PORTS.update(keep)))
+        models.PORTS.clear()
+        models.PORTS[1] = "Nothing"
+
+    def local(self, **more):
+        conf = settings.load()
+        return {**conf, "planner": "local", "local": {**conf["local"], **more}}
+
+    def test_nothing_runs(self):
+        with self.assertRaisesRegex(models.Trouble, "No model server runs"):
+            list(models.connect(self.local(), "").ask("hello", lambda: None))
+
+    def test_found_with_the_model_that_is_loaded(self):
+        self.serve("vllm", [], status=401)
+        url, seen = self.serve("library", ["nomic-embed-text:latest", "big:cloud", "gemma:4b", "qwen:8b"], ["qwen:8b"])
+        locked, found = models.servers()
+        self.assertTrue(locked["locked"])
+        self.assertEqual((found["name"], found["url"], found["model"], found["models"]), ("Ollama", url, "qwen:8b", ["big:cloud", "gemma:4b", "qwen:8b"]))
+        self.assertEqual(list(models.connect(self.local(), "").ask("hello", lambda: None)), ["pass"])
+        self.assertEqual((seen[0]["model"], seen[0]["reasoning_effort"]), ("qwen:8b", "none"))
+        self.assertEqual(list(models.connect(self.local(model="gemma:4b"), "").ask("hello", lambda: None)), ["pass"])
+        self.assertEqual(seen[1]["model"], "gemma:4b")
+        os.environ["SOFTFALL_TEST_KEY"] = "not-a-real-key"
+        found = models.make(self.local(key_env="SOFTFALL_TEST_KEY"), "")
+        found.find()
+        self.assertNotIn("Authorization", found.headers())
+        self.assertTrue(models.has({"models": ["qwen:latest"]}, "qwen"))
+        self.assertEqual(doctor.account("Model", "local", self.local(url=url, model="gone")["local"])["state"], doctor.BAD)
+        self.assertEqual(doctor.account("Model", "local", self.local(url=locked["url"], model="x")["local"])["state"], doctor.BAD)
+        with self.assertRaisesRegex(models.Trouble, "has other"):
+            list(models.connect(self.local(model="other"), "").ask("hello", lambda: None))
+        self.assertIn("qwen:8b in Ollama", doctor.account("Model", "local", settings.DEFAULTS["local"])["text"])
+
+    def test_a_cloud_model_is_never_picked_alone(self):
+        self.serve("library", ["big:cloud"])
+        with self.assertRaises(models.Trouble):
+            models.serving(settings.DEFAULTS["local"])
+
+    def test_another_service_starts_without_a_model(self):
+        settings.save("openai.key_env", "OPENAI_API_KEY")
+        settings.save("openai.extra", {"service_tier": "flex"})
+        settings.move("openai", settings.APIS["Groq"])
+        self.assertEqual((settings.load()["openai"]["key_env"], settings.load()["openai"]["extra"]), ("", {}))
+        self.assertEqual((settings.load()["openai"]["url"], settings.load()["openai"]["model"]), (settings.APIS["Groq"], ""))
+        with self.assertRaisesRegex(models.Trouble, "No model is chosen for api.groq.com"):
+            list(models.connect({**settings.load(), "planner": "openai"}, "").ask("hello", lambda: None))
+        settings.move("openai", settings.APIS["OpenAI"])
+        self.assertEqual(settings.load()["openai"]["model"], settings.DEFAULTS["openai"]["model"])
+
+
+class Meant(unittest.TestCase):
+    def test_requests_and_other_talk(self):
+        for text in ("Open the calculator.", "scroll down", "press control z", "Put the word banana in the practice window and save it."):
+            self.assertEqual(gate.for_me(text, "smart", False), 2, text)
+        for text in ("yeah I told him we'd be there at six", "so did you see the game last night", "I opened the calculator yesterday and it crashed"):
+            self.assertEqual(gate.for_me(text, "smart", True), 0, text)
+
+    def test_name_only(self):
+        self.assertEqual(gate.for_me("open the calculator", "name", False), 0)
+        self.assertEqual(gate.for_me("Soft fall, open the calculator", "name", False), 2)
+        for heard in ("Hey Softville, scroll down.", "Softful, open the calculator", "What can you do, softfall?"):
+            self.assertEqual(gate.for_me(heard, "name", False), 2, heard)
+        for other in ("install the software", "they play softball", "a soft voice", "the hem needs a soft fold", "it was a soft fall", "that is a soft fault, right"):
+            self.assertFalse(gate.NAME.search(other), other)
+        self.assertEqual(gate.named("Close off the full screen"), "Close off the full screen")
+        self.assertEqual([gate.named(x) for x in ("Close off fall.", "Mutes off fall.", "Soft Fall, go on")], ["Close Softfall.", "Mute Softfall.", "Softfall, go on"])
+
+
+class Processes(Base):
+    """Agents and the desktop helper are other programs, which hang, stop and leave things behind."""
+
+    AGENT = """
+        import json, os, subprocess, sys, time
+        child = subprocess.Popen(["sleep", "60"])
+        print("{ not json", flush=True)
+        for line in sys.stdin:
+            m = json.loads(line)
+            if m["method"] == "session/new":
+                time.sleep(0.2)
+            if m["method"] == "session/prompt":
+                new = {"sessionUpdate": "agent_message_chunk", "content": {"text": str(child.pid)}}
+                print(json.dumps({"method": "session/update", "params": {"update": new}}), flush=True)
+            print(json.dumps({"id": m["id"], "result": {"sessionId": "s"}}), flush=True)
+    """
+    HELPER = """
+        import json, os, sys, time
+        for line in sys.stdin:
+            m = json.loads(line)
+            name = (m.get("params") or {}).get("name")
+            if name == "die":
+                sys.exit()
+            if name == "hang" or name == "type_text" and m["params"]["arguments"]["text"] == "stuck":
+                time.sleep(60)
+            if name == "type_text":
+                time.sleep(0.4)
+            if "id" in m:
+                print(json.dumps({"id": m["id"], "result": {"structuredContent": {"pid": os.getpid()}}}), flush=True)
+    """
+
+    def test_nothing_is_typed_after_a_stop(self):
+        class Stop(Exception):
+            pass
+
+        def alive():
+            raise Stop
+
+        c = computer.Computer(*self.program(self.HELPER))
+        self.addCleanup(c.proc.kill)
+        c.alive = alive
+        began = time.monotonic()
+        c.call("type_text", text="a part")
+        self.assertGreater(time.monotonic() - began, 0.35)  # it waited for the part to end
+        with self.assertRaises(Stop):
+            c.call("type_text", text="stuck")
+        self.assertIsNotNone(c.proc.wait(1))
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_long_text_goes_in_parts(self):
+        text = "one two three " * 30 + "x" * 200 + " שלום\n"
+        parts = computer.pieces(text)
+        self.assertEqual("".join(parts), text)
+        self.assertLessEqual(max(map(len, parts)), 81)
+
+    def program(self, text):
+        path = Path(self.dir.name) / "program.py"
+        path.write_text(textwrap.dedent(text))
+        return [sys.executable, str(path)]
+
+    def test_an_agent_is_ready_early_and_leaves_nothing_behind(self):
+        model = models.connect({"planner": "harness", "harness": {"command": self.program(self.AGENT), "model": "", "effort": ""}}, "rules")
+        model.warming.join(5)
+        child = int("".join(model.ask("hello", lambda: None)))
+        self.assertTrue(model.up())
+        model.close()
+        end = time.monotonic() + 3
+        while time.monotonic() < end and self.runs(child):
+            time.sleep(0.02)
+        self.assertFalse(self.runs(child))
+        model.proc.wait()
+        self.assertFalse(model.up())
+
+    @staticmethod
+    def runs(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        stat = Path(f"/proc/{pid}/stat")
+        return not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+
+    def test_the_desktop_helper_is_replaced(self):
+        c = computer.Computer(*self.program(self.HELPER))
+        first = c.call("x")["pid"]
+        with self.assertRaises(models.Trouble):
+            c.call("die")
+        second = c.call("x")["pid"]
+        c.LONGEST = 0.2
+        with self.assertRaisesRegex(models.Trouble, "does not answer"):
+            c.call("hang")
+        c.LONGEST = 5
+        self.assertEqual(len({first, second, c.call("x")["pid"]}), 3)
+        c.proc.kill()
+
+    def test_a_stop_does_not_wait_for_the_helper(self):
+        c = computer.Computer(*self.program(self.HELPER))
+
+        def stopped():
+            raise models.Trouble("stopped")
+
+        c.alive = stopped
+        with self.assertRaisesRegex(models.Trouble, "stopped"):
+            c.call("hang")
+        c.proc.kill()
+
+    def test_a_missing_helper_is_named(self):
+        with self.assertRaisesRegex(models.Trouble, "computer-use-none is missing"):
+            computer.Computer("/nowhere/computer-use-none")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.softfall.Softfall</string>
+<key>CFBundleName</key><string>Softfall</string>
+<key>CFBundleExecutable</key><string>Softfall</string>
+<key>CFBundleIconFile</key><string>Softfall</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.2</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSMicrophoneUsageDescription</key><string>Softfall listens while the orb is open. Speech is recognized on this Mac.</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.softfall.Softfall</string><key>CFBundleURLSchemes</key><array><string>softfall</string></array></dict></array>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>

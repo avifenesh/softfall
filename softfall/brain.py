@@ -1,0 +1,913 @@
+"""Softfall's brain. The GNOME extension or the Mac app starts it when the orb opens and ends it when the orb closes.
+
+One thread reads events, one does things. Speech that arrives while something is
+being done steers it: a stop ends it, a new request follows it.
+"""
+
+import contextlib
+import json
+import math
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from collections import deque
+from pathlib import Path
+
+import decide
+import gate
+import intent
+import settings
+from hands import Stopped, Unsure
+from intent import (
+    CLOSE,
+    HEAD,
+    MAC,
+    NOW,
+    STOP,
+    WHERE_ONLY,
+    WRITE,
+    Intent,
+    World,
+    agrees,
+    bare,
+    closes,
+    danger,
+    norm,
+)
+from models import Trouble
+from planner import Planner, Talk, describe
+
+if MAC:
+    from mac import Hands
+elif os.getenv("SOFTFALL_OVERLAY"):
+    from linux import Hands
+else:
+    from gnome import Hands
+
+here = Path(__file__).resolve().parent
+VOICE = Path.home() / ".local/share/softfall/voice/bin/python"
+HEARING = ("model", "microphone", "pause", "threads", "match")  # the voice settings that ears.py uses
+
+# Nobody ends on one of these, so more is coming.
+HANGING = re.compile(r"(?:,|\b(?:and|or|but|so|because|that|the|a|an|to|of|in|on|for|with|from|we|i|is|are|not|then|when|if|uh+|um+|like|just|also|which|my|our))[.\s]*$", re.IGNORECASE)
+# A sentence that begins like this goes on with the one before.
+GOES_ON = re.compile(r"\W*(?:and|or|then|to|about|in|into|on|at|with|for|from|that|which|so|but|because|also)\b", re.IGNORECASE)
+SOON = 8  # seconds in which the next words still belong to the sentence before
+SEND = re.compile(r"\b(?:send|submit|post)(?: (?:it|that|this))?[.!\s]*$", re.IGNORECASE)
+
+LOG = os.getenv("SOFTFALL_LOG")  # tests only: what happened and when
+
+
+def log(kind, /, **more):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"t": kind, "at": time.monotonic(), **more}) + "\n")
+
+
+def caption(kind, what):
+    if kind == "scroll":
+        return f"Scrolling {what.replace('to ', 'to the ')}"
+    if kind == "key":
+        names = {"Control_L": "Ctrl", "Shift_L": "Shift", "Alt_L": "Alt", "Super_L": "Super", "Return": "Enter", **({"Super_L": "Cmd", "Alt_L": "Option"} if MAC else {})}
+        return "Pressing " + "+".join(names.get(k, k.replace("_", " ").capitalize()) for k in what.split("+"))
+    verb = {"open": "Opening", "url": "Opening", "click": "Clicking", "point": "Here is", "menu": "Right-clicking", "drag": "Dragging", "window": "Switching to"}[kind]
+    return f"{verb} {re.sub(r'^https?://(?:www[.])?|[/?#].*$', '', what) if kind == 'url' else what}"
+
+
+def question(kind, what, app):
+    """What to ask, and the words that answer it. Two words are heard far more reliably than a yes."""
+    if kind == "key" and closes(what.split("+")):
+        return f"Quit {app}?" if what.endswith("+q") else f"Close this {app} window?" if what.endswith("F4") else f"Close this in {app}?", "close it"
+    line = caption(kind, what).replace("Pressing", "Press").replace("Clicking", "Click")
+    return f"{line} in {app}?", next((f"{w} it" for w in ("close", "delete") if w in norm(what).split()), "yes, do it")
+
+
+class Shell:
+    """The extension at the other end of stdin and stdout."""
+
+    def __init__(self):
+        self.lock, self.seq, self.waiting = threading.Lock(), 0, {}
+        # A private way out. Programs started from here, such as a browser, print to stderr instead of into it.
+        self.out = os.fdopen(os.dup(1), "w")
+        os.dup2(2, 1)
+
+    def send(self, **msg):
+        with self.lock:
+            print(json.dumps(msg), file=self.out, flush=True)
+
+    def ask(self, **msg):
+        with self.lock:
+            self.seq += 1
+            seq, slot = self.seq, queue.Queue()
+            self.waiting[seq] = slot
+        self.send(id=seq, **msg)
+        try:
+            return slot.get(timeout=2)
+        except queue.Empty:
+            raise Trouble("The desktop did not answer.") from None
+
+    def answered(self, msg):
+        slot = self.waiting.pop(msg["id"], None)
+        if slot:
+            slot.put(msg["ok"])
+
+
+class Watch:
+    """Something to wait for in one window, and what to do then."""
+
+    def __init__(self, what, then, win, until):
+        self.what, self.then, self.win, self.until = what, then, win, until
+        self.at = self.asked = 0.0
+        self.failed, self.later = 0, 0.0  # how often no model could be asked, and when to try again
+        self.seen, self.since = "", 0.0  # the window's text, and since when it says that
+        self.no = set()  # texts and pictures the model said no to. Kept in memory only
+        self.gap = 5  # seconds between questions while the window keeps changing
+        self.checked, self.calm = set(), 60  # texts the planner judged itself, and how long a window must be still for that
+
+    def due(self):
+        return time.monotonic() - self.at > 2 and time.monotonic() > self.later
+
+    def ask(self, seen):
+        """Whether to ask the model about this text now. It costs the user, so never twice about the same."""
+        now = time.monotonic()
+        if seen != self.seen:
+            self.seen, self.since = seen, now
+        quiet = now - self.asked
+        return seen not in self.no and quiet > 5 and (quiet > self.gap or now - self.since > self.gap / 2)
+
+
+class Brain:
+    def __init__(self, shell):
+        self.shell = shell
+        self.jobs = queue.Queue()
+        self.turn = 0  # raised by every stop, so work from an earlier turn ends
+        self.mine = threading.local()
+        self.touched = 0.0
+        self.opened = time.monotonic()
+        self.holding = False
+        self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
+        self.busy = False
+        self.fresh = threading.Event()
+        self.intent = Intent()
+        self.carry = ""
+        self.heard = ""
+        self.talk = Talk()
+        self.whose, self.keep = None, 0.0  # whose words are waiting in carry, and until when
+        self.clear_now = False  # whether they are a request by themselves
+        self.stray = self.awaits = False  # other talk, or a request that Esc can still end
+        self.short = False  # they wait only because more may follow, not because they sound unfinished
+        self.rest = 0  # raised by new speech, so a long text that was only paused is not finished yet
+        self.deaf = False  # after a stop, until you start a new sentence
+        self.ear, self.who, self.acted = None, None, -math.inf  # acted: when it last did something this person asked for
+        self.took, self.lost = -math.inf, ("", 0.0)  # when a request was last accepted, and the last words that were not, with their time
+        self.hears = True  # False once the microphone or its model failed
+        self.steps = deque(maxlen=20)  # what was done lately: (when, what, in which window). Kept in memory only
+        self.report = None  # what was done, while another agent waits for it
+        self.marks = []  # what it drew on the screen
+        self.watches = []  # what it waits for: Watch
+        self.muted = False
+        self.glancing = self.yielded = False  # checking on a watch, which gives way to anything you say
+        self.hands = Hands(self.shell, self.alive)
+        self.hands.note = self.note
+        self.planner = Planner(self.hands, self)
+        self.decider = decide.Decider(self)
+
+    # ---- settings
+
+    def start(self):
+        self.conf = None
+        self.configure()
+        if self.wrong:
+            # Plain commands still work. Nothing goes to a planner the user may not have chosen.
+            self.conf = {**settings.DEFAULTS, "planner": ""}
+            self.planner.trouble = Trouble(self.wrong)
+            threading.Thread(target=self.ears, args=(self.conf["voice"],), daemon=True).start()
+
+    def configure(self):
+        """Read the settings, now and whenever the file changes."""
+        try:
+            conf, self.wrong = settings.load(), ""
+        except settings.Wrong as err:
+            self.wrong = str(err)
+            self.say(self.wrong)
+            return
+        old, self.conf = self.conf, conf
+        old = old if old and old["planner"] else None
+        intent.hold_words[:], intent.ask_words[:] = conf["behavior"]["hold_words"], conf["behavior"]["ask_words"]
+        self.shell.send(t="orb", position=conf["orb"]["position"])
+        self.hands.pace = settings.PACES[conf["behavior"]["pace"]]
+        name = conf["planner"]
+        if not old or (old["planner"], old[name]) != (name, conf[name]):
+            self.do(self.planner.connect, always=True)
+        if not old or decide.chosen(old) != decide.chosen(conf):
+            self.do(self.decider.connect, always=True)
+        # The ears take seconds to start, so only for what they use themselves.
+        if (not old or any(old["voice"][k] != conf["voice"][k] for k in HEARING)) and not self.muted:
+            self.listen()
+
+    def listen(self, on=True):
+        """Start hearing again with the current settings, or let go of the microphone."""
+        ear, self.ear = self.ear, None
+        if ear:
+            ear.terminate()
+            self.drop()
+        if on:
+            threading.Thread(target=self.ears, args=(self.conf["voice"],), daemon=True).start()
+
+    def mute(self, on):
+        """The orb stays, the microphone closes. Typing still works."""
+        if on == self.muted:
+            return
+        self.muted = on
+        self.drop()
+        self.listen(not self.muted)
+        self.shell.send(t="level", v=0)
+        self.shell.send(t="muted", on=self.muted)
+        self.rested()
+        self.say("The microphone is off. Click the orb to type, right-click it to unmute." if self.muted else "Listening again.")
+
+    def drop(self):
+        """Forget a sentence whose end will not be heard, and stop who waits for it."""
+        if self.talk.planned:
+            self.turn += 1
+        self.intent, self.heard, self.carry, self.talk = Intent(), "", "", Talk()
+
+    def rested(self):
+        """What the orb shows when nothing is going on."""
+        if not self.busy:
+            self.shell.send(t="state", state="muted" if self.muted or not self.hears else "thinking" if self.carry and self.awaits else "watching" if self.watches else "listening")
+
+    def watch(self):
+        def stamp():
+            return settings.path.stat().st_mtime_ns if settings.path.exists() else 0
+
+        seen = stamp()
+        while True:
+            time.sleep(0.5)
+            if stamp() != seen:
+                seen = stamp()
+                self.events.put({"t": "settings"})
+
+    # ---- the doing thread
+
+    def alive(self):
+        if self.mine.turn != self.turn or self.glancing and self.yielded:
+            raise Stopped
+
+    def work(self):
+        while True:
+            try:
+                turn, job, talk = self.jobs.get(timeout=0.5 if self.watches else None)
+            except queue.Empty:
+                turn, job, talk = self.turn, self.glance, Talk()
+                if self.talk.text or not any(w.due() for w in self.watches):
+                    continue
+            turn = self.turn if turn is None else turn
+            self.mine.turn, self.mine.talk = turn, talk
+            if turn != self.turn:
+                continue
+            self.busy = True
+            try:
+                job()
+            except Stopped:
+                log("stopped")
+            except Trouble as err:
+                self.say(str(err))
+            except Exception as err:
+                log("crash", error=repr(err))
+                print(f"Softfall: {err!r}", file=sys.stderr)
+                self.say("The planner isn’t reachable." if isinstance(err, OSError) else "Something went wrong.")
+            finally:
+                self.busy = self.glancing = False
+                if self.jobs.empty():
+                    self.rested()
+                    if self.noted == "Thinking":
+                        self.note("")
+                    log("idle")
+                    # Words that arrived meanwhile may already hold the next step.
+                    if turn == self.turn and self.heard:
+                        with contextlib.suppress(Trouble, Stopped):
+                            self.see()
+                        self.events.put({"t": "again"})
+
+    def glance(self):
+        """Look once at what it was asked to watch. Looking takes nothing from you: no focus, no pointer."""
+        self.glancing, self.yielded = True, False
+        for w in [w for w in self.watches if w.due()]:
+            win = next((x for x in self.hands.desk["windows"] if x["id"] == w.win), None)
+            if not win or time.monotonic() > w.until:
+                self.watches.remove(w)
+                self.say(f"I stopped watching for {w.what}. " + ("That took too long." if win else "The window is gone."))
+                continue
+            look = self.hands.read(win)
+            if not look:
+                continue
+            w.at = time.monotonic()
+            seen = describe(look, {"windows": []})
+            second = False
+            if not w.ask(seen):
+                if seen not in w.no:
+                    continue
+                second = self.decider.model and seen not in w.checked and w.at - w.since > w.calm
+                if second:
+                    # A small model can be wrong, and a window that stays as it is gives it no other chance.
+                    w.checked.add(seen)
+                    w.calm *= 2
+                elif w.at - w.asked < max(20, w.gap):
+                    continue
+                # The same words can come with another picture, as in a game or a drawing.
+                elif (self.planner.snap(look) or None) in w.no | {None}:
+                    w.asked = w.at
+                    continue
+            w.asked = w.at
+            try:
+                answer = self.planner.happened(w, look, second)
+                w.failed = 0
+            except Trouble as err:
+                if not w.failed:
+                    self.say(str(err))
+                w.failed += 1
+                w.later = time.monotonic() + min(600, 15 * 2**w.failed)
+                continue
+            if not answer:
+                if answer is False:
+                    w.no |= {seen, look.picture and look.picture.data}
+                w.gap = min(60, 2 * w.gap)
+                continue
+            self.watches.remove(w)
+            log("happened", what=w.what)
+            if not w.then:
+                self.say(f"Done waiting: {w.what}.")
+                continue
+            self.glancing = False
+            if (self.hands.desk["focus"] or {}).get("id") != win["id"]:
+                self.act("window", lambda win=win: self.hands.switch(win), win["title"])
+            talk = self.mine.talk = Talk()
+            talk.own = False
+            talk.update(w.then, True)
+            self.think(talk, str)
+
+    def watch_for(self, what, then):
+        focus = self.hands.desk["focus"]
+        if not focus:
+            raise Trouble("There is no window to watch.")
+        if len(self.watches) >= 5:
+            raise Trouble("I already watch for five things.")
+        self.watches.append(Watch(what, then, focus["id"], time.monotonic() + 60 * self.conf["behavior"]["watch_for"]))
+        self.say(f"Watching for {what}. Say “stop watching” to end it.")
+
+    # ---- marks on the screen
+
+    def mark(self, item, win):
+        """Draw something. A mark with a place belongs to what the window shows now, so it goes when that changes."""
+        self.marks = [m for m in self.marks if not item.get("id") or m[0].get("id") != item["id"]][-11:]
+        self.marks.append((item, (win["id"], win["title"], *(win[k] for k in "xywh")) if win and "x" in item else None, time.monotonic()))
+        self.draw()
+        log("mark", item=item)
+
+    def draw(self):
+        self.shell.send(t="marks", items=[m[0] for m in self.marks])
+
+    def clear(self, only_placed=False):
+        if self.marks:
+            self.marks = [m for m in self.marks if only_placed and not m[1]]
+            self.draw()
+
+    def do(self, job, talk=None, always=False):
+        """always: a stop does not cancel it."""
+        self.jobs.put((None if always else self.turn, job, talk or Talk()))
+
+    def act(self, kind, step, what="", unsure=False):
+        """Every action passes here: your hands first, then a yes or a pause before anything risky."""
+        hold = max(0.0, self.conf["behavior"]["hold"])
+        while time.monotonic() - self.touched < self.conf["behavior"]["yield_for"]:
+            self.shell.send(t="state", state="paused")
+            self.alive()
+            time.sleep(0.05)
+        line = "" if kind == "type" else caption(kind, self.hands.title(what) if kind == "open" else what)
+        focus, talk, look = self.hands.desk["focus"] or {}, self.mine.talk, self.hands.look_now
+        if kind not in ("open", "url", "window") and look.win and self.touched > look.at and focus.get("id") != look.win["id"]:
+            raise Trouble("You switched to another window.")
+        app = focus.get("app") or "this app"
+        need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
+        if need and not focus:
+            raise Trouble("No window is in front.")
+        # Spoken words may be misheard or meant for somebody else. A request typed into the orb is neither.
+        if need == "ask" and self.conf["behavior"]["ask"] and not talk.typed:
+            self.confirm(*question(kind, what, app))
+        elif need and hold:
+            self.pause(hold, f"{line or 'Typing'} · Esc to cancel")
+        if need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id"):
+            self.say("The window changed, so I left it.")
+            raise Stopped
+        self.alive()
+        self.shell.send(t="state", state="acting")
+        # Typing says so itself, once it knows this is not a password.
+        if line:
+            self.note(line)
+        log("start", kind=kind, what=what)
+        where = (self.hands.desk["focus"] or {}).get("title", "")
+        step()
+        self.engage()
+        self.steps.append((time.monotonic(), line or f"Typing {what}", where))
+        self.hands.look_now.stale = True
+        if kind in ("scroll", "url", "open", "window"):
+            self.clear(only_placed=True)
+        log("done", kind=kind, what=what)
+        if kind != "point":
+            self.fresh.clear()
+
+    def engage(self):
+        """It just did or answered something, so the next words of this person are likely for it too."""
+        if self.mine.talk.own:
+            self.acted = time.monotonic()
+
+    def accepted(self):
+        """These words were a request, so what follows at once belongs to it, even before anything is done."""
+        self.took, self.lost = time.monotonic(), ("", 0.0)
+
+    def held(self, text):
+        """The deciding model said no. If they sounded like a request the words are shown, so a wrong no can be seen and said again."""
+        self.lost = (text, time.monotonic())
+        log("held", text=text)
+        if gate.for_me(text, self.conf["voice"]["attention"], False) == 2:
+            self.note(f"Not for me: “{text if len(text) < 60 else text[:58] + '…'}”")
+
+    def pause(self, seconds, line, over=lambda: False):
+        """Show a line while time runs out on the orb. Esc, "no" and your own hands end the whole request."""
+        self.shell.send(t="hold", ms=int(seconds * 1000))
+        self.shell.send(t="say", text=line, ms=int(seconds * 1000))
+        log("hold", what=line)
+        began, self.holding = time.monotonic(), True
+        try:
+            # Somebody who is in the middle of answering may finish.
+            while not over() and (time.monotonic() - began < seconds or self.asked and self.heard and time.monotonic() - began < seconds + 3):
+                self.hands.pause(0.05)
+                if self.touched > began:
+                    self.say("Cancelled.")
+                    raise Stopped
+        finally:
+            self.holding = False
+
+    def confirm(self, line, answer):
+        """Go on only after a yes. Silence means no."""
+        self.answer, self.wanted, self.asked = None, answer, time.monotonic()
+        try:
+            self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if self.conf['behavior']['safe_word'].strip() else f'“{answer}”'}", lambda: self.answer is not None)
+        finally:
+            self.asked = 0.0
+        if self.answer:
+            return
+        self.acted = self.took = -math.inf
+        if self.answer is None:
+            self.say("No answer, so I left it.")
+        raise Stopped
+
+    def perform(self, act, look=None):
+        h = self.hands
+        if act.kind in ("click", "point"):
+            look = look or h.look_now
+            node = look.find(act.arg)
+            self.act(act.kind, lambda: (h.click if act.kind == "click" else h.point)(node, look), act.arg)
+        elif act.kind == "type":
+            look = self.see()
+            try:
+                look.field(act.arg)
+            except Unsure:
+                # Several fields on the page: the planner sees them and picks.
+                talk = Talk()
+                talk.update(f"Type {json.dumps(act.arg, ensure_ascii=False)}", True)
+                self.think(talk, str)
+                return
+            self.act("type", lambda: h.type(act.arg, look), act.arg)
+        elif act.kind == "open":
+            self.act("open", lambda: h.open(act.arg), act.arg)
+        elif act.kind == "scroll":
+            self.act("scroll", lambda: h.scroll(act.arg, act.amount), act.arg)
+        elif act.kind == "key":
+            self.act("key", lambda: h.key(act.keys), "+".join(act.keys))
+        elif act.kind == "url":
+            self.act("url", lambda: h.url(act.arg), act.arg)
+
+    def see(self):
+        if not self.fresh.is_set() or not self.hands.look_now.win:
+            self.hands.pause(0.06)
+            self.fresh.set()
+            self.hands.look()
+        return self.hands.look_now
+
+    def world(self):
+        return World(self.hands.apps, self.hands.look_now.names())
+
+    def think(self, talk, left):
+        self.shell.send(t="state", state="thinking")
+        self.note("Thinking", 20000)
+        log("plan", text=left(talk.text), final=talk.final)
+        self.planner.run(talk, left, self.see())
+
+    def begin(self, talk, left):
+        """Think while the sentence is still going. When that fails, its end must not get lost."""
+        turn = self.turn
+        try:
+            self.think(talk, left)
+        except Trouble:
+            self.events.put({"t": "broke", "talk": talk, "turn": turn})
+            raise
+
+    def finish(self, talk, intent):
+        """The utterance is over: do what is left of it, then give the planner the rest."""
+        text = talk.text
+        for _ in range(20):
+            acts, rest = intent.feed(text, True, World(self.hands.apps, self.see().names()))
+            for a in acts:
+                if a.kind in ("stop", "close"):
+                    return
+                if a.kind == "mute":
+                    self.events.put({"t": "mute", "on": a.arg == "on"})
+                    return
+                if a.kind == "clear":
+                    # Without a mark of its own, the person means something in the window.
+                    self.clear() if self.marks else self.think(talk, str)
+                    return
+                self.perform(a)
+            if rest:
+                head = HEAD.match(rest)
+                if head and not head[2].strip(" .,") or norm(rest) in ("open the", "click the", "go to the", "click on the"):
+                    self.carry, self.whose, self.keep, self.short = rest.rstrip(" .,"), talk.who, time.monotonic() + 12, False
+                    return
+                if WHERE_ONLY.fullmatch(norm(rest)):
+                    self.carry, self.whose, self.keep, self.short = rest.rstrip(" .,") + ":", talk.who, time.monotonic() + 12, False
+                    self.say("What should I type?")
+                    return
+                self.think(talk, lambda _, rest=rest: rest)
+                return
+            if not acts:
+                return
+
+    def request(self, to, text):
+        """Another agent asks, through mcp.py. It gets back what was done."""
+        if not self.conf["behavior"]["accept_requests"]:
+            self.shell.send(t="answer", to=to, text="Requests from other agents are off. The user can allow them in Softfall's settings.")
+            return
+        if self.busy and not self.glancing or not self.jobs.empty() or self.talk.text:
+            self.shell.send(t="answer", to=to, text="Softfall is busy with the user. Try again later.")
+            return
+
+        self.yielded = True
+        self.fresh.clear()
+
+        def job():
+            self.report = []
+            talk = self.mine.talk = Talk()
+            talk.own = False
+            talk.update(text, True)
+            end = "Stopped by the user."
+            try:
+                self.finish(talk, Intent())
+                end = "Finished."
+            except Trouble as err:
+                end = f"Failed: {err}"
+                raise
+            finally:
+                self.shell.send(t="answer", to=to, text="\n".join([*self.report, end]))
+                self.report = None
+
+        self.do(job)
+
+    # ---- the listening thread
+
+    log = staticmethod(log)
+
+    def note(self, text, ms=2200):
+        """What is happening right now, under the orb."""
+        if self.report is not None and text not in ("", "Thinking"):
+            self.report.append(text)
+        if self.conf["orb"]["captions"]:
+            log("note", text=text)
+            self.noted = text
+            self.shell.send(t="say", text=text if len(text) < 90 else text[:88] + "…", ms=ms)
+
+    def say(self, text):
+        self.noted = ""
+        if self.report is not None:
+            self.report.append(f"Told the user: {text}")
+        log("say", text=text)
+        self.shell.send(t="say", text=text, ms=max(2200, 60 * len(text)))
+
+    def stop(self):
+        if (not self.busy or self.glancing) and self.jobs.empty():
+            # Nothing is under way, so it is about what stays: the waiting and the drawings.
+            self.watches.clear()
+            self.clear()
+        self.turn += 1
+        self.acted = self.took = -math.inf
+        self.lost = ("", 0.0)
+        self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
+        log("stop")
+        self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if self.watches else "listening")
+        self.shell.send(t="say", text="")
+
+    def ears(self, conf):
+        try:
+            proc = self.ear = subprocess.Popen(
+                [VOICE, here / "ears.py", json.dumps(
+                    {**conf, "model": str(settings.model("stt/" + conf["model"])), "speaker": str(settings.speaker), "people": str(settings.people)})], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            )
+        except OSError:
+            self.events.put({"t": "error", "text": "The voice part is not installed, so I can’t hear you. Run install-voice.sh, or click the orb to type."})
+            return
+        told = False
+        for line in proc.stdout:
+            if proc is not self.ear:
+                return
+            self.events.put(json.loads(line))
+            told = '"t": "error"' in line
+        if not told and proc is self.ear:
+            self.events.put({"t": "error", "text": "I can’t hear you. Click the orb to type."})
+
+    def stdin(self):
+        for line in sys.stdin:
+            self.events.put(json.loads(line))
+        self.events.put({"t": "bye"})
+
+    def whole(self, text):
+        """Is this all there is to a plain order, with nothing left for the planner?"""
+        intent = Intent()
+        acts, rest = intent.feed(text, True, self.world() if self.fresh.is_set() else World(self.hands.apps))
+        return bool(acts) and not rest and not intent.left(text)
+
+    def settle(self, wait):
+        """Come back to the waiting words after that time, unless there is new speech."""
+        threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest}]).start()
+
+    def engaged(self):
+        """After a request the next words are likely for Softfall too, so for a while the planner itself hears them.
+
+        Not while a question is on screen: other talk must not take its place.
+        """
+        follow = self.conf["voice"]["follow"]
+        return not self.asked and (time.monotonic() - self.acted < follow or follow > 0 and self.spoke - self.took < SOON)
+
+    def unfinished(self, text, settled, over, who):
+        """Was that only a pause? The voice says so when it stays up, and so does a sentence that hangs.
+
+        Dictation gets a moment in any case: what is clear may be typed meanwhile, but nothing is sent.
+        So does any other request, for a shorter time, except a plain order that is whole. Many people pause
+        after words that sound finished: "find the message from Dana ... about the meeting".
+        """
+        if settled or not text or who == "":
+            return False
+        hangs = bool(HANGING.search(text)) or over is not None and over < 0.5
+        writes = len(text.split()) >= 5 and WRITE.search(text) and not SEND.search(text)
+        short, mine = not hangs and not writes, gate.for_me(text, self.conf["voice"]["attention"], self.engaged())
+        if short and (self.conf["voice"]["write_pause"] <= 0 or not mine or self.whole(text)):
+            return False
+        self.clear_now = gate.clear(text)
+        self.short, self.stray, self.awaits = short, not mine, mine == 2
+        if mine == 2 and not self.busy:
+            self.shell.send(t="state", state="thinking")  # Esc ends it from here on
+        wait = self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5)
+        self.carry, self.rest, self.whose, self.keep = text, self.rest + 1, who, time.monotonic() + 60
+        self.talk.paused = True
+        log("pause", text=text, over=over, wait=wait)
+        self.settle(wait)
+        return True
+
+    def hear(self, text, final, who=None, typed=False, settled=False, over=None):
+        """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
+        if self.deaf:
+            return
+        if self.carry and time.monotonic() > self.keep and not self.heard:
+            self.carry = ""
+        if self.carry and who == "":
+            # A stranger or a noise in the pause adds nothing and ends nothing.
+            if not final:
+                return
+            text, who = "", self.whose
+        text = raw = gate.named(text)
+        if self.carry and text and not typed and not self.asked and (
+            self.whose is not None and who != self.whose or final and not self.talk.planned and not self.intent.done and ((self.stray or not WRITE.search(self.carry)) and gate.NAME.match(text) or self.short and self.whole(text))
+        ):
+            # Somebody else speaks, or a new order follows: the words before were all of it.
+            self.hear("", True, self.whose, settled=True)
+        if final and (bare(raw) in NOW or self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry)):
+            if bare(raw) == "stop watching":
+                self.watches.clear()
+            self.stop()
+            return
+        text = f"{self.carry} {text}".strip() if self.carry else text
+        # The end of a sentence whose beginning was not taken for a request. Together they may be one.
+        if self.lost[0] and not self.carry and not typed and self.spoke - self.lost[1] < SOON and GOES_ON.match(text) and who != "" and not text.startswith(self.lost[0]):
+            both = f"{self.lost[0]} {text}"
+            if not gate.clear(text) and gate.for_me(both, self.conf["voice"]["attention"], False) and not self.whole(text):
+                text = both
+        if final and not typed and not self.asked and self.unfinished(text, settled, over, who):
+            final = False
+        self.heard = "" if final else text
+        working = self.busy and not self.glancing or not self.jobs.empty()
+        # Before the sentence is over, "stop" may still become "stop the timer". While something runs it cannot wait for that.
+        if (working or self.holding) and bare(raw) in NOW or (self.holding and any(norm(x).split()[:1] in (["no"], ["stop"], ["wait"], ["cancel"], ["don't"]) for x in (raw, text))) or (
+            working and re.search(r"[.,;!?]\s+(?:no,?\s+)?(?:stop|cancel|never ?mind)[.!]?$", text, re.IGNORECASE)
+        ):
+            self.stop()
+            return
+        # A yes counts only as the whole sentence, begun after the question, from somebody it may listen to.
+        # Any other single word, such as "yeah", settles nothing: the question stays.
+        safe = norm(self.conf["behavior"]["safe_word"])
+        yes = (re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)) if safe else agrees(raw, self.wanted)) and who != "" and (typed or self.spoke > self.asked)
+        if self.asked and final and (yes or len(norm(raw).split()) < 2 or safe and agrees(raw)):
+            self.heard = ""
+            if self.carry:
+                self.talk.update(self.carry, False)  # a request that waits for its end is no part of the answer
+                self.settle(0.5)
+            else:
+                self.intent, self.talk = Intent(), Talk()
+            log("yes" if yes else "unclear", text=raw)
+            if yes:
+                self.answer = True
+            return
+        talk, engaged = self.talk, self.engaged()
+        talk.typed, talk.who = typed, who
+        talk.direct = talk.direct or typed or engaged or bool(gate.NAME.search(text))
+        talk.update(text, final)
+        # Who is it, and is it for me? Both are settled here, before any planner hears about it.
+        sure = 2 if typed or self.intent.done or talk.planned else 0 if who == "" else max(int(engaged), gate.for_me(talk.text, self.conf["voice"]["attention"], engaged))
+        if sure:
+            self.yielded = True
+        if final:
+            if who != "" and norm(raw) in CLOSE and (sure or "that" not in norm(raw)):
+                if working and "that" in norm(raw):
+                    self.intent, self.carry, self.talk = Intent(), "", Talk()
+                    return  # it ends the request, which still has to be done
+                self.shell.send(t="say", text="")
+                sys.exit(0)
+            intent, self.intent, self.carry, self.talk, self.awaits = self.intent, Intent(), "", Talk(), False
+            if not sure and talk.text:
+                log("ignored", text=talk.text, who=who)
+                self.rested()
+                self.lost = (talk.text, time.monotonic()) if who != "" else ("", 0.0)
+                if who == "" and gate.for_me(talk.text, self.conf["voice"]["attention"], engaged) == 2:
+                    self.note("I don’t know this voice")
+            # When the planner started on the first half, it gets the rest through talk.
+            elif talk.text and not talk.planned:
+                talk.doubt = not talk.direct and not gate.certain(talk.text, self.conf["voice"]["attention"])
+                # Only words that are a request by themselves count. Else talk soon after one would keep this open forever.
+                if typed or gate.clear(raw) or settled and self.clear_now:
+                    self.accepted()
+                if self.asked:
+                    self.answer = False  # a new request instead of an answer
+                self.do(lambda: self.finish(talk, intent), talk)
+            return
+        if not sure:
+            return
+        # While something is under way, the words wait. They are read again when it ends.
+        # New words after a pause may be an order of their own, which shows at their end.
+        if working or talk.planned or self.carry and self.short and text != self.carry:
+            return
+        acts, _ = self.intent.feed(text, False, self.world() if self.fresh.is_set() else World(self.hands.apps))
+        for a in acts:
+            self.do(lambda a=a: self.perform(a), talk)
+        now = self.intent
+        if not acts and sure == 2 and not talk.broke and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
+            talk.planned = True
+            talk.doubt = not talk.direct and not gate.certain(text, self.conf["voice"]["attention"])
+            talk.intent = now
+            self.do(lambda: self.begin(talk, now.left), talk)
+
+    def run(self):
+        self.events = queue.Queue()
+        self.conf, self.noted = settings.DEFAULTS, ""
+        self.start()
+        for target in (self.work, self.stdin, self.watch):
+            threading.Thread(target=target, daemon=True).start()
+        self.hands.watch(self.events.put)
+        while (e := self.events.get())["t"] != "bye":
+            try:
+                self.take(e)
+            except Exception:
+                log("crash", error=traceback.format_exc())
+                traceback.print_exc()
+                self.stop()
+        self.stop()
+        if self.ear:
+            self.ear.terminate()
+
+    def keep_marks(self, desk):
+        """A mark on a window that moved, changed its page or went behind another would point at nothing."""
+        focus = desk["focus"]
+        now = (focus["id"], focus["title"], *(focus[k] for k in "xywh")) if focus else None
+        kept = [m for m in self.marks if not m[1] or m[1] == now]
+        if len(kept) != len(self.marks):
+            self.marks = kept
+            self.draw()
+
+    def take(self, e):
+        kind = e["t"]
+        if kind not in ("level", "desk", "broke"):
+            log("event", event=e)
+        if kind == "level":
+            self.shell.send(t="level", v=e["v"])
+        elif kind == "desk":
+            was = self.hands.desk["focus"]
+            self.hands.set_desk(e)
+            self.keep_marks(e)
+            # A new title in the same window is a new page or tab.
+            if e["focus"] and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])) and not self.busy:
+                self.fresh.clear()
+                self.do(self.see)
+        elif kind == "settings":
+            self.configure()
+        elif kind == "mute":
+            self.mute(e.get("on", not self.muted))
+        elif kind == "clear":
+            self.clear()
+        elif kind == "broke":
+            talk = e["talk"]
+            if e["turn"] != self.turn:
+                return  # stopped meanwhile
+            talk.broke, talk.planned = True, talk.final
+            if talk.final and not talk.whole:
+                self.do(lambda: self.finish(talk, talk.intent), talk)
+        elif kind == "ready":
+            if self.conf["voice"]["attention"] != "name" and (not self.hears or self.acted == -math.inf):
+                # Who opens it is about to ask something. With "name" only the name counts.
+                self.acted = time.monotonic() - self.conf["voice"]["follow"] + min(15, self.conf["voice"]["follow"])
+            self.hears = True
+            self.rested()
+        elif kind == "speech":
+            self.deaf, self.spoke, self.rest, self.talk.paused = False, time.monotonic(), self.rest + 1, False
+            self.shell.send(t="state", state="hearing") if not self.busy else None
+            if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1):
+                self.fresh.clear()
+                self.do(self.see)
+        elif kind == "partial":
+            self.who = e.get("who", self.who)
+            self.hear(e["text"], False, self.who)
+        elif kind == "again":
+            self.hear(self.heard.removeprefix(self.carry).strip(), False, self.who)
+        elif kind == "settle":
+            if e["rest"] == self.rest and self.carry and self.asked:
+                self.settle(0.5)  # first the question on screen
+            elif e["rest"] == self.rest and self.carry:
+                self.hear("", True, self.whose, settled=True)
+        elif kind == "final":
+            if e["text"] and e.get("who") != "":
+                self.who = e.get("who")
+            self.hear(e["text"], True, e.get("who"), over=e.get("over"))
+        elif kind == "text":
+            self.yielded = True
+            # Typing the request is not a takeover either.
+            self.opened, self.touched, self.deaf = time.monotonic() - 1.0, 0.0, False
+            if self.talk.text:
+                self.drop()  # half a sentence they said before
+            self.fresh.clear()
+            self.hear(e["text"], True, typed=True)
+        elif kind == "request":
+            self.request(e["id"], e["text"])
+        elif kind == "user":
+            # The click or shortcut that opened the orb is not a takeover.
+            if time.monotonic() - self.opened > 1.5:
+                self.touched = time.monotonic()
+        elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text):
+            self.stop()
+        elif kind == "error":
+            self.hears = False
+            self.drop()
+            self.rested()
+            self.say(e["text"])
+
+
+if __name__ == "__main__":
+    shell = Shell()
+    try:
+        brain = Brain(shell)
+    except Trouble as err:
+        shell.send(t="say", text=str(err), ms=8000)
+        time.sleep(8)
+        os._exit(1)
+    # Answers from the extension go straight to whoever asked, not through the event queue.
+    lines = sys.stdin
+
+    class Inbox:
+        def __iter__(self):
+            for line in lines:
+                if line.startswith('{"t":"done"'):
+                    brain.shell.answered(json.loads(line))
+                else:
+                    yield line
+
+    sys.stdin = Inbox()
+    try:
+        brain.run()
+    except SystemExit:
+        pass
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        sys.stderr.flush()
+        os._exit(0)

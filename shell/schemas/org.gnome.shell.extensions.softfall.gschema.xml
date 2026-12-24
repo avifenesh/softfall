@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.softfall" path="/org/gnome/shell/extensions/softfall/">
+    <key name="toggle" type="as">
+      <default>['&lt;Control&gt;&lt;Alt&gt;space']</default>
+      <summary>Open or close Softfall</summary>
+    </key>
+  </schema>
+</schemalist>

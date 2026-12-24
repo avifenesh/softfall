@@ -1,0 +1,813 @@
+// Softfall's presence on the desktop: the orb, its cursor, and the input it sends.
+// The brain is a child process on private pipes, so no other program can ask for input.
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
+import Pango from 'gi://Pango';
+import PangoCairo from 'gi://PangoCairo';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+const ORB = 52;
+const TINT = {
+    listening: [0.56, 0.85, 1.0],
+    hearing: [0.56, 0.85, 1.0],
+    thinking: [0.76, 0.70, 1.0],
+    acting: [0.62, 0.95, 0.80],
+    hold: [1.0, 0.78, 0.42],
+    paused: [0.72, 0.74, 0.80],
+    watching: [0.56, 0.85, 1.0],
+    muted: [0.52, 0.54, 0.60],
+};
+const RESTING = ['listening', 'watching', 'muted'];
+const WORKING = ['thinking', 'acting', 'hold', 'paused'];
+const BREATH_MS = 66;  // between two pictures of an orb at rest
+const ICE = [0.56, 0.85, 1.0];
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_stage_to_content');
+Gio._promisify(Shell.Screenshot, 'composite_to_stream');
+const OWN_INPUT_MS = 180;
+const now = () => GLib.get_monotonic_time() / 1000;
+
+export default class Softfall extends Extension {
+    enable() {
+        Main.wm.addKeybinding('toggle', this.getSettings(), Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, () => this.toggle());
+        // Toggle is for the launcher icon. Request is for other agents (mcp.py): it needs an open orb and
+        // the brain refuses it unless the user allowed it in settings.
+        this._requests = new Map();
+        this._bus = Gio.DBusExportedObject.wrapJSObject(
+            `<node><interface name="io.softfall.Desktop"><method name="Toggle"/>
+            <method name="Request"><arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>`,
+            {
+                Toggle: () => this.toggle(),
+                RequestAsync: ([text], call) => {
+                    if (!this._brain) {
+                        call.return_value(new GLib.Variant('(s)', ['Softfall is closed. The user has to open it first.']));
+                        return;
+                    }
+                    const id = GLib.uuid_string_random();
+                    this._requests.set(id, call);
+                    this._send({t: 'request', id, text});
+                },
+            });
+        this._bus.export(Gio.DBus.session, '/io/softfall/Desktop');
+    }
+
+    disable() {
+        // The lock screen disables extensions, which also ends the session and the microphone.
+        this.close();
+        this._bus.unexport();
+        this._bus = null;
+        Main.wm.removeKeybinding('toggle');
+    }
+
+    toggle() {
+        if (this._brain)
+            this.close();
+        else
+            this.open();
+    }
+
+    open() {
+        this._state = 'listening';
+        this._level = this._shown = 0;
+        this._breathing = false;
+        this._ownInput = 0;
+        this._timers = new Set();
+        this._muted = false;
+        this._marks = [];
+        this._sheets = [];
+        const seat = Clutter.get_default_backend().get_default_seat();
+        this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        this._keys = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        this._build();
+
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE,
+        });
+        // The extension directory is a link into the project, so ".." is the project.
+        this._brain = launcher.spawnv(['/usr/bin/python3', `${this.path}/../softfall/brain.py`]);
+        this._in = this._brain.get_stdin_pipe();
+        this._read(new Gio.DataInputStream({base_stream: this._brain.get_stdout_pipe()}), this._brain);
+
+        this._focusId = global.display.connect('notify::focus-window', () => {
+            this._follow();
+            this._sendDesk();
+        });
+        // A screen that comes or goes moves the edges the orb and the drawings hang on.
+        this._monitorsId = Main.layoutManager.connect('monitors-changed', () => {
+            this._place(this._where);
+            const marks = this._marks;
+            this._drawMarks([]);
+            this._drawMarks(marks);
+        });
+        this._follow();
+        const idle = global.backend.get_core_idle_monitor();
+        const watch = () => {
+            if (!this._brain)
+                return;
+            this._idleId = idle.add_user_active_watch(() => {
+                if (now() - this._ownInput > OWN_INPUT_MS)
+                    this._send({t: 'user'});
+                this._later(120, watch);
+            });
+        };
+        watch();
+        this._sendDesk();
+    }
+
+    close() {
+        if (!this._brain)
+            return;
+        const brain = this._brain;
+        this._brain = null;
+        for (const call of this._requests.values())
+            call.return_value(new GLib.Variant('(s)', ['The user closed Softfall.']));
+        this._requests.clear();
+        try {
+            this._in.close(null);
+        } catch {}
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            brain.force_exit();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._grabEscape(false);
+        this._dismissEntry();
+        for (const id of this._timers)
+            GLib.source_remove(id);
+        global.display.disconnect(this._focusId);
+        Main.layoutManager.disconnect(this._monitorsId);
+        this._follow(null);
+        this._drawMarks([]);
+        this._menu?.destroy();
+        this._menu = null;
+        if (this._idleId)
+            global.backend.get_core_idle_monitor().remove_watch(this._idleId);
+        this._idleId = 0;
+        this._pointer = this._keys = null;
+        this._frames.stop();
+        for (const actor of [this._cursor, this._target, this._caption])
+            actor.destroy();
+        const orb = this._orb;
+        orb.ease({opacity: 0, scale_x: 0.6, scale_y: 0.6, duration: 160,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD, onComplete: () => orb.destroy()});
+    }
+
+    _later(ms, fn) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            this._timers.delete(id);
+            fn();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timers.add(id);
+    }
+
+    // ---- what you see
+
+    _build() {
+        this._orb = new St.DrawingArea({width: ORB, height: ORB, reactive: true, opacity: 0,
+            scale_x: 0.6, scale_y: 0.6, accessible_name: 'Softfall'});
+        this._orb.set_pivot_point(0.5, 0.5);
+        this._place('top');
+        this._orb.connect('repaint', area => this._paintOrb(area));
+        this._orb.connect('button-press-event', (_, event) => {
+            if (event.get_button() === Clutter.BUTTON_SECONDARY)
+                this._openMenu();
+            else if (WORKING.includes(this._state))
+                this._send({t: 'stop'});
+            else
+                this._ask();
+            return Clutter.EVENT_STOP;
+        });
+        Main.layoutManager.addTopChrome(this._orb);
+        this._orb.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 220,
+            mode: Clutter.AnimationMode.EASE_OUT_BACK});
+
+        this._caption = new St.Label({style_class: 'softfall-caption', opacity: 0, visible: false});
+        this._caption.clutter_text.line_wrap = true;
+        this._target = new St.Widget({style_class: 'softfall-target', opacity: 0, visible: false});
+        this._cursor = new St.DrawingArea({width: 30, height: 34, opacity: 0, visible: false});
+        this._cursor.connect('repaint', area => this._paintCursor(area));
+        for (const actor of [this._caption, this._target, this._cursor])
+            Main.layoutManager.addTopChrome(actor);
+
+        this._frames = new Clutter.Timeline({actor: this._orb, duration: 60000, repeat_count: -1});
+        this._frames.connect('new-frame', () => {
+            this._shown += (this._level - this._shown) * 0.22;
+            this._orb.queue_repaint();
+            if (now() < this._drawing)
+                this._sheets.forEach(s => s.queue_repaint());
+            else if (RESTING.includes(this._state) && Math.abs(this._level - this._shown) < 0.02)
+                this._calm();
+        });
+        this._frames.start();
+    }
+
+    // At rest the orb only breathes, which needs few pictures, and none when it is muted.
+    _calm() {
+        this._frames.stop();
+        if (this._breathing)
+            return;
+        const breathe = () => {
+            this._breathing = !this._frames.is_playing() && this._state !== 'muted' && St.Settings.get().enable_animations;
+            if (!this._breathing)
+                return;
+            this._orb.queue_repaint();
+            this._later(BREATH_MS, breathe);
+        };
+        breathe();
+    }
+
+    _wake() {
+        if (!this._frames.is_playing())
+            this._frames.start();
+    }
+
+    _place(where) {
+        this._where = where;
+        const mon = Main.layoutManager.primaryMonitor;
+        const [row, side] = where.split('-');
+        const x = {left: 24, right: mon.width - ORB - 24}[side] ?? (mon.width - ORB) / 2;
+        this._low = row === 'bottom';
+        this._orb.set_position(Math.round(mon.x + x), mon.y + (this._low ? mon.height - ORB - 34 : 34));
+    }
+
+    // Beside the orb and inside the screen.
+    _beside(actor, width, height) {
+        const mon = Main.layoutManager.primaryMonitor;
+        const x = Math.max(mon.x + 16, Math.min(this._orb.x + ORB / 2 - width / 2, mon.x + mon.width - width - 16));
+        actor.set_position(Math.round(x), Math.round(this._low ? this._orb.y - height - 4 : this._orb.y + ORB + 4));
+    }
+
+    // Right click on the orb.
+    _openMenu() {
+        this._menu?.destroy();
+        const menu = this._menu = new PopupMenu.PopupMenu(this._orb, 0.5, this._low ? St.Side.BOTTOM : St.Side.TOP);
+        Main.uiGroup.add_child(menu.actor);
+        this._menus = new PopupMenu.PopupMenuManager(this._orb);
+        this._menus.addMenu(menu);
+        menu.addAction(this._muted ? 'Listen again' : 'Mute', () => this._send({t: 'mute'}));
+        if (this._marks.length)
+            menu.addAction('Clear the screen', () => this._send({t: 'clear'}));
+        menu.addAction('Settings', () => this._settings());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Close', () => this._later(1, () => this.close()));
+        menu.open();
+    }
+
+    // What Softfall drew: rings, boxes, arrows and notes, over everything and never in the way of a click.
+    _drawMarks(items) {
+        const old = new Map(this._marks.map(m => [m.key, m.born]));
+        this._marks = items.map(m => {
+            const key = JSON.stringify(m);
+            return {...m, key, born: old.get(key) ?? now()};
+        });
+        this._drawing = now() + 600;
+        this._wake();
+        if (!items.length) {
+            this._sheets.forEach(s => s.destroy());
+            this._sheets = [];
+            return;
+        }
+        if (!this._sheets.length) {
+            this._sheets = Main.layoutManager.monitors.map(mon => {
+                const sheet = new St.DrawingArea({x: mon.x, y: mon.y, width: mon.width, height: mon.height, reactive: false});
+                sheet.connect('repaint', area => this._paintMarks(area, mon));
+                Main.layoutManager.addTopChrome(sheet);
+                return sheet;
+            });
+        }
+        this._sheets.forEach(s => s.queue_repaint());
+    }
+
+    _paintMarks(area, mon) {
+        const cr = area.get_context();
+        cr.translate(-mon.x, -mon.y);
+        cr.setLineCap(1);
+        cr.setLineJoin(1);
+        const still = !St.Settings.get().enable_animations;
+        let edge = mon.y + 96;
+        for (const m of this._marks) {
+            const k = still ? 1 : 1 - (1 - Math.min(1, (now() - m.born) / 380)) ** 3;
+            const pen = path => {
+                for (const [width, color, alpha] of [[7, [0.04, 0.05, 0.08], 0.38], [3.2, ICE, 0.96]]) {
+                    path();
+                    cr.setLineWidth(width);
+                    cr.setSourceRGBA(...color, alpha * k);
+                    cr.stroke();
+                }
+            };
+            const {x, y, w = 0, h = 0} = m;
+            if (m.shape === 'circle') {
+                pen(() => {
+                    cr.save();
+                    cr.translate(x + w / 2, y + h / 2);
+                    cr.scale(Math.max(16, w / 2 * 1.2 + 6), Math.max(16, h / 2 * 1.2 + 6));
+                    cr.newPath();
+                    cr.arc(0, 0, 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * k);
+                    cr.restore();
+                });
+            } else if (m.shape === 'box') {
+                pen(() => {
+                    const [l, t, r, b, c] = [x - 6, y - 6, x + w + 6, y + h + 6, 9];
+                    cr.newPath();
+                    cr.arc(r - c, t + c, c, -Math.PI / 2, 0);
+                    cr.arc(r - c, b - c, c, 0, Math.PI / 2);
+                    cr.arc(l + c, b - c, c, Math.PI / 2, Math.PI);
+                    cr.arc(l + c, t + c, c, Math.PI, 1.5 * Math.PI);
+                    cr.closePath();
+                });
+            } else if (m.shape === 'arrow') {
+                pen(() => {
+                    const [ex, ey] = [x + (m.x2 - x) * k, y + (m.y2 - y) * k];
+                    const turn = Math.atan2(m.y2 - y, m.x2 - x);
+                    cr.newPath();
+                    cr.moveTo(x, y);
+                    cr.lineTo(ex, ey);
+                    for (const side of [2.6, -2.6]) {
+                        cr.moveTo(ex, ey);
+                        cr.lineTo(ex + 15 * Math.cos(turn + side), ey + 15 * Math.sin(turn + side));
+                    }
+                });
+            }
+            if (!m.text)
+                continue;
+            const layout = PangoCairo.create_layout(cr);
+            layout.set_font_description(Pango.FontDescription.from_string('Sans 500 10.5'));
+            layout.set_width(300 * Pango.SCALE);
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR);
+            layout.set_text(m.text, -1);
+            const [tw, th] = layout.get_pixel_size();
+            const [pw, ph] = [tw + 24, th + 14];
+            let left, top;
+            if (x === undefined) {
+                if (mon.index !== Main.layoutManager.primaryIndex)
+                    continue;
+                left = mon.x + mon.width - pw - 24;
+                top = edge;
+                edge += ph + 8;
+            } else {
+                left = m.shape === 'note' ? x : m.shape === 'arrow' ? x - pw / 2 : x + w / 2 - pw / 2;
+                top = m.shape === 'note' ? y : m.shape === 'arrow' ? (m.y2 < y ? y + 8 : y - ph - 8) : y + h + 16 + h * 0.1;
+                if (top + ph > mon.y + mon.height - 8)
+                    top = y - ph - 16;
+                left = Math.max(mon.x + 8, Math.min(left, mon.x + mon.width - pw - 8));
+            }
+            const c = Math.min(13, ph / 2);
+            cr.newPath();
+            cr.arc(left + pw - c, top + c, c, -Math.PI / 2, 0);
+            cr.arc(left + pw - c, top + ph - c, c, 0, Math.PI / 2);
+            cr.arc(left + c, top + ph - c, c, Math.PI / 2, Math.PI);
+            cr.arc(left + c, top + c, c, Math.PI, 1.5 * Math.PI);
+            cr.closePath();
+            cr.setSourceRGBA(0.07, 0.075, 0.094, 0.96 * k);
+            cr.fill();
+            cr.setSourceRGBA(0.957, 0.96, 0.973, k);
+            cr.moveTo(left + 12, top + 7);
+            PangoCairo.show_layout(cr, layout);
+        }
+        cr.$dispose();
+    }
+
+    _settings() {
+        try {
+            Gio.Subprocess.new(['/usr/bin/python3', `${this.path}/../softfall/window.py`], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            console.error(`Softfall: ${e}`);
+        }
+    }
+
+    _paintOrb(area) {
+        const cr = area.get_context();
+        const s = now() / 1000;
+        const [r, g, b] = TINT[this._state] ?? TINT.listening;
+        const c = ORB / 2;
+        const still = !St.Settings.get().enable_animations;
+        const breath = still ? 0 : Math.sin(s * 1.7) * 0.6;
+        const radius = 11 + breath + this._shown * 7;
+        const disc = (rad, alpha) => {
+            cr.setSourceRGBA(r, g, b, alpha);
+            cr.arc(c, c, rad, 0, 2 * Math.PI);
+            cr.fill();
+        };
+        disc(radius + 9, 0.07);
+        disc(radius + 5, 0.12);
+        cr.setSourceRGBA(0.07, 0.08, 0.11, 0.92);
+        cr.arc(c, c, radius + 1.5, 0, 2 * Math.PI);
+        cr.fill();
+        disc(radius, 0.30);
+        // A light that drifts inside the orb. It turns faster while Softfall thinks.
+        const turn = still ? 0 : s * (this._state === 'thinking' ? 5 : 1.1);
+        cr.setSourceRGBA(r, g, b, 0.95);
+        cr.arc(c + Math.cos(turn) * radius * 0.30, c + Math.sin(turn) * radius * 0.30, radius * 0.52, 0, 2 * Math.PI);
+        cr.fill();
+        if (this._state === 'watching') {
+            const at = still ? -Math.PI / 2 : s * 1.4;
+            cr.setLineWidth(1.8);
+            cr.setSourceRGBA(r, g, b, 0.75);
+            cr.arc(c, c, radius + 6, at, at + 1.5);
+            cr.stroke();
+        }
+        if (this._state === 'muted') {
+            for (const [w, color] of [[5, [0.07, 0.08, 0.11]], [2.2, [0.93, 0.94, 0.97]]]) {
+                cr.setLineWidth(w);
+                cr.setLineCap(1);
+                cr.setSourceRGBA(...color, 1);
+                cr.moveTo(c - 9, c - 9);
+                cr.lineTo(c + 9, c + 9);
+                cr.stroke();
+            }
+        }
+        if (this._state === 'hold') {
+            const left = Math.max(0, (this._holdEnd - now()) / this._holdMs);
+            cr.setLineWidth(2.5);
+            cr.setSourceRGBA(r, g, b, 1);
+            cr.arc(c, c, radius + 7, -Math.PI / 2, -Math.PI / 2 + left * 2 * Math.PI);
+            cr.stroke();
+        }
+        cr.$dispose();
+    }
+
+    _paintCursor(area) {
+        const cr = area.get_context();
+        const path = d => {
+            cr.moveTo(4 + d, 3 + d);
+            cr.lineTo(4 + d, 24 + d);
+            cr.lineTo(9.6 + d, 18.6 + d);
+            cr.lineTo(18.6 + d, 18.2 + d);
+            cr.closePath();
+        };
+        cr.setLineJoin(1);
+        path(1.5);
+        cr.setSourceRGBA(0, 0, 0, 0.28);
+        cr.setLineWidth(3);
+        cr.strokePreserve();
+        cr.fill();
+        path(0);
+        cr.setSourceRGBA(1, 1, 1, 1);
+        cr.setLineWidth(3);
+        cr.strokePreserve();
+        cr.setSourceRGBA(0.20, 0.62, 0.95, 1);
+        cr.fill();
+        cr.$dispose();
+    }
+
+    _setState(state) {
+        this._state = state;
+        this._wake();
+        if (RESTING.includes(state) && !this._cursor.get_transition('x'))
+            this._restCursor();
+        this._grabEscape(state === 'acting' || state === 'hold' || state === 'thinking');
+    }
+
+    _say(text, ms) {
+        const cap = this._caption;
+        cap.remove_all_transitions();
+        // A timer and not the delay of an animation, which is nothing at all when animations are off.
+        const hide = duration => cap.ease({opacity: 0, duration, onComplete: () => cap.hide()});
+        const turn = this._said = {};
+        if (!text) {
+            hide(200);
+            return;
+        }
+        cap.text = text;
+        cap.show();
+        const [, w] = cap.get_preferred_width(-1);
+        const width = Math.min(w, 460);
+        this._beside(cap, width, cap.get_preferred_height(width)[1]);
+        cap.ease({opacity: 255, duration: 140});
+        this._later(140 + ms, () => this._said === turn && hide(320));
+    }
+
+    _glide({x, y, w, h, ms}) {
+        const cur = this._cursor;
+        cur.remove_all_transitions();
+        if (!cur.visible) {
+            const [px, py] = global.get_pointer();
+            cur.set_position(px, py);
+            cur.show();
+        }
+        const cx = x + w / 2, cy = y + h / 2;
+        cur.opacity = 255;
+        cur.ease({x: cx - 4, y: cy - 3, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            onComplete: () => RESTING.includes(this._state) && this._restCursor()});
+        if (w < 4 || h < 4 || w * h > 400000)
+            return;
+        const box = this._target;
+        box.remove_all_transitions();
+        box.set_position(x - 4, y - 4);
+        box.set_size(w + 8, h + 8);
+        box.opacity = 0;
+        box.show();
+        const turn = this._boxed = {};
+        this._later(ms * 0.6, () => this._boxed === turn && box.ease({opacity: 255, duration: 90}));
+        this._later(ms * 0.6 + 350, () => this._boxed === turn &&
+            box.ease({opacity: 0, duration: 260, onComplete: () => box.hide()}));
+    }
+
+    // The cursor stays where it worked and moves on from there. It fades once the task is over.
+    _restCursor() {
+        const cur = this._cursor;
+        if (cur.visible)
+            cur.ease({opacity: 0, delay: 900, duration: 400, onComplete: () => cur.hide()});
+    }
+
+    _ask() {
+        if (this._entry)
+            return;
+        const entry = this._entry = new St.Entry({style_class: 'softfall-entry', hint_text: 'Tell Softfall what to do', can_focus: true});
+        Main.layoutManager.addTopChrome(entry);
+        this._beside(entry, 340, entry.get_preferred_height(340)[1]);
+        this._modal = Main.pushModal(entry, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
+        entry.grab_key_focus();
+        entry.clutter_text.connect('activate', () => {
+            const text = entry.get_text().trim();
+            this._dismissEntry();
+            if (text)
+                this._send({t: 'text', text});
+        });
+        entry.clutter_text.connect('key-press-event', (_, event) => {
+            if (event.get_key_symbol() !== Clutter.KEY_Escape)
+                return Clutter.EVENT_PROPAGATE;
+            this._dismissEntry();
+            return Clutter.EVENT_STOP;
+        });
+    }
+
+    _dismissEntry() {
+        if (!this._entry)
+            return;
+        Main.popModal(this._modal);
+        this._entry.destroy();
+        this._entry = this._modal = null;
+    }
+
+    // Escape belongs to the apps except while Softfall is doing something.
+    _grabEscape(on) {
+        if (on === !!this._escape)
+            return;
+        if (on) {
+            this._escape = global.display.grab_accelerator('Escape', Meta.KeyBindingFlags.NONE);
+            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._escape), Shell.ActionMode.ALL);
+            this._escapeId = global.display.connect('accelerator-activated', (_, action) => {
+                if (action === this._escape)
+                    this._send({t: 'stop'});
+            });
+        } else {
+            global.display.disconnect(this._escapeId);
+            global.display.ungrab_accelerator(this._escape);
+            this._escape = 0;
+        }
+    }
+
+    // ---- what it does
+
+    // A new title or place of the window in front matters too: a mark on it would point at nothing.
+    _follow(win = global.display.focus_window) {
+        for (const id of this._followed?.ids ?? [])
+            this._followed.win.disconnect(id);
+        const tell = () => {
+            if (this._telling)
+                return;
+            this._telling = true;
+            this._later(60, () => {
+                this._telling = false;
+                this._sendDesk();
+            });
+        };
+        this._telling = false;
+        this._followed = win ? {win, ids: ['notify::title', 'position-changed', 'size-changed'].map(s => win.connect(s, tell))} : null;
+    }
+
+    _sendDesk() {
+        const describe = win => {
+            const r = win.get_frame_rect(), b = win.get_buffer_rect();
+            const app = Shell.WindowTracker.get_default().get_window_app(win);
+            return {id: win.get_id(), title: win.get_title() ?? '', app: app?.get_name() ?? '', pid: win.get_pid(),
+                x: r.x, y: r.y, w: r.width, h: r.height, shadow: [r.x - b.x, r.y - b.y, b.width]};
+        };
+        const wins = global.display.list_all_windows().filter(w => !w.skip_taskbar);
+        const focus = global.display.focus_window;
+        this._send({t: 'desk', focus: focus ? describe(focus) : null, windows: wins.map(describe)});
+    }
+
+    // What the focused window looks like, its open menus included. The brain deletes the file at once.
+    async _see(id, path) {
+        let ok = false;
+        const brain = this._brain, file = Gio.File.new_for_path(path);
+        try {
+            const win = global.display.focus_window;
+            const mon = Main.layoutManager.monitors[win?.get_monitor() ?? Main.layoutManager.primaryIndex];
+            let box = new Mtk.Rectangle({x: mon.x, y: mon.y, width: mon.width, height: mon.height});
+            if (win) {
+                let all = win.get_frame_rect();
+                for (const actor of global.get_window_actors()) {
+                    const w = actor.meta_window;
+                    if (w.get_transient_for() === win && !w.minimized)
+                        all = all.union(w.get_frame_rect());
+                }
+                box = all.intersect(box)[1];
+            }
+            const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+            if (this._brain !== brain)
+                return;
+            const out = file.replace(null, false, Gio.FileCreateFlags.PRIVATE, null);
+            await Shell.Screenshot.composite_to_stream(content.get_texture(), box.x * scale, box.y * scale,
+                box.width * scale, box.height * scale, scale, null, 0, 0, 1, out);
+            out.close(null);
+            if (this._brain !== brain) {  // closed meanwhile, so nobody reads it any more
+                file.delete(null);
+                return;
+            }
+            ok = {x: box.x, y: box.y, w: box.width, h: box.height};
+        } catch (e) {
+            console.error(`Softfall: ${e}`);
+        }
+        this._send({t: 'done', id, ok});
+    }
+
+    _open(id) {
+        const app = Shell.AppSystem.get_default().lookup_app(id);
+        if (app)
+            app.activate();
+        return !!app;
+    }
+
+    _key(names) {
+        this._ownInput = now();
+        const syms = names.map(n => Clutter[`KEY_${n}`]).filter(k => k !== undefined);
+        const t = GLib.get_monotonic_time();
+        for (const k of syms)
+            this._keys.notify_keyval(t, k, Clutter.KeyState.PRESSED);
+        for (const k of syms.reverse())
+            this._keys.notify_keyval(t, k, Clutter.KeyState.RELEASED);
+    }
+
+    _type(text) {
+        const chars = [...text];
+        const step = () => {
+            for (const ch of chars.splice(0, 8)) {
+                this._ownInput = now();
+                const sym = ch === '\n' ? Clutter.KEY_Return : Clutter.unicode_to_keysym(ch.codePointAt(0));
+                const t = GLib.get_monotonic_time();
+                this._keys.notify_keyval(t, sym, Clutter.KeyState.PRESSED);
+                this._keys.notify_keyval(t, sym, Clutter.KeyState.RELEASED);
+            }
+            if (chars.length && this._keys)
+                this._later(8, step);
+        };
+        step();
+    }
+
+    // Borrow the pointer for an instant and put it back where the user left it.
+    _at(x, y, act, ms) {
+        const [px, py] = global.get_pointer();
+        this._ownInput = now() + ms;
+        // A new virtual pointer drops one axis of its first absolute motion, so send it twice.
+        for (let i = 0; i < 2; i++)
+            this._pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+        this._later(16, () => act());
+        this._later(ms, () => {
+            this._ownInput = now();
+            this._pointer?.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
+        });
+    }
+
+    _drag(x, y, x2, y2) {
+        const steps = 20;
+        const move = (a, b) => {
+            this._ownInput = now() + 40;
+            this._pointer?.notify_absolute_motion(GLib.get_monotonic_time(), a, b);
+        };
+        this._at(x, y, () => {
+            this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            let i = 0;
+            const tick = () => {
+                if (!this._pointer)
+                    return;
+                if (i++ < steps) {
+                    const k = i / steps;
+                    move(x + (x2 - x) * k, y + (y2 - y) * k);
+                    this._later(16, tick);
+                } else {
+                    this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+                }
+            };
+            this._later(60, tick);
+        }, 560);
+    }
+
+    _click(x, y, times, button) {
+        const which = button === 'right' ? Clutter.BUTTON_SECONDARY : Clutter.BUTTON_PRIMARY;
+        this._at(x, y, () => {
+            for (let i = 0; i < times; i++) {
+                for (const s of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
+                    this._pointer.notify_button(GLib.get_monotonic_time(), which, s);
+            }
+        }, 60);
+    }
+
+    _scroll(x, y, dy) {
+        const steps = 18;
+        // The cursor leans the way the page goes.
+        const cur = this._cursor;
+        cur.ease({translation_y: Math.sign(dy) * 22, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onComplete: () => cur.ease({translation_y: 0, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD})});
+        // Fast at first, then slowing to a stop. No fling, so it lands where it was told to.
+        const ease = i => 1 - (1 - i / steps) ** 3;
+        this._at(x, y, () => {
+            let i = 0;
+            const tick = () => {
+                if (!this._pointer || i++ >= steps)
+                    return;
+                this._pointer.notify_scroll_continuous(GLib.get_monotonic_time(), 0, dy * (ease(i) - ease(i - 1)),
+                    Clutter.ScrollSource.CONTINUOUS, Clutter.ScrollFinishFlags.NONE);
+                this._later(12, tick);
+            };
+            tick();
+        }, 16 + steps * 14 + 40);
+    }
+
+    // ---- pipes
+
+    _send(msg) {
+        if (!this._brain)
+            return;
+        try {
+            this._in.write_all(`${JSON.stringify(msg)}\n`, null);
+        } catch {
+            this.close();
+        }
+    }
+
+    _read(stream, brain) {
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, null, (_, res) => {
+            let line = null;
+            try {
+                [line] = stream.read_line_finish_utf8(res);
+            } catch {}
+            if (this._brain !== brain)
+                return;
+            if (line === null) {
+                this.close();
+                return;
+            }
+            try {
+                this._handle(JSON.parse(line));
+            } catch (e) {
+                console.error(`Softfall: ${e}`);
+            }
+            this._read(stream, brain);
+        });
+    }
+
+    _handle(m) {
+        let ok = true;
+        switch (m.t) {
+        case 'state': this._setState(m.state); break;
+        case 'level':
+            this._level = m.v;
+            if (Math.abs(this._level - this._shown) >= 0.02)
+                this._wake();
+            break;
+        case 'say': this._say(m.text, m.ms ?? 2600); break;
+        case 'hold':
+            this._holdMs = m.ms;
+            this._holdEnd = now() + m.ms;
+            this._setState('hold');
+            break;
+        case 'glide': this._glide(m); break;
+        case 'open': ok = this._open(m.app); break;
+        case 'focus': {
+            const win = global.display.list_all_windows().find(w => w.get_id() === m.win);
+            ok = !!win;
+            win?.activate(global.get_current_time());
+            break;
+        }
+        case 'secret':
+            ok = [Clutter.InputContentPurpose.PASSWORD, Clutter.InputContentPurpose.PIN]
+                .includes(Main.inputMethod.content_purpose);
+            break;
+        case 'see': this._see(m.id, m.file); return;
+        case 'answer':
+            this._requests.get(m.to)?.return_value(new GLib.Variant('(s)', [m.text]));
+            this._requests.delete(m.to);
+            return;
+        case 'orb': this._place(m.position); break;
+        case 'key': this._key(m.keys); break;
+        case 'type': this._type(m.text); break;
+        case 'click': this._click(m.x, m.y, m.times ?? 1, m.button); break;
+        case 'drag': this._drag(m.x, m.y, m.x2, m.y2); break;
+        case 'marks': this._drawMarks(m.items); break;
+        case 'muted': this._muted = m.on; break;
+        case 'scroll': this._scroll(m.x, m.y, m.dy); break;
+        }
+        if (m.id !== undefined)
+            this._send({t: 'done', id: m.id, ok});
+    }
+}
