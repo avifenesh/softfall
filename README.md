@@ -43,7 +43,7 @@ softfall setup     # the speech programs and models, about 900 MB on disk
 softfall doctor    # what works, and what to do about the rest
 ```
 
-`setup` runs as you, not as root. Every download is pinned to one version, and the models and Computer Use Linux are checked against checksums in this repo. It ends with a checkup that names the exact command for your distribution when something is missing. Run it again after an update.
+`setup` runs as you, not as root. Every download is pinned to one version, and the models and Computer Use Linux are checked against checksums in this repo. On Debian, Fedora, Arch, openSUSE and their relatives it names the packages your system lacks before it downloads anything, in one command. It ends with a checkup. Run it again after an update.
 
 You also need a model. Out of the box that is [Claude Code](https://claude.com/claude-code), installed and logged in. Any other is one click in the settings.
 
@@ -51,7 +51,7 @@ You also need a model. Out of the box that is [Claude Code](https://claude.com/c
 
 | | |
 |---|---|
-| GNOME 48 to 50 on Wayland | Setup links two extensions: the orb, and window access for Computer Use Linux. Log out and back in, then `gnome-extensions enable softfall@avifenesh`. Ctrl+Alt+Space opens the orb. |
+| GNOME 48 to 50 on Wayland | Setup links two extensions: the orb, and window access for Computer Use Linux. Log out and back in once. Ctrl+Alt+Space opens the orb. |
 | Hyprland, KDE Plasma, Sway, niri, COSMIC and others with layer-shell | Needs `gtk4-layer-shell`, and whatever [Computer Use Linux needs there](https://github.com/agent-sh/computer-use-linux#readme) to list windows and send input. |
 | X11 | Needs `xdotool`, plus `wmctrl` and `xprop` unless you use i3. Looks best with a compositor. |
 
@@ -173,7 +173,7 @@ claude mcp add softfall -- softfall mcp
 - `brain.py` listens and acts on separate threads. `intent.py` decides what is safe to start on half a sentence. `planner.py` handles the rest, also while you talk: steps that are easy to undo run at once, the others wait until the sentence ends the way the model heard it. `decide.py` is the small model in front of it. `models.py` reaches the models. `hands.py` paces the steps and shows them, and `linux.py`, `gnome.py` or `mac.py` passes them on through `computer.py`.
 - `ears.py` recognizes speech, `turn.py` hears a pause from an ending, `people.py` knows voices and `gate.py` tells requests from other talk.
 - `settings.py` holds the settings. Their window is `window.py` on Linux and `mac/Sources/Settings.swift`, through `bridge.py`, on a Mac. `doctor.py` is the checkup.
-- `cli.py` is the command, with the pinned downloads. `launch/` holds the small programs that npm, pip and cargo install to start it, and `package/` builds the packages.
+- `cli.py` is the command, with the pinned downloads. `launch/` holds the small programs that npm and cargo install to start it, and `package/` builds the packages.
 
 ## Checks
 

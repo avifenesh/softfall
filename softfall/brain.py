@@ -619,7 +619,7 @@ class Brain:
                     {**conf, "model": str(settings.model("stt/" + conf["model"])), "speaker": str(settings.speaker), "people": str(settings.people)})], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
         except OSError:
-            self.events.put({"t": "error", "text": "The voice part is not installed, so I can’t hear you. Run install-voice.sh, or click the orb to type."})
+            self.events.put({"t": "error", "text": "The voice part is not installed, so I can’t hear you. Run softfall setup, or click the orb to type."})
             return
         told = False
         for line in proc.stdout:

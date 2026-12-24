@@ -1,5 +1,6 @@
 """What Softfall needs on this machine, whether it is there, and what to do when it is not."""
 
+import ast
 import json
 import os
 import platform
@@ -14,6 +15,7 @@ import models
 import settings
 
 VOICE = settings.home / "voice/bin/python"
+UUID = "softfall@avifenesh"
 GOOD, BAD, NOTE = "good", "bad", "note"  # a note is worth knowing, but nothing stops working
 AGENTS = {"claude": ("claude", "Claude Code", "https://claude.com/claude-code"), "codex": ("codex", "Codex", "https://developers.openai.com/codex"),
           "opencode": ("opencode", "OpenCode", "https://opencode.ai"), "pi": ("pi", "Pi", "https://pi.dev")}
@@ -27,7 +29,7 @@ PACKAGES = {
         "gtk": "python3-gobject python3-cairo gtk4 libadwaita", "layer": "gtk4-layer-shell", "record": "pipewire-utils", "schemas": "glib2", "keyring": "libsecret",
         "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xprop"}),
     "arch": ("sudo pacman -S", {
-        "gtk": "python-gobject python-cairo gtk4 libadwaita", "layer": "gtk4-layer-shell", "record": "pipewire", "schemas": "glib2", "keyring": "libsecret",
+        "gtk": "python-gobject python-cairo gtk4 libadwaita", "layer": "gtk4-layer-shell", "record": "pipewire-audio", "schemas": "glib2", "keyring": "libsecret",
         "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xorg-xprop"}),
     "suse": ("sudo zypper install", {
         "gtk": "python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1", "layer": "typelib-1_0-Gtk4LayerShell-1_0", "record": "pipewire-tools", "schemas": "glib2-tools", "keyring": "libsecret-tools",
@@ -57,6 +59,37 @@ def install(*things):
     return "Install " + ", ".join(NAMES.get(t, t) for t in things)
 
 
+def missing(packaged=False):
+    """The packages setup needs from the distribution and does not find, all of them at once."""
+    kind = desktop()
+    need = {
+        "venv": not shutil.which("uv") and not VOICE.exists() and run(sys.executable, "-c", "import ensurepip")[0],
+        "gtk": not has("Gtk=4.0", "Adw=1"),
+        "layer": kind == "Wayland" and not has("Gtk4LayerShell=1.0") and offered("layer"),
+        "record": not shutil.which("pw-record"),
+        "schemas": kind == "GNOME" and not packaged and not shutil.which("glib-compile-schemas"),
+    }
+    if kind == "X11" and os.getenv("DISPLAY"):
+        need["xdotool"] = not shutil.which("xdotool")
+        if "i3" not in os.getenv("XDG_CURRENT_DESKTOP", "").lower() and not os.getenv("I3SOCK"):
+            need |= {t: not shutil.which(t) for t in ("wmctrl", "xprop")}
+    return [thing for thing, gone in need.items() if gone]
+
+
+def offered(thing):
+    """Older Debian and Ubuntu releases lack some of these, and apt then installs nothing of the whole line."""
+    return family() != "debian" or run("apt-cache", "show", PACKAGES["debian"][1][thing])[0] == 0
+
+
+def extensions(key="enabled-extensions"):
+    """The extensions GNOME starts with, or with another key those it leaves out. None where there is no such setting."""
+    code, out = run("gsettings", "get", "org.gnome.shell", key)
+    try:
+        return None if code else list(ast.literal_eval(out.strip().removeprefix("@as ")))
+    except (ValueError, SyntaxError):
+        return None
+
+
 def run(*cmd, seconds=20):
     try:
         got = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=seconds, stdin=subprocess.DEVNULL)
@@ -75,7 +108,7 @@ def desktop():
 
 def has(*libraries):
     """Can the system's Python load these? Asked in a process of its own."""
-    code = "import gi, sys\nfor x in sys.argv[1:]:\n    gi.require_version(*x.split('='))\n"
+    code = "import cairo, gi, sys\ngi.require_foreign('cairo')\nfor x in sys.argv[1:]:\n    gi.require_version(*x.split('='))\n"
     return run("/usr/bin/python3", "-c", code, *libraries)[0] == 0
 
 
@@ -91,10 +124,10 @@ def orb():
         if mine and mine not in fit:
             return item("Orb", BAD, f"This is GNOME {mine}. The extension works with GNOME {fit[0]} to {fit[-1]}.", "Update GNOME, or use another desktop such as KDE Plasma or Hyprland.")
         if not run("gnome-extensions", "info", "softfall@avifenesh")[1]:
-            return item("Orb", BAD, "GNOME does not know the extension yet.", "Log out and back in, then run: gnome-extensions enable softfall@avifenesh")
+            return item("Orb", BAD, "GNOME does not know the extension yet.", "Log out and back in." if UUID in (extensions() or []) else f"Log out and back in, then run: gnome-extensions enable {UUID}")
         return item("Orb", BAD, "The GNOME extension is off.", "gnome-extensions enable softfall@avifenesh")
     if kind == "Wayland" and not has("Gtk4LayerShell=1.0"):
-        return item("Orb", BAD, "On this desktop the orb needs gtk4-layer-shell.", install("layer"))
+        return item("Orb", BAD, "On this desktop the orb needs gtk4-layer-shell.", install("layer") if offered("layer") else "This release of your distribution does not have it. Use a newer one, GNOME or X11.")
     return item("Orb", GOOD, f"It can show on this desktop ({os.getenv('XDG_CURRENT_DESKTOP') or kind}).")
 
 
@@ -114,7 +147,9 @@ def hands():
     if x11 and missing and ready.get("can_query_windows") is False:
         return item("Desktop", BAD, f"To list your windows it needs {' and '.join(missing)}.", install(*missing))
     if ready.get("can_query_windows") is False:
-        fix = f"{helper} setup-window-targeting, then log out and back in" if desktop() == "GNOME" else f"Run {helper} doctor to see what this desktop lacks."
+        access = "computer-use-linux@avifenesh.dev"
+        waits = access in (extensions() or []) and not run("gnome-extensions", "info", access)[1]  # switched on, and GNOME looks at the next login
+        fix = ("Log out and back in." if waits else f"{helper} setup-window-targeting, then log out and back in") if desktop() == "GNOME" else f"Run {helper} doctor to see what this desktop lacks."
         return item("Desktop", BAD, "It cannot list your windows.", fix)
     if ready.get("can_build_accessibility_tree") is False:
         return item("Desktop", BAD, "It cannot read what is in a window, because accessibility is off.", f"{helper} setup")
@@ -181,6 +216,9 @@ def account(what, name, mine):
         if not command[0]:
             return item(what, BAD, "No command is set for the agent.", "Fill it in under Model.")
         if not shutil.which(command[0]):
+            others = [AGENTS[k][1] for k, there in installed().items() if there and k != name]
+            if others:
+                return item(what, BAD, f"{title} is not installed ({command[0]}).", f"You have {' and '.join(others)}. Choose it under Model in softfall settings.")
             return item(what, BAD, f"{title} is not installed ({command[0]}).", f"Get it at {home} and log in, or choose another under Model." if home else "Install it, or change the command under Model.")
         return item(what, GOOD, f"{title}{', ' + mine['model'] if mine['model'] else ''}. “Try it” under Model shows whether it answers.")
     if name == "local":

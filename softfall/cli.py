@@ -25,7 +25,7 @@ root = here.parent
 packaged = root == Path("/usr/share/softfall")  # a distribution's package brings the links and the helper itself
 data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 REPO = "https://github.com/avifenesh/softfall"
-UUID = "softfall@avifenesh"
+UUID = doctor.UUID
 
 VOICE = ("sherpa-onnx==2.0.4", "onnx-asr==0.13.0", "onnxruntime==1.32.0", "numpy==2.5.5")
 
@@ -72,7 +72,7 @@ def fetch(url, file, sha, size=0):
     """Download one file, check it, and only then put it in its place."""
     file.parent.mkdir(parents=True, exist_ok=True)
     part = file.with_name(file.name + ".part")
-    say(f"  {file.name}" + (f", {size} MB" if size else ""))
+    say(f"  {file.name.removesuffix('.new')}" + (f", {size} MB" if size else ""))
     seen = hashlib.sha256()
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "softfall"}), timeout=60) as got, part.open("wb") as out:
@@ -222,9 +222,18 @@ def link(app):
         if at.is_symlink() or not at.exists():
             at.unlink(missing_ok=True)
             at.symlink_to(app / "shell")
+    if UUID not in (doctor.extensions("disabled-extensions") or []):  # there it is when the person switched it off
+        listed("enabled-extensions", True)
     if doctor.hands()["state"] == doctor.BAD:
         say("Window access for GNOME")
         doctor.run(settings.helper(), "setup-window-targeting", seconds=60)
+
+
+def listed(key, there):
+    """Put the extension on one of GNOME's lists, or take it off. gnome-extensions cannot before GNOME has seen it at a login."""
+    now = doctor.extensions(key)
+    if now is not None and (UUID in now) != there:
+        doctor.run("gsettings", "set", "org.gnome.shell", key, str([x for x in now if x != UUID] + [UUID] * there))
 
 
 def unlink():
@@ -272,6 +281,9 @@ def mac_app():
 
 
 def setup(args):
+    gone = [] if settings.MAC or not doctor.family() else doctor.missing(packaged)
+    if gone:
+        raise Stop(f"First install what is missing from your system. Nothing is downloaded yet.\n\n  {doctor.install(*gone)}\n\nThen run softfall setup again.")
     settings.home.mkdir(parents=True, exist_ok=True)
     voice()
     models()
@@ -305,6 +317,8 @@ def live():
 def start(args):
     if settings.MAC:
         return subprocess.run(["open", "-b", "io.softfall.Softfall"], check=False).returncode and "Softfall.app is not installed. Run: softfall setup"
+    if not doctor.VOICE.exists() and sys.stderr.isatty():  # from the launcher nobody would see it, and the orb says it itself
+        return "Softfall is not set up yet. Run: softfall setup"
     if doctor.desktop() == "GNOME":
         cmd = ("gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/io/softfall/Desktop", "--method", "io.softfall.Desktop.Toggle")
         return doctor.run(*cmd)[0] and f"{doctor.orb()['text']} {doctor.orb()['fix']}"
@@ -314,6 +328,8 @@ def start(args):
 def window(args):
     if settings.MAC:
         return subprocess.run(["open", "-b", "io.softfall.Softfall", "softfall://settings"], check=False).returncode and "Softfall.app is not installed. Run: softfall setup"
+    if not doctor.has("Gtk=4.0", "Adw=1"):
+        return f"The windows need PyGObject, GTK 4 and libadwaita.\n  {doctor.install('gtk')}"
     os.execv("/usr/bin/python3", ["/usr/bin/python3", str(live() / "softfall/window.py")])
 
 
@@ -325,6 +341,8 @@ def uninstall(args):
     """Take away what setup brought, and nothing else. Settings, voices, memories and speech models of the person's own stay."""
     if not settings.MAC:
         doctor.run("gnome-extensions", "disable", UUID)
+        for key in ("enabled-extensions", "disabled-extensions"):
+            listed(key, False)
         unlink()
     for x in [settings.home / x for x in ("voice", "bin", "app", "app.new")] + [Path.home() / "Applications/Softfall.app"] * settings.MAC:
         if x.is_dir() and not x.is_symlink():

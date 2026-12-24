@@ -51,7 +51,7 @@ class Release(unittest.TestCase):
         for extra in ([], ["--all"]):
             with tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
-                env = {**{k: v for k, v in os.environ.items() if not k.startswith("XDG_")}, "HOME": tmp, "PATH": "/usr/bin:/bin", "SOFTFALL_SETTINGS": str(home / "settings.toml")}
+                env = {**{k: v for k, v in os.environ.items() if not k.startswith("XDG_")}, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none", "HOME": tmp, "PATH": "/usr/bin:/bin", "SOFTFALL_SETTINGS": str(home / "settings.toml")}
                 ours = [".local/share/softfall/" + x for x in ("voice/bin/python", "app/softfall/cli.py", "models/stt/phonon-2/config.json", "models/vad/silero_vad.onnx", "speaker.onnx")]
                 person = [".local/share/softfall/memory.txt", ".local/share/softfall/people/Dana.npy", "settings.toml"]
                 other = ["letter.txt", ".local/share/softfall/models/stt/mine/config.json", ".local/share/gnome-shell/extensions/other/x"]
