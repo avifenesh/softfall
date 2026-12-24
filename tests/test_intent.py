@@ -32,6 +32,12 @@ class Streaming(unittest.TestCase):
             acts, rest = Intent().feed(said, True, World({}))
             self.assertEqual(([a.kind for a in acts], rest), (["help"], ""), said)
 
+    def test_help_starts_no_planner_on_the_way(self):
+        for text in ("Softfall, show me what you can do", "Can you show me what you can do", "Softfall, what can you do for me"):
+            words = text.split()
+            for n in range(1, len(words) + 1):
+                self.assertFalse(Intent().beyond(" ".join(words[:n]), World({})), words[:n])
+
     def test_starts_before_the_sentence_ends(self):
         got, _ = stream("Open the calculator and then scroll down")
         self.assertEqual(got[0], (3, Act("open", "calc")))

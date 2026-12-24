@@ -385,6 +385,8 @@ class Http(Model):
         except urllib.error.HTTPError as err:
             if err.code in (401, 403):
                 raise Trouble(f"{self.name} refused the key." if self.secret else f"{self.name} needs a key. Add it in settings.") from None
+            if err.code in (408, 429, 503, 529):
+                raise Trouble(f"{self.name} is busy ({err.code}). Try again in a moment.") from None  # it says nothing about the picture
             raise Refused(f"{self.name} answered {err.code}: {err.read(300).decode(errors='replace')[:160]}") from None
         except (OSError, http.client.HTTPException):
             raise Trouble(f"I can’t reach {settings.account(self.conf)}.") from None

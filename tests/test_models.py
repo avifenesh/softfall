@@ -26,7 +26,7 @@ STEPS = ['{"do":"open",', '"app":"files"}\n{"do":', '"done"}']
 
 
 class Stand(BaseHTTPRequestHandler):
-    seen, blind = [], False
+    seen, blind, busy = [], False, False
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -34,6 +34,10 @@ class Stand(BaseHTTPRequestHandler):
         if self.path.startswith("/moved"):
             self.send_response(302)
             self.send_header("Location", "/v1/chat/completions")
+            self.end_headers()
+            return
+        if self.busy:
+            self.send_response(429)
             self.end_headers()
             return
         if self.blind and "image" in json.dumps(body["messages"]):
@@ -67,7 +71,7 @@ class Apis(Base):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        Stand.seen, Stand.blind = [], False
+        Stand.seen, Stand.blind, Stand.busy = [], False, False
         os.environ["SOFTFALL_TEST_KEY"] = "not-a-real-key"
 
     def model(self, name, base="/v1"):
@@ -106,6 +110,13 @@ class Apis(Base):
         self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
         self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
         self.assertEqual(len(Stand.seen), 3)
+
+    def test_a_busy_model_keeps_its_eyes(self):
+        m, Stand.busy = self.model("local"), True
+        with self.assertRaisesRegex(models.Trouble, "busy"):
+            self.ask(m, "cGlj")
+        self.assertFalse(m.blind)
+        self.assertEqual(len(Stand.seen), 1)
 
     def test_the_key_does_not_follow_a_redirect(self):
         with self.assertRaises(models.Trouble):

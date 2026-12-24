@@ -210,7 +210,7 @@ class Planner:
             seen = look.picture
             shows = now, seen and seen.data
             # What it has seen already costs time and money again and tells it nothing.
-            ask += "The window, its controls and its picture are the same as in the last message.\n\n" if shows == sent else now + "\n\n"
+            ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
             ask += f"The whole request: {words}. Continue, or done." if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
             if seen and shows != sent:
                 ask += f"\nThe picture is {seen.w} by {seen.h}."

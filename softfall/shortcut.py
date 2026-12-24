@@ -1,7 +1,10 @@
 """Ctrl+Alt+Space on desktops where Softfall has no extension to listen for it: one line in the config of the compositor, or a launcher for KDE."""
 
+import glob
 import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 import doctor
@@ -34,16 +37,71 @@ def place(start):
     return None
 
 
-def taken(text):
+def read(file):
+    """Any bytes and any line ends come back the way they were."""
+    with file.open(encoding="utf-8", errors="surrogateescape", newline="") as f:
+        return f.read()
+
+
+def write(file, text):
+    """All of it or nothing: a full disk must not cost somebody their config."""
+    file = file.resolve()  # a link to a dotfiles folder stays a link
+    fd, new = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
+    try:
+        with open(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(text)
+        shutil.copymode(file, new)
+        os.replace(new, file)
+    except BaseException:
+        Path(new).unlink(missing_ok=True)
+        raise
+
+
+def whole(file, seen):
+    """The lines of a config and of the files it brings in."""
+    file = file.resolve()
+    if file in seen or not file.is_file():
+        return []
+    seen.add(file)
+    try:
+        lines = read(file).splitlines()
+    except OSError:
+        return []
+    for x in list(lines):
+        if more := re.match(r"\s*(?:source\s*=|include\s)\s*[\"']?([^\"'#]+)", x):
+            path = os.path.expandvars(os.path.expanduser(more[1].strip()))
+        elif more := re.match(r"\s*(?:local\s.*=\s*)?(?:require|dofile)\s*\(?\s*[\"']([^\"']+)", x):
+            path = more[1] if more[1].endswith(".lua") else more[1].replace(".", "/") + ".lua"
+        else:
+            continue
+        for found in sorted(glob.glob(os.path.join(file.parent, path))):
+            lines += whole(Path(found), seen)
+    return lines
+
+
+def taken(lines):
     """Does a line of the person's own already use these keys?"""
-    return any(re.search(r"\bspace\b", x) and re.search(r"ctrl|control", x) and re.search(r"\balt\b|mod1", x) for x in text.lower().splitlines() if not x.lstrip().startswith(("#", "--")))
+    lines = [x for x in lines if not x.lstrip().startswith(("#", "--"))]
+    names = dict(m.groups() for x in lines if (m := re.match(r"\s*(?:set\s+|local\s+)?(\$?\w+)\s*=?\s*[\"']?([^\"'#]+)", x)) and (x.lstrip().startswith(("set", "local", "$"))))
+    for x in lines:
+        if not re.search(r"bind", x, re.IGNORECASE):
+            continue
+        for name in sorted(names, key=len, reverse=True):
+            x = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _, name=name: names[name], x)
+        x = x.lower()
+        if re.search(r"(?<![a-z])space(?![a-z])|code\b.*(?<!\d)65(?!\d)", x) and re.search(r"ctrl|control", x) and re.search(r"alt(?!gr)|mod1", x):
+            return True
+    return False
 
 
 def there():
     if desktop() == "kde":
         return kde.exists()
     spot = place("")
-    return bool(spot) and spot[0].exists() and NOTE in spot[0].read_text()
+    try:
+        return bool(spot) and spot[0].exists() and NOTE in read(spot[0])
+    except OSError:
+        return False
 
 
 def add(start, launcher):
@@ -54,11 +112,11 @@ def add(start, launcher):
         return f"{KEYS} opens the orb from your next login on. Change it in System Settings under Shortcuts."
     file, line, again = place(start)
     try:
-        text = file.read_text()
-        if taken(text):
-            return f"{KEYS} is used in {file} already. Give the orb another one there:\n  {line.splitlines()[-1]}"
-        with file.open("a") as out:
-            out.write("\n" * (not text.endswith("\n")) + f"\n{line}\n")
+        text = read(file)
+        if taken(whole(file, set())):
+            return f"{KEYS} is used in your config already. Give the orb other keys in {file}:\n  {line.splitlines()[-1]}"
+        end = "\r\n" if "\r\n" in text else "\n"
+        write(file, text + end * (bool(text) and not text.endswith("\n")) + f"\n{line}\n".replace("\n", end))
     except OSError as err:
         return f"{file} could not be changed ({err.strerror}). Add this yourself:\n  {line.splitlines()[-1]}"
     if again and doctor.run(*again)[0]:
@@ -67,19 +125,25 @@ def add(start, launcher):
 
 
 def remove():
-    """Take away what add() wrote and nothing else."""
+    """Take away what add() wrote and nothing else, whichever desktop is running now. Returns what could not be changed."""
     kde.unlink(missing_ok=True)
-    spot = place("")
-    if not spot or not spot[0].exists():
-        return
-    lines = spot[0].read_text().splitlines(keepends=True)
-    kept, skip = [], False
-    for x in lines:
-        if skip or NOTE in x:
-            skip = NOTE in x and x.startswith("#")  # its line comes next
-            continue
-        kept.append(x)
-    if kept != lines:
-        if kept and not kept[-1].strip():
-            kept.pop()
-        spot[0].write_text("".join(kept))
+    left = []
+    for file in (config / "hypr/hyprland.lua", config / "hypr/hyprland.conf", config / "sway/config", config / "i3/config", Path.home() / ".i3/config"):
+        try:
+            if not file.exists():
+                continue
+            lines = read(file).splitlines(keepends=True)
+            kept, note = [], False
+            for x in lines:
+                ours = note and "space" in x and "softfall" in x
+                note = NOTE in x and x.startswith("#")
+                if NOTE in x or ours:
+                    if NOTE in x and kept and not kept[-1].strip():
+                        kept.pop()  # the empty line above it came with it
+                    continue
+                kept.append(x)
+            if kept != lines:
+                write(file, "".join(kept))
+        except OSError as err:
+            left.append(f"{file} still has the shortcut ({err.strerror}). Remove the line with softfall in it.")
+    return left

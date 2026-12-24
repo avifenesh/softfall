@@ -288,6 +288,8 @@ class Intent:
         only delays the one about "put the word banana in the", so it takes a few words to begin.
         """
         clauses, n = split(text), len(self.done)
+        if any(h.startswith(x) for h in HELP for x in (bare(text), norm(text))):
+            return False  # "what can you do" is answered here, for nothing
         if len(self.left(text).split()) < 7:
             return False
         return self.stuck or n >= len(clauses) or self.match(clauses[n], True, world) is None

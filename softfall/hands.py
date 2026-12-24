@@ -286,7 +286,7 @@ class Hands:
             raise Trouble("There is no window to scroll.")
         x, y = win["x"] + win["w"] / 2, win["y"] + win["h"] * 0.6
         if over:
-            x, y = self.inside(self.box(over, look), win) or (x, y)
+            x, y = self.inside(self.box(over, look), win) or self.middle(over, None)
         reach = 200000 if way.startswith("to ") else win["h"] * amount
         self.shell.send(t="glide", ms=round(160 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.05)

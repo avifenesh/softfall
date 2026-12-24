@@ -288,9 +288,10 @@ def setup(args):
     if gone:
         raise Stop(f"First install what is missing from your system. Nothing is downloaded yet.\n\n  {doctor.install(*gone)}\n\nThen run softfall setup again.")
     settings.home.mkdir(parents=True, exist_ok=True)
-    if doctor.VOICE.exists() and not settings.welcome.exists():
+    if not settings.welcome.exists():
+        # After an update they know their way around. A first setup that breaks off is still a first one the next time.
         settings.welcome.parent.mkdir(parents=True, exist_ok=True)
-        settings.welcome.write_text("done")  # an update: they know their way around
+        settings.welcome.write_text("done" if doctor.VOICE.exists() else "0")
     choose()
     voice()
     speech_models()
@@ -302,10 +303,10 @@ def setup(args):
     helper()
     app = settle()
     link(app)
-    keys(app)
+    told = keys(app)
     say("\nCheckup")
     bad = doctor.main()
-    say("\n" + ("Do what is marked FIX, then run: softfall doctor" if bad else "Ready. Ctrl+Alt+Space opens and closes the orb." if doctor.desktop() == "GNOME" or shortcut.there()
+    say("\n" + ("Do what is marked FIX, then run: softfall doctor" if bad else "Ready. Softfall is in your launcher too." if told else "Ready. Ctrl+Alt+Space opens and closes the orb." if doctor.desktop() == "GNOME" or shortcut.there()
                 else f"Ready. Open Softfall from your launcher, or give this command a shortcut: {command(app)}"))
     return bad
 
@@ -360,6 +361,7 @@ def keys(app):
         yes = False
     if yes:
         say(shortcut.add(start, entry("desktop", start, "softfall" if packaged else app / "softfall.svg")))
+    return yes
 
 
 def command(app):
@@ -403,7 +405,8 @@ def uninstall(args):
         doctor.run("gnome-extensions", "disable", UUID)
         for key in ("enabled-extensions", "disabled-extensions"):
             listed(key, False)
-        shortcut.remove()
+        for line in shortcut.remove():
+            say(line)
         unlink()
     for x in [settings.home / x for x in ("voice", "bin", "app", "app.new")] + [Path.home() / "Applications/Softfall.app"] * settings.MAC:
         if x.is_dir() and not x.is_symlink():

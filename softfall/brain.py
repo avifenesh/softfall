@@ -174,6 +174,7 @@ class Brain:
         self.marks = []  # what it drew on the screen
         self.watches = []  # what it waits for: Watch
         self.muted = False
+        self.hinting = None
         self.tour, self.moved, self.greeted = 0, False, False  # the first minute: which hint is next, and whether they did something since the last one
         self.glancing = self.yielded = False  # checking on a watch, which gives way to anything you say
         self.hands = Hands(self.shell, self.alive)
@@ -278,7 +279,10 @@ class Brain:
             settings.welcome.write_text(text)
 
     def hint(self, wait):
-        threading.Timer(wait, self.events.put, [{"t": "hint"}]).start()
+        if self.hinting:
+            self.hinting.cancel()  # several steps in a row lead to one hint
+        self.hinting = threading.Timer(wait, self.events.put, [{"t": "hint"}])
+        self.hinting.start()
 
     def easy(self):
         """An app that is here and that nobody minds opening."""
@@ -286,6 +290,8 @@ class Brain:
         return found and self.hands.title(found)
 
     def show_hint(self):
+        if self.tour > 1 and not self.moved:
+            return  # it was for a step that the last hint answered already
         if self.busy or self.heard or self.carry or self.asked or not self.hands.apps:
             self.hint(1)
             return

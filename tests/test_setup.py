@@ -111,6 +111,35 @@ class Setup(unittest.TestCase):
             self.assertIn(line, after)
             self.assertEqual(gone, "a = 1\nb = 2\n")
 
+    def test_a_config_keeps_everything_else(self):
+        odd = "# caf\udce9\r\nbindsym Mod4+Return exec foot"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(shortcut.os.environ, {"XDG_CURRENT_DESKTOP": "sway"}), mock.patch.object(shortcut, "config", Path(tmp)), mock.patch.object(doctor, "run", lambda *a, **k: (0, "")):
+            real, file = Path(tmp) / "dotfiles", Path(tmp) / "sway/config"
+            file.parent.mkdir()
+            file.symlink_to(real)
+            real.write_bytes(odd.encode(errors="surrogateescape"))
+            shortcut.add("softfall", "")
+            self.assertTrue(shortcut.there() and file.is_symlink())
+            with mock.patch.object(shortcut.os, "replace", side_effect=OSError(28, "No space left on device")):
+                self.assertIn("still has", shortcut.remove()[0])
+            self.assertEqual(sorted(x.name for x in Path(tmp).iterdir()), ["dotfiles", "sway"])
+            shortcut.os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+            self.assertEqual(shortcut.remove(), [])
+            self.assertEqual(shortcut.read(file), odd + "\r\n")
+            file.write_text(f"# {shortcut.NOTE}\nbindsym Mod4+Return exec foot\n")  # they took our line out themselves
+            shortcut.remove()
+            self.assertEqual(file.read_text(), "bindsym Mod4+Return exec foot\n")
+
+    def test_keys_are_found_however_they_are_written(self):
+        for text in ("bind = CTRL_ALT, space, exec, x", "bind = CTRLALT, SPACE, exec, x", "$m = CTRL ALT\nbind = $m, space, exec, x", "set $mod Mod1\nbindsym $mod+Ctrl+space exec x", 'hl.bind("CTRL + ALT + space", x)', "bindcode Ctrl+Mod1+65 exec x"):
+            self.assertTrue(shortcut.taken(text.splitlines()), text)
+        for text in ("bind = CTRL ALT, backspace, exec, x", "bind = SUPER, space, exec, x", "# bind = CTRL ALT, space, exec, x", "set $mod Mod4\nbindsym $mod+Ctrl+space exec x"):
+            self.assertFalse(shortcut.taken(text.splitlines()), text)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "keys.conf").write_text("bind = CTRL ALT, space, exec, x\n")
+            (Path(tmp) / "main").write_text("source = ./k*.conf\n")
+            self.assertTrue(shortcut.taken(shortcut.whole(Path(tmp) / "main", set())))
+
     def test_keys_that_are_taken_stay_as_they_are(self):
         mine = "bindsym Ctrl+Mod1+space exec rofi\n"
         told, after, _ = self.keys("sway", "sway/config", mine)
@@ -126,8 +155,13 @@ class Setup(unittest.TestCase):
             b.hint = lambda wait: b.show_hint()
             b.greet()
             self.assertIn("open Calculator", told[-1])
+            count = len(told)
+            b.show_hint()
+            self.assertEqual(len(told), count)  # nothing was done since
+            b.moved = True
             b.show_hint()
             self.assertIn("15 times 4", told[-1])
+            b.moved = True
             b.show_hint()
             self.assertEqual((b.tour, settings.welcome.read_text()), (0, "done"))
             count = len(told)
