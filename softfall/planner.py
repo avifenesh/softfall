@@ -10,7 +10,7 @@ import time
 
 import settings
 from hands import EDITABLE
-from intent import KEYS, MAC, MODS, WRITE, app_for, core, danger, norm
+from intent import KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
 from models import Trouble, connect
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
@@ -317,6 +317,9 @@ class Planner:
         said, do = norm(text), step["do"]
         if do in ("open", "scroll", "point", "window", "mark"):
             return True
+        if do == "url":
+            # Once the next part of the sentence has begun, the address in the one before it is complete.
+            return any(re.search(r"\b(?:go to|open|visit|browse to)\b", x, re.IGNORECASE) for x in split(text)[:-1])
         if do == "click" and "x" in step:
             name = str(step.get("what") or "")
             return bool(name) and norm(name) in said and not danger("click", name)

@@ -222,6 +222,8 @@ class Early(unittest.TestCase):
             ({"do": "type", "text": "Dear Dana, I"}, "write to Dana about friday and then", False),
             ({"do": "key", "keys": "enter"}, "press enter and then", False),
             ({"do": "url", "url": "x.com"}, "go to x.com and then", False),
+            ({"do": "url", "url": "x.com"}, "go to x.com, then write Dana", True),
+            ({"do": "url", "url": "x.com"}, "write to Dana, then go to x.com", False),
         ):
             self.assertEqual(Planner.early(step, self.look, said), want, (step, said))
 

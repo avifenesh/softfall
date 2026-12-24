@@ -1,5 +1,6 @@
 """Any Linux desktop: computer-use-linux sees and does everything. gnome.py replaces the parts its extension does better."""
 
+import contextlib
 import ctypes
 import json
 import math
@@ -57,8 +58,13 @@ class Controls(hands.Hands):
             return app
 
     def see(self, win, wid):
-        state = self.computer.call("get_app_state", window_id=wid, include_screenshot=False)
-        return Look(win, wid, state.get("snapshot_id"), state.get("accessibility_tree") or [], state.get("typing"))
+        state = self.computer.call("get_app_state", window_id=wid, include_screenshot=False, visible_only=True)
+        nodes = state.get("accessibility_tree") or []
+        if rest := state.get("accessibility_tree_spill"):
+            # A crowded window does not fit into the answer. The file has all of it, until the next look.
+            with contextlib.suppress(OSError, ValueError):
+                nodes = json.loads(Path(rest["path"]).read_text())
+        return Look(win, wid, state.get("snapshot_id"), nodes, state.get("typing"))
 
     def read(self, win):
         try:
