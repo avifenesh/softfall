@@ -17,9 +17,10 @@ for at in ../../../agent-sh/computer-use-mac ../../computer-use-mac; do [ -n "$h
 if [ -z "$helper" ]; then
   helper=$PWD/build/computer-use-mac
   git clone -q https://github.com/agent-sh/computer-use-mac "$helper"
-  git -C "$helper" checkout -q 1d3fd81db8fffcdd5c60b5cf574583db20761ddd
+  git -C "$helper" checkout -q 53a5d0696c0decba5a5aabb92a75edb3b9c4b354
 fi
 "$helper/build.sh"
+grep -q visible_only= "$helper/build/computer-use-mac" || { echo "computer-use-mac in $helper is older than Softfall needs. Update it."; exit 1; }
 cp "$helper/build/computer-use-mac" "$app/Contents/MacOS/"
 # A steady signature keeps the permissions across builds. Without a certificate they are asked for again each time.
 name=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: .*\)"/\1/p' | head -1)
