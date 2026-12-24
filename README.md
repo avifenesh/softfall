@@ -29,7 +29,7 @@ One of these, then `softfall setup`:
 
 | | |
 |---|---|
-| Any Linux | `npm install -g softfall` |
+| Any Linux, or a Mac | `npm install -g softfall` |
 | The same, with Rust | `cargo install softfall` |
 | Debian 13, Ubuntu 25.04 and later | `sudo apt install ./softfall_*_amd64.deb` |
 | Fedora | `sudo dnf install ./softfall-*.fedora.x86_64.rpm` |
@@ -47,8 +47,6 @@ softfall doctor    # what works, and what to do about the rest
 
 You also need a model. Out of the box that is [Claude Code](https://claude.com/claude-code), installed and logged in. Any other is one click in the settings.
 
-On a Mac, build the app from source for now. The [Mac](#mac) section has the two commands.
-
 ### Linux desktops
 
 | | |
@@ -63,16 +61,7 @@ Outside GNOME, give the command `softfall` a shortcut in your desktop's settings
 
 ### Mac
 
-You need macOS 15 or later on Apple silicon, Xcode's command line tools and [uv](https://docs.astral.sh/uv).
-
-```sh
-git clone https://github.com/avifenesh/softfall
-softfall/mac/install.sh
-```
-
-This builds Softfall.app, puts it into your Applications folder and opens it. It asks for Accessibility, Screen Recording and Microphone. Control Shift Space opens and closes the orb, because Control Option Space already switches the keyboard language there. It is also in the Dock and the menu bar: click to open it, right-click for its settings. API keys go into the keychain.
-
-A signed app to download comes later. Without an Apple certificate of your own in the keychain, macOS asks for the permissions again after each build.
+You need macOS 15 or later on Apple silicon and [uv](https://docs.astral.sh/uv). `softfall setup` puts Softfall.app, signed and notarized by Apple, into your Applications folder and opens it. It asks for Accessibility, Screen Recording and Microphone. Control Shift Space opens and closes the orb, because Control Option Space already switches the keyboard language there. It is also in the Dock and the menu bar: click to open it, right-click for its settings. API keys go into the keychain.
 
 ### Remove it
 
@@ -206,7 +195,7 @@ SOFTFALL_SETTINGS=~/.cache/softfall/hearing.toml tests/desk.sh /usr/bin/python3 
 
 `desk.sh` runs a private headless GNOME, so tests never touch your desktop. On a Mac, `tests/mac_brain.py` runs the brain against a stand-in desktop, `tests/mac_film.py` takes over the real screen for two minutes and films it, and `Softfall --pictures FOLDER` draws every window without showing it.
 
-`mac/install.sh` fetches [computer-use-mac](https://github.com/agent-sh/computer-use-mac) at a fixed commit, unless its source is next to this folder or named in `COMPUTER_USE_MAC`.
+To build the Mac app yourself, run `mac/install.sh` in a terminal on the Mac. It needs Xcode's command line tools and `uv`. Without an Apple certificate in your keychain, macOS asks for the permissions again after each build. The script fetches [computer-use-mac](https://github.com/agent-sh/computer-use-mac) at a fixed commit, unless its source is next to this folder or named in `COMPUTER_USE_MAC`.
 
 ## License
 
