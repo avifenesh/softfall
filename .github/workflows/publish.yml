@@ -1,6 +1,6 @@
 name: publish
 
-# Publishing the release on GitHub sends the same version to npm and PyPI. Run by hand from its tag, it only publishes what is not there yet.
+# Publishing the release on GitHub sends the same version to npm. Run by hand, it only publishes what is not there yet.
 on:
   release:
     types: [published]
@@ -8,7 +8,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm shows which run built it, and PyPI takes it instead of a key
+  id-token: write # npm shows which run built it
 
 jobs:
   npm:
@@ -32,13 +32,3 @@ jobs:
           fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-  pypi:
-    if: ${{ github.repository == 'avifenesh/softfall' && startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: pipx run build
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true

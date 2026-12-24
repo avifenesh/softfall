@@ -9,7 +9,6 @@ A small voice orb for Linux and Mac. It opens apps, clicks, types and scrolls wi
 
 [![CI](https://github.com/avifenesh/softfall/actions/workflows/ci.yml/badge.svg)](https://github.com/avifenesh/softfall/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/softfall)](https://www.npmjs.com/package/softfall)
-[![PyPI](https://img.shields.io/pypi/v/softfall)](https://pypi.org/project/softfall)
 [![crates.io](https://img.shields.io/crates/v/softfall)](https://crates.io/crates/softfall)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -31,7 +30,6 @@ One of these, then `softfall setup`:
 | | |
 |---|---|
 | Any Linux, or a Mac | `npm install -g softfall` |
-| The same, with Python | `pipx install softfall` or `uv tool install softfall` |
 | The same, with Rust | `cargo install softfall` |
 | Debian 13, Ubuntu 25.04 and later | `sudo apt install ./softfall_*_amd64.deb` |
 | Fedora | `sudo dnf install ./softfall-*.fedora.x86_64.rpm` |
