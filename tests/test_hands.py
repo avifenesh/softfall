@@ -37,9 +37,14 @@ class Target(unittest.TestCase):
             window(self.two).field("hi")
 
     def test_one_field_in_sight_is_the_one(self):
-        look = window(self.two)
-        look.nodes[2]["states"].remove("showing")
-        self.assertEqual(look.field("hi")["index"], 1)
+        def field(typing, *unseen):
+            nodes = [{"index": i, "role": "text box", "name": f"Field {i}", "states": ["editable"] + ["showing"] * (i not in unseen)} for i in range(3)]
+            return Look({"id": 1, "title": "Page", "app": "Google Chrome"}, 1, 1, nodes, typing).field("hi")
+
+        self.assertEqual(field(self.two, 2)["index"], 1)
+        with self.assertRaises(Unsure):
+            field(self.one, 1)  # the only one is far down the page
+        self.assertIsNone(field({"target": 2, "focused": 2, "address_bar": 0, "page_fields": [1, 2]}, 2))  # its caret is still in it
 
     def test_a_page_without_fields_leaves_the_address_bar_alone(self):
         look = window({"focused": 0, "address_bar": 0})

@@ -77,9 +77,14 @@ class Look:
         bar, n = t.get("address_bar"), t.get("target")
         if bar is not None and ADDRESS.fullmatch(text.strip()) and t.get("focused") in (None, bar):
             n = bar
-        elif n is None and bar is not None:
+        shown = {i["index"]: i["role"] for i in self.nodes}
+        if n is not None and n not in shown:  # scrolled out of sight
+            if n == t.get("focused"):
+                return None
+            n = None
+        if n is None and bar is not None:
             # The person means a field they can see.
-            seen = [i for i in t.get("page_fields") or [] if "showing" in (self.by_index(i) or {}).get("states", []) and "password" not in self.by_index(i)["role"]]
+            seen = [i for i in t.get("page_fields") or [] if "password" not in shown.get(i, "password")]
             if len(seen) != 1:
                 raise Unsure("The page has several fields and none is in use. Give the number of the right one." if seen else "I see no field to type in on this page.")
             n = seen[0]
