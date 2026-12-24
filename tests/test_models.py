@@ -27,7 +27,7 @@ STEPS = ['{"do":"open",', '"app":"files"}\n{"do":', '"done"}']
 
 
 class Stand(BaseHTTPRequestHandler):
-    seen, blind, busy = [], False, False
+    seen, blind, busy, why = [], False, False, ""
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -45,7 +45,7 @@ class Stand(BaseHTTPRequestHandler):
         if self.blind and "image" in json.dumps(body["messages"]):
             self.send_response(400)
             self.end_headers()
-            self.wfile.write(b"no pictures here")
+            self.wfile.write(self.why.encode())
             return
         self.send_response(200)
         self.end_headers()
@@ -112,6 +112,13 @@ class Apis(Base):
         self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
         self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
         self.assertEqual(len(Stand.seen), 3)
+
+    def test_only_a_model_that_says_so_is_remembered_as_blind(self):
+        Stand.blind = True
+        for Stand.why, blind in (("this model does not support image input", True), ("image too large", False), ("internal error", False)):
+            m = self.model("local")
+            self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
+            self.assertEqual((m.blind, m.reads_only), (True, blind), Stand.why)
 
     def test_a_busy_model_keeps_its_eyes(self):
         m, Stand.busy = self.model("local"), True
@@ -239,6 +246,7 @@ class Early(unittest.TestCase):
             ({"do": "url", "url": "en.wikipedia.org/wiki/Cat"}, "open wikipedia and search for cats", False),
             ({"do": "url", "url": "https://duckduckgo.com?q=ca"}, "open duckduckgo and search for ca", False),
             ({"do": "url", "url": "https://github.com@evil.example"}, "go to github and search for cats", False),
+            ({"do": "url", "url": "https://[bad"}, "go to github and search for cats", False),
         ):
             self.assertEqual(Planner.early(step, self.look, said), want, (step, said))
 
@@ -264,7 +272,7 @@ class Early(unittest.TestCase):
         conf = {"planner": "local", "local": {"model": "a"}, "behavior": {"see": True, "instructions": ""}}
         brain = SimpleNamespace(conf=conf, log=lambda *_, **__: None, see=see, fresh=threading.Event(), say=self.fail, steps=[])
         planner = Planner(hands, brain)
-        made = lambda *_: SimpleNamespace(blind=False, up=lambda: True, close=lambda: None, ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
+        made = lambda *_: SimpleNamespace(blind=False, reads_only=False, up=lambda: True, close=lambda: None, ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
         with unittest.mock.patch("planner.connect", made):
             planner.connect()
             for _ in range(3):
@@ -272,7 +280,7 @@ class Early(unittest.TestCase):
                 talk.direct = True
                 talk.update("What does it say", True)
                 planner.run(talk, str, see())
-                planner.model.blind = planner.model.blind or len(asked) == 1
+                planner.model.blind = planner.model.reads_only = planner.model.blind or len(asked) == 1
             conf["local"] = {"model": "b"}
             planner.connect()
             planner.connect()

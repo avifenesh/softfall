@@ -367,6 +367,7 @@ class Http(Model):
     def __init__(self, *args):
         super().__init__(*args)
         self.messages, self.secret, self.closed, self.blind = [], None, False, False
+        self.reads_only = False  # it said that it takes no pictures
         self.seen = None  # the newest picture, and which message brought it
 
     def headers(self):
@@ -413,12 +414,15 @@ class Http(Model):
             raise Trouble(f"No model is chosen for {settings.account(self.conf)}. Pick one in settings.")
         try:
             return self.open(self.PATH, self.body(seen or plain))
-        except Refused:
+        except Refused as err:
             if not seen:
                 raise
+            why = str(err)
         # Some models only read text. The list of controls still helps them.
         res = self.open(self.PATH, self.body(plain))
         self.blind = True
+        # A server that failed once, or one picture that was too large, says nothing about the next request.
+        self.reads_only = bool(re.search(r"image|vision|multi-?modal", why, re.IGNORECASE)) and not re.search(r"too (?:large|big|many)|exceed|size|limit|decode|process", why, re.IGNORECASE)
         return res
 
     def fetch(self, events, plain, seen):

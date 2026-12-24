@@ -116,7 +116,10 @@ def visited(url, text):
     asked = VISIT.fullmatch(first) if more else None
     if not asked:
         return False
-    at = urllib.parse.urlsplit(url.casefold() if "://" in url else "//" + url.casefold())
+    try:
+        at = urllib.parse.urlsplit(url.casefold() if "://" in url else "//" + url.casefold())
+    except ValueError:
+        return False
     if at.path.strip("/") or at.query or at.fragment or "@" in at.netloc:
         return False
     host = at.netloc.removeprefix("www.")
@@ -174,14 +177,14 @@ class Planner:
         conf = self.brain.conf
         chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
-            if getattr(self.model, "blind", False):
+            if getattr(self.model, "reads_only", False):
                 self.reader = self.chosen
             self.model.close()
         self.model, self.trouble, self.chosen = None, None, chosen
         try:
             self.model = connect(conf, SYSTEM)
             if chosen == self.reader:
-                self.model.blind = True  # it only reads text, which it said last time
+                self.model.blind = self.model.reads_only = True  # which it said last time
         except Trouble as err:
             self.trouble = err
 
