@@ -126,12 +126,17 @@ class Setup(unittest.TestCase):
             shortcut.os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
             self.assertEqual(shortcut.remove(), [])
             self.assertEqual(shortcut.read(file), odd + "\r\n")
+            real.chmod(0o444)
+            shortcut.os.environ["XDG_CURRENT_DESKTOP"] = "sway"
+            self.assertIn("read-only", shortcut.add("softfall", ""))
+            real.chmod(0o644)
             file.write_text(f"# {shortcut.NOTE}\nbindsym Mod4+Return exec foot\n")  # they took our line out themselves
             shortcut.remove()
             self.assertEqual(file.read_text(), "bindsym Mod4+Return exec foot\n")
 
     def test_keys_are_found_however_they_are_written(self):
-        for text in ("bind = CTRL_ALT, space, exec, x", "bind = CTRLALT, SPACE, exec, x", "$m = CTRL ALT\nbind = $m, space, exec, x", "set $mod Mod1\nbindsym $mod+Ctrl+space exec x", 'hl.bind("CTRL + ALT + space", x)', "bindcode Ctrl+Mod1+65 exec x"):
+        for text in ("bind = CTRL_ALT, space, exec, x", "bind = CTRLALT, SPACE, exec, x", "$m = CTRL ALT\nbind = $m, space, exec, x", "set $mod Mod1\nbindsym $mod+Ctrl+space exec x", 'hl.bind("CTRL + ALT + space", x)', "bindcode Ctrl+Mod1+65 exec x",
+                     "bindsym {\n  Ctrl+Mod1+space exec x\n}", 'hl.bind(\n  "CTRL + ALT + space",\n  x)', "$a = ALT\n$m = CTRL $a\nbind = $m, space, exec, x"):
             self.assertTrue(shortcut.taken(text.splitlines()), text)
         for text in ("bind = CTRL ALT, backspace, exec, x", "bind = SUPER, space, exec, x", "# bind = CTRL ALT, space, exec, x", "set $mod Mod4\nbindsym $mod+Ctrl+space exec x"):
             self.assertFalse(shortcut.taken(text.splitlines()), text)

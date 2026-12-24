@@ -1,5 +1,6 @@
 """Ctrl+Alt+Space on desktops where Softfall has no extension to listen for it: one line in the config of the compositor, or a launcher for KDE."""
 
+import errno
 import glob
 import os
 import re
@@ -45,6 +46,8 @@ def read(file):
 
 def write(file, text):
     """All of it or nothing: a full disk must not cost somebody their config."""
+    if not os.access(file, os.W_OK):
+        raise OSError(errno.EACCES, "it is read-only")
     file = file.resolve()  # a link to a dotfiles folder stays a link
     fd, new = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
     try:
@@ -84,12 +87,11 @@ def taken(lines):
     lines = [x for x in lines if not x.lstrip().startswith(("#", "--"))]
     names = dict(m.groups() for x in lines if (m := re.match(r"\s*(?:set\s+|local\s+)?(\$?\w+)\s*=?\s*[\"']?([^\"'#]+)", x)) and (x.lstrip().startswith(("set", "local", "$"))))
     for x in lines:
-        if not re.search(r"bind", x, re.IGNORECASE):
-            continue
-        for name in sorted(names, key=len, reverse=True):
-            x = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _, name=name: names[name], x)
+        for _ in range(3):  # a name may stand for other names
+            for name in sorted(names, key=len, reverse=True):
+                x = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _, name=name: names[name], x)
         x = x.lower()
-        if re.search(r"(?<![a-z])space(?![a-z])|code\b.*(?<!\d)65(?!\d)", x) and re.search(r"ctrl|control", x) and re.search(r"alt(?!gr)|mod1", x):
+        if re.search(r"(?<![a-z])space(?![a-z])|(?<!\w)(?:code:)?65(?!\w)", x) and re.search(r"ctrl|control", x) and re.search(r"alt(?!gr)|mod1", x):
             return True
     return False
 

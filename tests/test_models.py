@@ -39,6 +39,7 @@ class Stand(BaseHTTPRequestHandler):
         if self.busy:
             self.send_response(429)
             self.end_headers()
+            self.wfile.write(b"insufficient_quota")
             return
         if self.blind and "image" in json.dumps(body["messages"]):
             self.send_response(400)
@@ -113,7 +114,7 @@ class Apis(Base):
 
     def test_a_busy_model_keeps_its_eyes(self):
         m, Stand.busy = self.model("local"), True
-        with self.assertRaisesRegex(models.Trouble, "busy"):
+        with self.assertRaisesRegex(models.Trouble, "insufficient_quota"):
             self.ask(m, "cGlj")
         self.assertFalse(m.blind)
         self.assertEqual(len(Stand.seen), 1)
