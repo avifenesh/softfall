@@ -236,6 +236,11 @@ def unlink():
         (data / f"applications/io.softfall.{kind}.desktop").unlink(missing_ok=True)
 
 
+def signer(app):
+    """The rule by which macOS knows an app again. A temporary signature has one that fits only this build."""
+    return subprocess.run(["codesign", "-d", "-r-", app], check=False, capture_output=True, text=True).stdout
+
+
 def mac_app():
     say(f"Softfall.app {settings.VERSION}")
     name, app = "Softfall-mac-arm64.zip", Path.home() / "Applications/Softfall.app"
@@ -257,8 +262,9 @@ def mac_app():
         call("ditto", "-xk", Path(tmp) / name, tmp, what="The app could not be unpacked.")
         subprocess.run(["pkill", "-x", "Softfall"], check=False)
         if app.exists():
-            # macOS ties permissions to the exact build. Old entries would look allowed and do nothing.
-            subprocess.run(["tccutil", "reset", "All", "io.softfall.Softfall"], check=False, capture_output=True)
+            # macOS ties permissions to who signed it. After another signer old entries would look allowed and do nothing.
+            if signer(app) != signer(Path(tmp) / "Softfall.app"):
+                subprocess.run(["tccutil", "reset", "All", "io.softfall.Softfall"], check=False, capture_output=True)
             shutil.rmtree(app)
         app.parent.mkdir(exist_ok=True)
         shutil.move(Path(tmp) / "Softfall.app", app)
