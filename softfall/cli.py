@@ -50,16 +50,16 @@ SMALL = (
     ("speaker.onnx", 30, "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
      "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"),
 )
-HELPER = "0.7.75"  # Computer Use Linux: sees and uses the windows
+HELPER = "0.7.76"  # Computer Use Linux: sees and uses the windows
 HELPERS = {
-    "computer-use-linux-x86_64-unknown-linux-gnu": "943d8f71fe8120bf991f2e7e7f6bd1c2cf202315573bdaea310b3b0616c116fe",
-    "computer-use-linux-cosmic-x86_64-unknown-linux-gnu": "b46353d2397f1cf86b7c003cfbf2a8697ec4bce2d30df81dbf9f7acfeff75536",
-    "computer-use-linux-x86_64-unknown-linux-musl": "8aee5c962df00d3f7cceec44f8c4589336fd432377350ee49567d8d913bf2635",
-    "computer-use-linux-cosmic-x86_64-unknown-linux-musl": "c3218385bcf4573966378c0bf176cef641b9b8747c80727ca12ec415c624b837",
-    "computer-use-linux-aarch64-unknown-linux-gnu": "7dd17e92243356c4338cec7535f18229020f10fb496741e088744b30506007ad",
-    "computer-use-linux-cosmic-aarch64-unknown-linux-gnu": "e5013bbad4235b357bd72878aeceb476e2da1b70926f8c063dc4ecf34e6c2722",
-    "computer-use-linux-aarch64-unknown-linux-musl": "541fee81f6d255b169479a6a6ef414d8df077a218aaa5c7220857f339c37e9d6",
-    "computer-use-linux-cosmic-aarch64-unknown-linux-musl": "6d971cc669203684fa30ab6ab2402382a66229326e51fd415c0623d8d4629f6e",
+    "computer-use-linux-x86_64-unknown-linux-gnu": "87defa95274931f164788ffffadb9a471ce7b54f5b21c9f3d6b2df7097d58f06",
+    "computer-use-linux-cosmic-x86_64-unknown-linux-gnu": "19dd5a3b8f5b0f6b00e728adeaf83251affcdcbb655321753f6f05b7f8fe06ff",
+    "computer-use-linux-x86_64-unknown-linux-musl": "dd742c132c4eed649d18e022ed72e5a61fadee8e2150dca0799f22fb133e5469",
+    "computer-use-linux-cosmic-x86_64-unknown-linux-musl": "d63944a6ae627f4e62f82fd0da8b468d8d217cb069fef7c2a53dc99fc92d27c3",
+    "computer-use-linux-aarch64-unknown-linux-gnu": "ee5cbfcd1bbce6d2cc2a0e4021f3b23e5d426d314a017553197f2685b8ebab17",
+    "computer-use-linux-cosmic-aarch64-unknown-linux-gnu": "71823de6e9173faf62917c903db666f559599fe22a3177d95279562bcefa96b8",
+    "computer-use-linux-aarch64-unknown-linux-musl": "1ee816a9afa6bae834f136509a2aaf47d5fcad57330fe73265b5b8752c994c4a",
+    "computer-use-linux-cosmic-aarch64-unknown-linux-musl": "aed4de648535a34dae515f70f54ca811b7928fa0153d2e2a77a288b113247f5d",
 }
 
 
