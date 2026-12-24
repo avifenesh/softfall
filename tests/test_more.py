@@ -133,7 +133,7 @@ class Watching(unittest.TestCase):
     def test_the_model_is_asked_only_after_a_change(self):
         brain, asked, said = Brain.__new__(Brain), [], []
         seen = [look()]
-        brain.hands = SimpleNamespace(desk={"focus": WIN, "windows": [WIN]}, read=lambda win: seen[0])
+        brain.hands = SimpleNamespace(desk={"focus": WIN, "windows": [WIN]}, read=lambda win, words: seen[0])
         brain.decider = SimpleNamespace(model=None)
         brain.planner = SimpleNamespace(happened=lambda w, look, second: asked.append(1) or len(asked) == 2, snap=lambda look: None)
         brain.say, brain.turn = said.append, 0
@@ -156,7 +156,7 @@ class Watching(unittest.TestCase):
         """Watch a window for an hour. Returns the seconds at which the model was asked, and when it saw that it is done."""
         brain, now, asked = Brain.__new__(Brain), [1000.0], []
 
-        def read(win):
+        def read(win, words):
             out = look()
             out.nodes[0]["name"], out.picture = text(now[0] - 1000), None
             return out

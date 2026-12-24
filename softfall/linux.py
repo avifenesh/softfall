@@ -57,8 +57,8 @@ class Controls(hands.Hands):
         except TypeError:
             return app
 
-    def see(self, win, wid):
-        state = self.computer.call("get_app_state", window_id=wid, include_screenshot=False, visible_only=True)
+    def see(self, win, wid, words=False):
+        state = self.computer.call("get_app_state", window_id=wid, include_screenshot=False, visible_only=not (words or self.words))
         nodes = state.get("accessibility_tree") or []
         if rest := state.get("accessibility_tree_spill"):
             # A crowded window does not fit into the answer. The file has all of it, until the next look.
@@ -66,9 +66,9 @@ class Controls(hands.Hands):
                 nodes = json.loads(Path(rest["path"]).read_text())
         return Look(win, wid, state.get("snapshot_id"), nodes, state.get("typing"))
 
-    def read(self, win):
+    def read(self, win, words=False):
         try:
-            return self.see(win, win["id"])
+            return self.see(win, win["id"], words)
         except Refused:
             return None  # the window changed meanwhile
 

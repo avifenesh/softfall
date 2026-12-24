@@ -10,7 +10,7 @@ import time
 
 import settings
 from hands import EDITABLE
-from intent import KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
+from intent import FILLER, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
 from models import Trouble, connect
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
@@ -61,6 +61,7 @@ Rules:
 
 ORDERED = re.compile(r"\b(?:remember|forget|don't forget|from now on|keep in mind|always|never|note that)\b", re.IGNORECASE)
 MEMORY = 600  # seconds that a step is worth mentioning
+VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 
 if MAC:
     SYSTEM = SYSTEM.replace("a Linux desktop", "a Mac").replace("ctrl+s", "cmd+s")
@@ -82,7 +83,9 @@ def describe(look, desk, limit=140):
             flags.append("address bar")
         lines.append((role in ("label", "image", "heading"), f"{n['index']} {role} {json.dumps(name[:80], ensure_ascii=False)}" + (f" text={json.dumps(text[-300:], ensure_ascii=False)}" if text else "") + (" " + ",".join(flags) if flags else "")))
     # In a crowded window the things to press matter more than the words around them.
-    kept = sorted(range(len(lines)), key=lambda i: (lines[i][0], i))[:limit]
+    order = sorted(range(len(lines)), key=lambda i: (lines[i][0], i))
+    words = [i for i in order if lines[i][0]][: limit // 5]  # some words always stay, such as "Download finished"
+    kept = [i for i in order if i not in words][: limit - len(words)] + words
     lines = [lines[i][1] for i in sorted(kept)]
     win = look.win
     others = [w["title"][:60] for w in desk["windows"] if not win or w["id"] != win["id"]]
@@ -102,6 +105,18 @@ def recent(steps, now):
 def called(node):
     """What to call a control that has no name."""
     return "the text field" if node.get("role") in EDITABLE else f"the {node.get('role') or 'control'}"
+
+
+def visited(url, text):
+    """Is this the address, or the site's name, that the first part of the sentence asks for and nothing else? It is complete once the next part has begun."""
+    first, *more = split(text)
+    asked = VISIT.fullmatch(first) if more else None
+    if not asked:
+        return False
+    host, _, path = re.sub(r"^https?://", "", url.casefold()).partition("/")
+    host = host.removeprefix("www.")
+    said = re.sub(r"\s*\bdot\b\s*", ".", re.sub(r"^(?:https?://)?(?:www\.)?", "", asked[1].casefold()))
+    return not path and "".join(re.findall(r"[\w.-]", said)).strip(".") in (host, host.partition(".")[0])
 
 
 def keys_from(text):
@@ -208,6 +223,7 @@ class Planner:
             if brain.conf["behavior"]["see"] and not look.picture:
                 hands.picture(look)
             seen = look.picture
+            hands.words = not seen or getattr(self.model, "blind", False)  # from the next look on
             shows = now, seen and seen.data
             # What it has seen already costs time and money again and tells it nothing.
             ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
@@ -318,8 +334,7 @@ class Planner:
         if do in ("open", "scroll", "point", "window", "mark"):
             return True
         if do == "url":
-            # Once the next part of the sentence has begun, the address in the one before it is complete.
-            return any(re.search(r"\b(?:go to|open|visit|browse to)\b", x, re.IGNORECASE) for x in split(text)[:-1])
+            return visited(str(step.get("url") or ""), text)
         if do == "click" and "x" in step:
             name = str(step.get("what") or "")
             return bool(name) and norm(name) in said and not danger("click", name)

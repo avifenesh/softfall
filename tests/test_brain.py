@@ -29,7 +29,7 @@ class Hands:
     def look(self):
         self.look_now = Look(self.desk["focus"], self.desk["focus"]["id"])
 
-    def read(self, win):
+    def read(self, win, words=False):
         return Look(win, win["id"])
 
     def pause(self, seconds):

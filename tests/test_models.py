@@ -20,7 +20,7 @@ import gate
 import models
 import settings
 from hands import Look
-from planner import Planner, Talk
+from planner import Planner, Talk, describe
 
 STEPS = ['{"do":"open",', '"app":"files"}\n{"do":', '"done"}']
 
@@ -223,9 +223,27 @@ class Early(unittest.TestCase):
             ({"do": "key", "keys": "enter"}, "press enter and then", False),
             ({"do": "url", "url": "x.com"}, "go to x.com and then", False),
             ({"do": "url", "url": "x.com"}, "go to x.com, then write Dana", True),
+            ({"do": "url", "url": "https://www.github.com/"}, "please open GitHub and then search for cats", True),
+            ({"do": "url", "url": "https://bbc.co.uk"}, "Go to bbc dot co dot uk, and scroll down", True),
             ({"do": "url", "url": "x.com"}, "write to Dana, then go to x.com", False),
+            # Guessed from half a word, and then it was another one.
+            ({"do": "url", "url": "https://git-scm.com"}, "go to github.com, then search for cats", False),
+            ({"do": "url", "url": "amazon.com"}, "go to amazon.de and search for cats", False),
+            ({"do": "url", "url": "https://new.com"}, "open the calculator and then go to new", False),
+            ({"do": "url", "url": "x.com"}, "don't open x.com, go to y.com", False),
+            ({"do": "url", "url": "x.com"}, "go to x.com. no wait, go to y.com", False),
+            ({"do": "url", "url": "x.com"}, "when the download is finished go to x.com and click download", False),
+            ({"do": "url", "url": "example.com"}, "type visit example.com and select a plan", False),
+            ({"do": "url", "url": "example.com"}, "write an email to Dana saying please, visit example.com, and check the prices", False),
+            ({"do": "url", "url": "en.wikipedia.org/wiki/Cat"}, "open wikipedia and search for cats", False),
         ):
             self.assertEqual(Planner.early(step, self.look, said), want, (step, said))
+
+    def test_words_stay_in_a_crowded_window(self):
+        nodes = [{"index": 0, "role": "label", "name": "Download finished"}] + [{"index": i, "role": "button", "name": f"Button {i}"} for i in range(1, 400)]
+        seen = describe(Look({"id": 1, "title": "Page", "app": "Browser"}, nodes=nodes), {"windows": []})
+        self.assertIn("Download finished", seen)
+        self.assertEqual(seen.count(" button "), 139)
 
     def test_held_steps_run_only_if_the_sentence_ended_there(self):
         planner = Planner(SimpleNamespace(alive=lambda: None), None)

@@ -206,6 +206,7 @@ class Brain:
         intent.hold_words[:], intent.ask_words[:] = conf["behavior"]["hold_words"], conf["behavior"]["ask_words"]
         self.shell.send(t="orb", position=conf["orb"]["position"])
         self.hands.pace = settings.PACES[conf["behavior"]["pace"]]
+        self.hands.words = not conf["behavior"]["see"]
         name = conf["planner"]
         if not old or (old["planner"], old[name]) != (name, conf[name]):
             self.do(self.planner.connect, always=True)
@@ -363,7 +364,7 @@ class Brain:
                 self.watches.remove(w)
                 self.say(f"I stopped watching for {w.what}. " + ("That took too long." if win else "The window is gone."))
                 continue
-            look = self.hands.read(win)
+            look = self.hands.read(win, words=True)
             if not look:
                 continue
             w.at = time.monotonic()

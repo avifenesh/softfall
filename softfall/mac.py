@@ -57,7 +57,7 @@ class Hands(hands.Hands):
                 tell({"t": "desk", "focus": next((w for w in seen if w["focused"]), None), "windows": seen})
             time.sleep(0.12)
 
-    def read(self, win):
+    def read(self, win, words=True):
         try:
             got = self.computer.call("get_app_state", window_id=win["id"])
         except Refused:

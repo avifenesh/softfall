@@ -107,6 +107,7 @@ class Hands:
         self.look_now = Look(None)
         self.apps = self.installed()
         self.pace = 1.0  # how long moves take
+        self.words = False  # read a web page's text as well, for a planner that gets no picture
 
     def send(self, kind, **args):
         """Keys, text, clicks, wheel and opening apps."""
