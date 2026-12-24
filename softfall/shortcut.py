@@ -84,7 +84,7 @@ def whole(file, seen):
 
 def taken(lines):
     """Does a line of the person's own already use these keys?"""
-    lines = [x for x in lines if not x.lstrip().startswith(("#", "--"))]
+    lines = [x for x in lines if not x.lstrip().startswith(("#", "--")) and "kb_options" not in x]
     names = dict(m.groups() for x in lines if (m := re.match(r"\s*(?:set\s+|local\s+)?(\$?\w+)\s*=?\s*[\"']?([^\"'#]+)", x)) and (x.lstrip().startswith(("set", "local", "$"))))
     for x in lines:
         for _ in range(3):  # a name may stand for other names

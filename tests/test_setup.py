@@ -138,7 +138,7 @@ class Setup(unittest.TestCase):
         for text in ("bind = CTRL_ALT, space, exec, x", "bind = CTRLALT, SPACE, exec, x", "$m = CTRL ALT\nbind = $m, space, exec, x", "set $mod Mod1\nbindsym $mod+Ctrl+space exec x", 'hl.bind("CTRL + ALT + space", x)', "bindcode Ctrl+Mod1+65 exec x",
                      "bindsym {\n  Ctrl+Mod1+space exec x\n}", 'hl.bind(\n  "CTRL + ALT + space",\n  x)', "$a = ALT\n$m = CTRL $a\nbind = $m, space, exec, x"):
             self.assertTrue(shortcut.taken(text.splitlines()), text)
-        for text in ("bind = CTRL ALT, backspace, exec, x", "bind = SUPER, space, exec, x", "# bind = CTRL ALT, space, exec, x", "set $mod Mod4\nbindsym $mod+Ctrl+space exec x"):
+        for text in ("bind = CTRL ALT, backspace, exec, x", "bind = SUPER, space, exec, x", "kb_options = ctrl:nocaps,grp:alt_space_toggle", "# bind = CTRL ALT, space, exec, x", "set $mod Mod4\nbindsym $mod+Ctrl+space exec x"):
             self.assertFalse(shortcut.taken(text.splitlines()), text)
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "keys.conf").write_text("bind = CTRL ALT, space, exec, x\n")

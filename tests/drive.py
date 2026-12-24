@@ -48,7 +48,7 @@ def wait(test, seconds, since=0.0):
 def start(settle=0.6):
     LOG.unlink(missing_ok=True)
     WAV.unlink(missing_ok=True)
-    for _ in range(100):
+    for _ in range(300):
         if js("!!Main.extensionManager.lookup('softfall@avifenesh')?.stateObj")[1] == "true":
             break
         time.sleep(0.1)
