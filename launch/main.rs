@@ -25,6 +25,7 @@ const FILES: &[(&str, &str)] = &[
     ("softfall/people.py", include_str!("../softfall/people.py")),
     ("softfall/planner.py", include_str!("../softfall/planner.py")),
     ("softfall/settings.py", include_str!("../softfall/settings.py")),
+    ("softfall/shortcut.py", include_str!("../softfall/shortcut.py")),
     ("softfall/sound.py", include_str!("../softfall/sound.py")),
     ("softfall/turn.py", include_str!("../softfall/turn.py")),
     ("softfall/window.py", include_str!("../softfall/window.py")),

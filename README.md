@@ -45,7 +45,7 @@ softfall doctor    # what works, and what to do about the rest
 
 `setup` runs as you, not as root. Every download is pinned to one version, and the models and Computer Use Linux are checked against checksums in this repo. On Debian, Fedora, Arch, openSUSE and their relatives it names the packages your system lacks before it downloads anything, in one command. It ends with a checkup. Run it again after an update.
 
-You also need a model. Out of the box that is [Claude Code](https://claude.com/claude-code), installed and logged in. Any other is one click in the settings.
+You also need a model. Out of the box that is [Claude Code](https://claude.com/claude-code), installed and logged in. If you have several, setup asks which one, and settings can change it any time.
 
 ### Linux desktops
 
@@ -57,7 +57,7 @@ You also need a model. Out of the box that is [Claude Code](https://claude.com/c
 
 Tested from start to finish on GNOME, Hyprland and X11 with i3. On KDE the orb, the windows and opening apps are tested, typing is not. On Hyprland right clicks, double clicks and dragging are not tested either. The others are not tested yet. NixOS is not supported yet.
 
-Outside GNOME, give the command `softfall` a shortcut in your desktop's settings. The orb cannot take Esc for itself on Wayland there: say "stop" or click the orb. During a question or a countdown any key or mouse move cancels. Password fields are recognized by their role or name, and clicks move your real pointer.
+On Hyprland, Sway, i3 and KDE, setup offers to add Ctrl+Alt+Space for you. Elsewhere give the command `softfall` a shortcut in your desktop's settings. The orb cannot take Esc for itself on Wayland there: say "stop" or click the orb. During a question or a countdown any key or mouse move cancels. Password fields are recognized by their role or name, and clicks move your real pointer.
 
 ### Mac
 
@@ -76,6 +76,7 @@ You need macOS 15 or later on Apple silicon and [uv](https://docs.astral.sh/uv).
 | Be shown | "Show me how to add a printer." It marks the place and leaves the click to you. "Clear the drawings" removes the marks, and they go by themselves when the window changes. |
 | Wait for something | "When the download is finished, open it." It looks at that window every few seconds without touching it, for up to an hour. A small model reads the window when it changed, at most about once in 30 to 60 seconds in a long wait, and your planner confirms. "Stop watching" ends it. |
 | Teach it | "Remember that I use Thunderbird." The list is in settings under You, next to your own instructions. |
+| Ask it | "What can you do?" shows examples. It costs nothing. |
 | Mute | "Mute yourself", or right-click the orb. The microphone closes and the orb stays. |
 | Type instead | Click the orb. |
 | Stop | Say "stop", press Esc, or click the orb while it works. |

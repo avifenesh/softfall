@@ -30,12 +30,6 @@ PLANNERS = {
     "pi": ("Pi", "its own login"), "harness": ("Another agent", "any ACP command"), "openai": ("OpenAI API", "or a compatible one"),
     "anthropic": ("Anthropic API", "or a compatible one"), "local": ("This machine", "a local server"),
 }
-WHERE = {
-    "claude": "Requests and window pictures go to Anthropic.", "codex": "Requests and window pictures go to OpenAI.",
-    "opencode": "Requests and window pictures go wherever this OpenCode model runs.", "pi": "Requests and window pictures go wherever this Pi model runs.",
-    "harness": "Requests and window pictures go wherever this agent sends them.", "openai": "Requests and window pictures go to the address below.",
-    "anthropic": "Requests and window pictures go to the address below.", "local": "Nothing leaves this machine, unless you give another address or pick a model that Ollama runs in its cloud.",
-}
 EFFORTS = {"": "Its default", "none": "Off", "off": "Off", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"}
 READ = "“The lake was calm this morning, and a thin mist lay over the water. Two boats drifted near the old pier, and somebody was whistling a song I half remembered.”"
 CSS = """
@@ -366,7 +360,7 @@ class Window(Adw.ApplicationWindow):
         while child := box.get_first_child():
             box.remove(child)
         box.append(label(PLANNERS[key][0], "group"))
-        box.append(label(WHERE[key], "quiet", wrap=True))
+        box.append(label(settings.WHERE[key], "quiet", wrap=True))
         conf = self.conf[key]
         if key == "harness":
             self.row(box, "Command", "What starts the agent in ACP mode", self.entry(f"{key}.command", "qwen --acp", shlex.split, shlex.join))

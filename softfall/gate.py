@@ -13,7 +13,7 @@ SLURRED = re.compile(r"^(close|mu[td]e)s? off?(?: and| the)? (?:fall|full)\b(?=\
 # The training talk holds few requests to compose something, and they are clear from how they begin.
 COMPOSE = re.compile(r"(?:(?:please|ok|okay|now|and|then|can you|could you)[\s,]+)*(?:(?:write|draft|compose|type|dictate)\s+(?:me\s+|up\s+)?(?:a|an|the|some|another|that|to|in|into)\s+\w|(?:answer|reply(?: to)?)\s+(?:him|her|them)\s+(?:that|with)\b)", re.IGNORECASE)
 # Orders to Softfall itself, which the training talk does not hold.
-OWN = re.compile(r"(?:(?:please|ok|okay|now|and|can you|could you)[\s,]+)*(?:mute yourself|mute the mic|clear (?:the|all|your|those|that)|remember that (?:i|my)\b|forget (?:that (?:i|my)|what you)|watch (?:this|that|the \w+) (?:and|until|for)|(?:tell|let) me (?:know )?when|draw (?:a|an|the|me|around)|(?:circle|highlight) (?:the|that|this|it))\b", re.IGNORECASE)
+OWN = re.compile(r"(?:(?:please|ok|okay|now|and|can you|could you)[\s,]+)*(?:mute yourself|mute the mic|what can (?:you do|i (?:say|ask))|show me what you can do|clear (?:the|all|your|those|that)|remember that (?:i|my)\b|forget (?:that (?:i|my)|what you)|watch (?:this|that|the \w+) (?:and|until|for)|(?:tell|let) me (?:know )?when|draw (?:a|an|the|me|around)|(?:circle|highlight) (?:the|that|this|it))\b", re.IGNORECASE)
 weights = {}
 
 

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import urllib.request
 from pathlib import Path
 
@@ -18,7 +19,9 @@ if sys.version_info < (3, 11):
     sys.exit(f"Softfall needs Python 3.11 or later. This is {platform.python_version()}.")
 
 import doctor
+import models
 import settings
+import shortcut
 
 here = Path(__file__).resolve().parent
 root = here.parent
@@ -123,7 +126,7 @@ def voice():
     call(python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:", *VOICE, what=no)
 
 
-def models():
+def speech_models():
     say("Speech models")
     for name, size, sha, url in (() if settings.speech() else MODELS) + SMALL:
         there = settings.home / name if name == "speaker.onnx" else settings.model(name.removeprefix("models/"))
@@ -285,8 +288,12 @@ def setup(args):
     if gone:
         raise Stop(f"First install what is missing from your system. Nothing is downloaded yet.\n\n  {doctor.install(*gone)}\n\nThen run softfall setup again.")
     settings.home.mkdir(parents=True, exist_ok=True)
+    if doctor.VOICE.exists() and not settings.welcome.exists():
+        settings.welcome.parent.mkdir(parents=True, exist_ok=True)
+        settings.welcome.write_text("done")  # an update: they know their way around
+    choose()
     voice()
-    models()
+    speech_models()
     if settings.MAC:
         if not args.no_app:
             subprocess.run(["open", mac_app()], check=False)
@@ -295,11 +302,64 @@ def setup(args):
     helper()
     app = settle()
     link(app)
+    keys(app)
     say("\nCheckup")
     bad = doctor.main()
-    say("\n" + ("Do what is marked FIX, then run: softfall doctor" if bad else "Ready. Ctrl+Alt+Space opens and closes the orb." if doctor.desktop() == "GNOME"
+    say("\n" + ("Do what is marked FIX, then run: softfall doctor" if bad else "Ready. Ctrl+Alt+Space opens and closes the orb." if doctor.desktop() == "GNOME" or shortcut.there()
                 else f"Ready. Open Softfall from your launcher, or give this command a shortcut: {command(app)}"))
     return bad
+
+
+def person():
+    """Is somebody there to answer?"""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def choose():
+    """Which model works out the requests, when more than one could and nobody chose yet."""
+    try:
+        chosen = "planner" in tomllib.loads(settings.path.read_text()) if settings.path.exists() else False
+    except (OSError, ValueError):
+        return
+    if chosen or not person():
+        return
+    found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there]
+    if server := next((s for s in models.servers() if s["model"]), None):
+        found.append(("local", f"{server['model']} in {server['name']}, on this machine"))
+    if not found or [name for name, _ in found] == ["claude"]:
+        return  # the checkup says what to do without one
+    say("Which model works out your requests? Softfall settings can change it later.\n")
+    for i, (name, title) in enumerate(found, 1):
+        say(f"  {i}  {title}. {'Nothing leaves this machine.' if name == 'local' else settings.WHERE[name]}")
+    while True:
+        try:
+            got = input(f"\nA number, or Enter for {found[0][1].split(',')[0]}: ").strip() or "1"
+        except EOFError:
+            got = "1"
+        if got.isdecimal() and 0 < int(got) <= len(found):
+            settings.save("planner", found[int(got) - 1][0])
+            say("")
+            return
+
+
+def keys(app):
+    """GNOME's extension has a shortcut of its own. Elsewhere the desktop needs one, and the person says whether."""
+    kind = shortcut.desktop()
+    if not kind or doctor.desktop() == "GNOME" or shortcut.there():
+        return
+    start = "softfall" if packaged else f'/usr/bin/python3 "{app}/softfall/cli.py"'
+    spot = None if kind == "kde" else shortcut.place(start)
+    if spot and not spot[0].exists():
+        return  # the desktop runs on a default config, which a new file would replace
+    if not person():
+        say(f"To open the orb with {shortcut.KEYS}, run softfall setup in a terminal.")
+        return
+    try:
+        yes = input(f"\nOpen the orb with {shortcut.KEYS}? {'KDE gets a shortcut for it' if kind == 'kde' else f'This adds one line to {spot[0]}'}. [Y/n] ").strip().lower() in ("", "y", "yes")
+    except EOFError:
+        yes = False
+    if yes:
+        say(shortcut.add(start, entry("desktop", start, "softfall" if packaged else app / "softfall.svg")))
 
 
 def command(app):
@@ -343,6 +403,7 @@ def uninstall(args):
         doctor.run("gnome-extensions", "disable", UUID)
         for key in ("enabled-extensions", "disabled-extensions"):
             listed(key, False)
+        shortcut.remove()
         unlink()
     for x in [settings.home / x for x in ("voice", "bin", "app", "app.new")] + [Path.home() / "Applications/Softfall.app"] * settings.MAC:
         if x.is_dir() and not x.is_symlink():
@@ -350,6 +411,7 @@ def uninstall(args):
     for name, *_ in MODELS + SMALL:
         (settings.home / name).unlink(missing_ok=True)
         tidy((settings.home / name).parent)
+    settings.welcome.unlink(missing_ok=True)
     voices = sorted(settings.people.glob("*.npy"))
     mine = [x for x in (settings.path, settings.path.with_suffix(".toml.old"), settings.memory, *voices) if x.exists()]
     if args.all:

@@ -27,6 +27,11 @@ def stream(text, w=world):
 
 
 class Streaming(unittest.TestCase):
+    def test_help_is_free(self):
+        for said in ("What can you do?", "Softfall, what can I say?", "Help."):
+            acts, rest = Intent().feed(said, True, World({}))
+            self.assertEqual(([a.kind for a in acts], rest), (["help"], ""), said)
+
     def test_starts_before_the_sentence_ends(self):
         got, _ = stream("Open the calculator and then scroll down")
         self.assertEqual(got[0], (3, Act("open", "calc")))

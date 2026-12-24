@@ -36,6 +36,7 @@ from intent import (
     Intent,
     World,
     agrees,
+    app_for,
     bare,
     closes,
     danger,
@@ -59,6 +60,8 @@ HEARING = ("model", "microphone", "pause", "threads", "match")  # the voice sett
 GOES_ON = re.compile(r"\W*(?:and|or|then|to|about|in|into|on|at|with|for|from|that|which|so|but|because|also)\b", re.IGNORECASE)
 SOON = 8  # seconds in which the next words still belong to the sentence before
 SEND = re.compile(r"\b(?:send|submit|post)(?: (?:it|that|this))?[.!\s]*$", re.IGNORECASE)
+
+ESC = not os.getenv("SOFTFALL_OVERLAY") or os.getenv("XDG_SESSION_TYPE") == "x11"  # elsewhere on Wayland nobody but the focused window hears it
 
 LOG = os.getenv("SOFTFALL_LOG")  # tests only: what happened and when
 
@@ -171,6 +174,7 @@ class Brain:
         self.marks = []  # what it drew on the screen
         self.watches = []  # what it waits for: Watch
         self.muted = False
+        self.tour, self.moved, self.greeted = 0, False, False  # the first minute: which hint is next, and whether they did something since the last one
         self.glancing = self.yielded = False  # checking on a watch, which gives way to anything you say
         self.hands = Hands(self.shell, self.alive)
         self.hands.note = self.note
@@ -253,6 +257,53 @@ class Brain:
                 seen = stamp()
                 self.events.put({"t": "settings"})
 
+    # ---- the first minute
+
+    def greet(self):
+        """Somebody new gets one thing to say, then a longer one. Whoever does not care is asked three times at most."""
+        if self.greeted:
+            return
+        self.greeted = True
+        times = settings.welcome.read_text().strip() if settings.welcome.exists() else "0"
+        if times not in ("0", "1", "2"):
+            return
+        self.greeting(str(int(times) + 1))
+        self.tour = 1
+        self.hint(0)
+
+    @staticmethod
+    def greeting(text):
+        with contextlib.suppress(OSError):
+            settings.welcome.parent.mkdir(parents=True, exist_ok=True)
+            settings.welcome.write_text(text)
+
+    def hint(self, wait):
+        threading.Timer(wait, self.events.put, [{"t": "hint"}]).start()
+
+    def easy(self):
+        """An app that is here and that nobody minds opening."""
+        found = next((x for x in (app_for(name, self.hands.apps, True) for name in ("calculator", "files", "text editor", "notes")) if x), None)
+        return found and self.hands.title(found)
+
+    def show_hint(self):
+        if self.busy or self.heard or self.carry or self.asked or not self.hands.apps:
+            self.hint(1)
+            return
+        name = "Softfall, " if self.conf["voice"]["attention"] == "name" else ""
+        app = self.easy()
+        first = f"open {app}" if app else "scroll down"
+        longer = "work out 15 times 4" if app and "calc" in app.lower() else "show me how to search in this window"
+        text = {1: f"Hi. To try me, say “{name}{first}”.", 2: f"Good. Now something longer: “{name}{longer}”.", 3: f"That’s it. “Stop” or {'Esc' if ESC else 'a click on me'} ends anything. Ask “what can you do” for more."}[self.tour]
+        log("hint", tour=self.tour)
+        self.shell.send(t="say", text=text, ms=15000 if self.tour < 3 else 8000)
+        self.tour, self.moved = (self.tour + 1) % 4, False
+        if not self.tour:
+            self.greeting("done")
+
+    def help(self):
+        app = self.easy() or "the browser"
+        self.say(f"Say “open {app}”, “click save”, “write a mail that I’m late”, “show me how to print this” or “when the download is done, open it”. “Again” and “undo that” work too.")
+
     # ---- the doing thread
 
     def alive(self):
@@ -289,6 +340,8 @@ class Brain:
                     if self.noted == "Thinking":
                         self.note("")
                     log("idle")
+                    if self.tour and self.moved:
+                        self.hint(1.2)  # after what the step itself said
                     # Words that arrived meanwhile may already hold the next step.
                     if turn == self.turn and self.heard:
                         with contextlib.suppress(Trouble, Stopped):
@@ -414,6 +467,7 @@ class Brain:
         where = (self.hands.desk["focus"] or {}).get("title", "")
         step()
         self.engage()
+        self.moved = self.moved or self.mine.talk.own
         self.steps.append((time.monotonic(), line or f"Typing {what}", where))
         self.hands.look_now.stale = True
         if kind in ("scroll", "url", "open", "window"):
@@ -529,6 +583,10 @@ class Brain:
                     return
                 if a.kind == "mute":
                     self.events.put({"t": "mute", "on": a.arg == "on"})
+                    return
+                if a.kind == "help":
+                    self.help()
+                    self.engage()
                     return
                 if a.kind == "clear":
                     # Without a mark of its own, the person means something in the window.
@@ -839,6 +897,9 @@ class Brain:
                 self.acted = time.monotonic() - self.conf["voice"]["follow"] + min(15, self.conf["voice"]["follow"])
             self.hears = True
             self.rested()
+            self.greet()
+        elif kind == "hint":
+            self.show_hint() if self.tour else None
         elif kind == "speech":
             self.deaf, self.spoke, self.rest, self.talk.paused = False, time.monotonic(), self.rest + 1, False
             self.shell.send(t="state", state="hearing") if not self.busy else None

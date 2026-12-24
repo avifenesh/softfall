@@ -39,8 +39,10 @@ def helper():
     return os.getenv("SOFTFALL_COMPUTER") or next((str(x) for x in mine if x.exists()), None) or shutil.which("computer-use-linux") or ""
 
 
-people = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share")) / "softfall/people"  # one voice print per person
+data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
+people = data / "softfall/people"  # one voice print per person
 memory = people.with_name("memory.txt")  # what the person asked it to remember, one line each
+welcome = people.with_name("welcome")  # how often it has said hello, or "done"
 
 MAC = sys.platform == "darwin"
 # A desktop starts programs without the shell's own folders, and that is where the agents often are.
@@ -74,6 +76,12 @@ APIS = {
     "OpenAI": "https://api.openai.com/v1", "OpenRouter": "https://openrouter.ai/api/v1", "Google Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "Groq": "https://api.groq.com/openai/v1", "Mistral": "https://api.mistral.ai/v1", "xAI": "https://api.x.ai/v1", "DeepSeek": "https://api.deepseek.com/v1",
     "Cerebras": "https://api.cerebras.ai/v1", "Together": "https://api.together.ai/v1", "Fireworks": "https://api.fireworks.ai/inference/v1",
+}
+WHERE = {  # what leaves this machine with each planner
+    "claude": "Requests and window pictures go to Anthropic.", "codex": "Requests and window pictures go to OpenAI.",
+    "opencode": "Requests and window pictures go wherever this OpenCode model runs.", "pi": "Requests and window pictures go wherever this Pi model runs.",
+    "harness": "Requests and window pictures go wherever this agent sends them.", "openai": "Requests and window pictures go to the address below.",
+    "anthropic": "Requests and window pictures go to the address below.", "local": "Nothing leaves this machine, unless you give another address or pick a model that Ollama runs in its cloud.",
 }
 LOOP = ("127.0.0.1", "localhost", "::1")  # this machine
 PACES = {"deliberate": 2.5, "balanced": 1.0, "fast": 0.45}  # how long its moves take

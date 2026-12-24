@@ -31,6 +31,7 @@ NOW = STOP - {"no", "wait", "pause"}  # these end what is under way even before 
 CLOSE = {"go to sleep", "stop listening", "close softfall", "goodbye softfall", "that's all", "that is all"}
 CLEAR = re.compile(r"(?:clear|remove|hide|erase|wipe)(?: away)? (?:the |all |your |my |those |these |that |all the )*(?:drawings?|marks?|notes?|circles?|arrows?|annotations?|box(?:es)?)(?: (?:on|from|off) (?:the |my )?screen)?")
 UNMUTE = {"unmute", "unmute yourself", "listen again", "unmute the microphone", "unmute the mic"}
+HELP = {"help", "help me", "what can you do", "what can you do for me", "what can i say", "what can i ask", "what can i ask you", "show me what you can do", "how do you work"}
 MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your microphone", "mute the orb", "mute softfall"}
 # Work or money may be lost, so these need a yes.
 LOSES = re.compile(
@@ -243,7 +244,7 @@ class Intent:
         """Return (actions, rest). rest is for the planner, and only when final."""
         whole = norm(text)
         # "Stop" may be the beginning of "stop the timer", so it counts once the sentence is over.
-        for act, said in ((Act("stop"), whole in STOP or bare(text) in STOP), (Act("close"), whole in CLOSE), (Act("clear"), CLEAR.fullmatch(re.sub(rf"^{FILLER}", "", whole))), (Act("mute", "on"), whole in MUTE), (Act("mute", "off"), whole in UNMUTE)):
+        for act, said in ((Act("stop"), whole in STOP or bare(text) in STOP), (Act("close"), whole in CLOSE), (Act("clear"), CLEAR.fullmatch(re.sub(rf"^{FILLER}", "", whole))), (Act("help"), bare(text) in HELP or whole in HELP), (Act("mute", "on"), whole in MUTE), (Act("mute", "off"), whole in UNMUTE)):
             if said:
                 self.reset()
                 return [act] if final else [], ""

@@ -8,6 +8,7 @@ base=$HOME/.cache/softfall/desk
 rm -rf -- "$HOME/.cache/softfall/desk"
 mkdir -p "$base"/{run,home,config/glib-2.0/settings,cache,state,etc,services,data/gnome-shell/extensions}
 chmod 700 "$base/run"
+mkdir -p "$base/data/softfall" && echo "${WELCOME:-done}" > "$base/data/softfall/welcome"  # WELCOME=0: a new person
 cp -r "$HOME/.local/share/gnome-shell/extensions/computer-use-linux@avifenesh.dev" "$base/data/gnome-shell/extensions/"
 ln -s "$(dirname "$here")/shell" "$base/data/gnome-shell/extensions/softfall@avifenesh"
 glib-compile-schemas "$(dirname "$here")/shell/schemas"
