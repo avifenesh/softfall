@@ -71,7 +71,12 @@ class Controls(hands.Hands):
         return self.a11y.call_sync(name, path, A11Y + iface, method, args, None, 0, 700, None).unpack()
 
     def place(self, node, look):
-        """Screen rectangle of a control. GTK 4 only knows window coordinates on Wayland."""
+        """Screen rectangle of a control, if its corner is in the window."""
+        at, win = self.box(node, look), look.win
+        return at if at and -1 <= at["x"] - win["x"] < win["w"] and -1 <= at["y"] - win["y"] < win["h"] else None
+
+    def box(self, node, look):
+        """Screen rectangle of a control, also where it reaches out of the window. GTK 4 only knows window coordinates on Wayland."""
         try:
             x, y, w, h = self.ref(node, "Component", "GetExtents", GLib.Variant("(u)", (1,)))[0]
         except (GLib.Error, KeyError, AttributeError):
@@ -81,7 +86,7 @@ class Controls(hands.Hands):
         dx, dy, whole = win.get("shadow", (0, 0, 0))
         if dx and any(n.get("role") in ("frame", "window") and (n.get("bounds") or {}).get("width") == whole for n in look.nodes):
             x, y = x - dx, y - dy
-        if w <= 0 or h <= 0 or not (-1 <= x < win["w"] and -1 <= y < win["h"]):
+        if w <= 0 or h <= 0:
             return None
         return {"x": win["x"] + x, "y": win["y"] + y, "w": w, "h": h}
 

@@ -81,6 +81,8 @@ class Hands(hands.Hands):
         box = node["bounds"]
         return {"x": box["x"], "y": box["y"], "w": box["width"], "h": box["height"]} if box["width"] > 0 and box["height"] > 0 else None
 
+    box = place
+
     def use(self, node, look, action):
         try:
             return self.computer.call("perform_action", action=action, element_index=node["index"], snapshot_id=look.snapshot)["ok"]

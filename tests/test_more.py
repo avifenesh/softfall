@@ -68,6 +68,15 @@ class Steps(unittest.TestCase):
         self.step(do="drag", **{"from": 3, "to": [200, 150]})
         self.assertEqual(self.hands.sent, [("drag", {"x": 240, "y": 115, "x2": 500, "y2": 350})])
 
+    def test_a_long_list_is_scrolled_where_it_shows(self):
+        win = {"x": 100, "y": 50, "w": 400, "h": 500}
+        # Scrolled halfway it begins above the window, and at the top it ends far below it.
+        for y in (-900, 250):
+            x, y = Hands.inside({"x": 100, "y": y, "w": 400, "h": 2000}, win)
+            self.assertTrue(100 < x < 500 and 50 < y < 550, (x, y))
+        self.assertIsNone(Hands.inside({"x": 100, "y": 700, "w": 400, "h": 20}, win))
+        self.assertIsNone(Hands.inside(None, win))
+
     def test_other_windows(self):
         self.hands.send = lambda kind, **args: self.hands.desk.update(focus=OTHER) or True
         self.hands.changed = mock.MagicMock()

@@ -190,6 +190,15 @@ class Hands:
             raise Trouble(f"I can’t reach “{node.get('name') or 'that'}”.")
         return at["x"] + at["w"] / 2, at["y"] + at["h"] / 2
 
+    @staticmethod
+    def inside(at, win):
+        """A point in the part of it that the window shows. A long list starts above the window or ends below it."""
+        if not at:
+            return None
+        left, top = max(at["x"], win["x"]), max(at["y"], win["y"])
+        right, low = min(at["x"] + at["w"], win["x"] + win["w"]), min(at["y"] + at["h"], win["y"] + win["h"])
+        return (left + (right - left) / 2, top + (low - top) * 0.6) if right > left and low > top else None
+
     def spot(self, look, x, y):
         """Go to a place the model saw in the picture."""
         x, y = self.on_screen(look, x, y)
@@ -277,7 +286,7 @@ class Hands:
             raise Trouble("There is no window to scroll.")
         x, y = win["x"] + win["w"] / 2, win["y"] + win["h"] * 0.6
         if over:
-            x, y = self.middle(over, self.place(over, look))
+            x, y = self.inside(self.box(over, look), win) or (x, y)
         reach = 200000 if way.startswith("to ") else win["h"] * amount
         self.shell.send(t="glide", ms=round(160 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.05)
