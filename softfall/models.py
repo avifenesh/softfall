@@ -42,6 +42,14 @@ class Trouble(Exception):
     """Something the user should read."""
 
 
+# How servers say that a model takes no pictures at all.
+TEXT_ONLY = re.compile(
+    r"\b(?:not|n['’]t|no endpoints? found that) support[^.]*(?:image|vision|multi-?modal)|(?:image|vision|multi-?modal)[^.]*(?:\bnot (?:supported|available|enabled)|only supported)"
+    r"|not a (?:multi-?modal|vision)|at most 0 image",
+    re.IGNORECASE,
+)
+
+
 class Refused(Trouble):
     """The server did not like this request."""
 
@@ -422,7 +430,7 @@ class Http(Model):
         res = self.open(self.PATH, self.body(plain))
         self.blind = True
         # A server that failed once, or one picture that was too large, says nothing about the next request.
-        self.reads_only = bool(re.search(r"image|vision|multi-?modal", why, re.IGNORECASE)) and not re.search(r"too (?:large|big|many)|exceed|size|limit|decode|process", why, re.IGNORECASE)
+        self.reads_only = bool(TEXT_ONLY.search(why))
         return res
 
     def fetch(self, events, plain, seen):

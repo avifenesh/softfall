@@ -115,7 +115,18 @@ class Apis(Base):
 
     def test_only_a_model_that_says_so_is_remembered_as_blind(self):
         Stand.blind = True
-        for Stand.why, blind in (("this model does not support image input", True), ("image too large", False), ("internal error", False)):
+        for Stand.why, blind in (
+            ("this model does not support image input", True),
+            ("image input is not supported - hint: provide the mmproj", True),
+            ("No endpoints found that support image input", True),
+            ("At most 0 image(s) may be provided, see --limit-mm-per-prompt", True),
+            ("image_url is only supported by certain models", True),
+            ("some-model is not a multimodal model", True),
+            ("image too large", False),
+            ("failed to load image", False),
+            ("You uploaded an unsupported image", False),
+            ("internal error", False),
+        ):
             m = self.model("local")
             self.assertEqual(self.ask(m, "cGlj"), ["open", "done"])
             self.assertEqual((m.blind, m.reads_only), (True, blind), Stand.why)
