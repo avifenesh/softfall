@@ -9,6 +9,7 @@ A small voice orb for Linux and Mac. It opens apps, clicks, types and scrolls wi
 
 [![CI](https://github.com/avifenesh/softfall/actions/workflows/ci.yml/badge.svg)](https://github.com/avifenesh/softfall/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/softfall)](https://www.npmjs.com/package/softfall)
+[![PyPI](https://img.shields.io/pypi/v/softfall)](https://pypi.org/project/softfall)
 [![crates.io](https://img.shields.io/crates/v/softfall)](https://crates.io/crates/softfall)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -30,6 +31,7 @@ One of these, then `softfall setup`:
 | | |
 |---|---|
 | Any Linux, or a Mac | `npm install -g softfall` |
+| The same, with Python | `pipx install softfall` or `uv tool install softfall` |
 | The same, with Rust | `cargo install softfall` |
 | Debian 13, Ubuntu 25.04 and later | `sudo apt install ./softfall_*_amd64.deb` |
 | Fedora | `sudo dnf install ./softfall-*.fedora.x86_64.rpm` |
@@ -173,7 +175,7 @@ claude mcp add softfall -- softfall mcp
 - `brain.py` listens and acts on separate threads. `intent.py` decides what is safe to start on half a sentence. `planner.py` handles the rest, also while you talk: steps that are easy to undo run at once, the others wait until the sentence ends the way the model heard it. `decide.py` is the small model in front of it. `models.py` reaches the models. `hands.py` paces the steps and shows them, and `linux.py`, `gnome.py` or `mac.py` passes them on through `computer.py`.
 - `ears.py` recognizes speech, `turn.py` hears a pause from an ending, `people.py` knows voices and `gate.py` tells requests from other talk.
 - `settings.py` holds the settings. Their window is `window.py` on Linux and `mac/Sources/Settings.swift`, through `bridge.py`, on a Mac. `doctor.py` is the checkup.
-- `cli.py` is the command, with the pinned downloads. `launch/` holds the small programs that npm and cargo install to start it, and `package/` builds the packages.
+- `cli.py` is the command, with the pinned downloads. `launch/` holds the small programs that npm, pip and cargo install to start it, and `package/` builds the packages.
 
 ## Checks
 

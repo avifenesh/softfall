@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "softfall"
+dynamic = ["version"]
+description = "Tell your computer what to do and watch it happen. A voice orb for Linux and Mac that works with any model."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Avi Fenesh", email = "aviarchi1994@gmail.com" }]
+requires-python = ">=3.11"
+keywords = ["voice", "computer-use", "desktop", "linux", "macos", "gnome", "wayland", "speech", "agent", "mcp"]
+classifiers = ["Operating System :: POSIX :: Linux", "Operating System :: MacOS", "Topic :: Desktop Environment", "Topic :: Multimedia :: Sound/Audio :: Speech"]
+
+[project.urls]
+Homepage = "https://github.com/avifenesh/softfall"
+Issues = "https://github.com/avifenesh/softfall/issues"
+
+[project.scripts]
+softfall = "softfall_app:main"
+
+[tool.hatch.version]
+path = "softfall/settings.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/launch/pip.py", "/softfall/*.py", "/softfall/gate.json", "/shell/extension.js", "/shell/metadata.json", "/shell/stylesheet.css", "/shell/schemas/*.xml", "/softfall.svg", "/README.md", "/LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+include = ["/softfall/*.py", "/softfall/gate.json", "/shell/extension.js", "/shell/metadata.json", "/shell/stylesheet.css", "/shell/schemas/*.xml"]
+
+[tool.hatch.build.targets.wheel.sources]
+"softfall" = "softfall_app/softfall"
+"shell" = "softfall_app/shell"
+
+[tool.hatch.build.targets.wheel.force-include]
+"launch/pip.py" = "softfall_app/__init__.py"
+"softfall.svg" = "softfall_app/softfall.svg"

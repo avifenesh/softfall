@@ -20,6 +20,7 @@ jobs:
       - run: /usr/bin/python3 -m unittest discover tests
       - run: cargo build --release --locked
       - run: node --check launch/softfall.js
+      - run: pipx run build && pipx install dist/*.whl && ~/.local/bin/softfall --version
 
   packages:
     if: ${{ !github.event.repository.private }}

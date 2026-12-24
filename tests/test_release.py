@@ -29,6 +29,12 @@ class Release(unittest.TestCase):
         carried = {f for pattern in json.loads((root / "package.json").read_text())["files"] for f in root.glob(pattern)}
         self.assertLessEqual({*root.glob("softfall/*.py"), root / "softfall/gate.json", root / "softfall.svg", *root.glob("shell/*.*"), *root.glob("shell/schemas/*.xml")}, carried)
 
+    def test_pip_carries_every_file(self):
+        targets = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"]
+        here = {*root.glob("softfall/*.py"), root / "softfall/gate.json", *root.glob("shell/*.*"), *root.glob("shell/schemas/*.xml")}
+        for name in ("sdist", "wheel"):
+            self.assertLessEqual(here, {f for pattern in targets[name]["include"] for f in root.glob(pattern[1:])}, name)
+
     def test_a_wrong_download_is_thrown_away(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
