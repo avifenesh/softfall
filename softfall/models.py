@@ -34,6 +34,10 @@ SMALL = re.compile(r"luna|mini|nano|haiku|flash|small|lite", re.IGNORECASE)
 JPEG = "data:image/jpeg;base64,"
 
 
+def meter(name, usage):
+    """Told what each question took, where the model says so. The brain puts its log here."""
+
+
 class Trouble(Exception):
     """Something the user should read."""
 
@@ -162,7 +166,11 @@ class Claude(Program):
             if e.get("is_error"):
                 raise Trouble(f"Claude: {str(e.get('result') or 'check your login and usage limit')[:160]}")
             return None
-        return e["event"].get("delta", {}).get("text", "") if e["type"] == "stream_event" else ""
+        if e["type"] != "stream_event":
+            return ""
+        if e["event"].get("type") == "message_start":
+            meter(self.name, e["event"]["message"].get("usage") or {})
+        return e["event"].get("delta", {}).get("text", "")
 
 
 class Rpc(Program):
@@ -359,6 +367,7 @@ class Http(Model):
     def __init__(self, *args):
         super().__init__(*args)
         self.messages, self.secret, self.closed, self.blind = [], None, False, False
+        self.seen = None  # the newest picture, and which message brought it
 
     def headers(self):
         if self.secret is None:
@@ -387,10 +396,13 @@ class Http(Model):
 
     def send(self, message, picture):
         self.messages += [{"role": "user", "content": message}, {"role": "assistant", "content": ""}]
-        # Only the newest picture is worth sending again.
+        # Only the newest picture is worth sending again. It stays with its message when nothing changed since.
         plain, seen = self.messages[:-1], None
-        if picture and not self.blind:
-            seen = [*plain[:-1], {"role": "user", "content": self.content(message, picture)}]
+        if picture:
+            self.seen = len(plain) - 1, picture
+        if self.seen and not self.blind:
+            at, picture = self.seen
+            seen = [*plain[:at], {"role": "user", "content": self.content(plain[at]["content"], picture)}, *plain[at + 1:]]
         threading.Thread(target=self.fetch, args=(self.events, plain, seen), daemon=True).start()
 
     def answer_to(self, plain, seen):
@@ -630,6 +642,8 @@ class Anthropic(Http):
         return {"model": self.conf["model"], "max_tokens": 4096, "system": [{"type": "text", "text": self.system, **keep}], "messages": messages, "stream": True, **more, **self.conf["extra"]}
 
     def text(self, e):
+        if e.get("type") == "message_start":
+            meter(self.name, e["message"].get("usage") or {})
         return e["delta"].get("text") if e.get("type") == "content_block_delta" else ""
 
 

@@ -10,7 +10,7 @@ import time
 
 import settings
 from hands import EDITABLE
-from intent import KEYS, MAC, MODS, WRITE, app_for, danger, norm
+from intent import KEYS, MAC, MODS, WRITE, app_for, core, danger, norm
 from models import Trouble, connect
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
@@ -186,7 +186,7 @@ class Planner:
         did, trouble, base, rounds, idle = talk.did, "", None, 0, 0
         self.tail = self.tail if did else ""  # what was typed last, if nothing else happened since
         again = {}  # how often a step was taken in a window that looked the same
-        passed = False
+        passed, sent = False, None
         while rounds < 40:
             text, final = left(talk.text) or base or "", talk.final
             if not self.needed(text, final, passed, talk, did):
@@ -205,18 +205,21 @@ class Planner:
                 ask += "Steps already taken for this request: " + " ".join(did) + "\n"
             words = json.dumps(text, ensure_ascii=False)
             now = describe(look, hands.desk)
-            ask += now + "\n\n"
-            ask += f"The whole request: {words}. Continue, or done." if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
             if brain.conf["behavior"]["see"] and not look.picture:
                 hands.picture(look)
             seen = look.picture
-            if seen:
+            shows = now, seen and seen.data
+            # What it has seen already costs time and money again and tells it nothing.
+            ask += "The window, its controls and its picture are the same as in the last message.\n\n" if shows == sent else now + "\n\n"
+            ask += f"The whole request: {words}. Continue, or done." if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
+            if seen and shows != sent:
                 ask += f"\nThe picture is {seen.w} by {seen.h}."
             before = len(did)
-            brain.log("ask", text=text, final=final, seen=bool(seen))
+            last, sent = sent, shows
+            brain.log("ask", text=text, final=final, seen=bool(seen), again=last == shows)
             talk.whole = final
             base, trouble, more, answered, spoke, blind, looked, words = text, "", False, False, False, False, False, ""
-            for line in (part for whole in self.model.ask(ask, hands.alive, seen and seen.data) for part in apart(whole)):
+            for line in (part for whole in self.model.ask(ask, hands.alive, seen and shows != last and seen.data) for part in apart(whole)):
                 brain.log("answer", line=line)
                 try:
                     step = json.loads(line)
@@ -302,7 +305,8 @@ class Planner:
             if ready and ready(text):
                 return "ready"
             # Each time it had nothing to do yet, it waits for more words before it looks again.
-            if not same and (len(text.split()) - len(base.split()) > 2 << self.waits or time.monotonic() - talk.changed > 0.35 * 2**self.waits):
+            more = len(core(text).split()) - len(core(base).split())
+            if norm(core(text)) != norm(core(base)) and (more > 2 << self.waits or time.monotonic() - talk.changed > 0.35 * 2**self.waits):
                 self.waits = min(2, self.waits + 1)
                 return False
             time.sleep(0.02)

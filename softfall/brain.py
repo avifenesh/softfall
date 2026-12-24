@@ -21,9 +21,11 @@ from pathlib import Path
 import decide
 import gate
 import intent
+import models
 import settings
 from hands import Stopped, Unsure
 from intent import (
+    HANGING,
     CLOSE,
     HEAD,
     MAC,
@@ -53,8 +55,6 @@ here = Path(__file__).resolve().parent
 VOICE = Path.home() / ".local/share/softfall/voice/bin/python"
 HEARING = ("model", "microphone", "pause", "threads", "match")  # the voice settings that ears.py uses
 
-# Nobody ends on one of these, so more is coming.
-HANGING = re.compile(r"(?:,|\b(?:and|or|but|so|because|that|the|a|an|to|of|in|on|for|with|from|we|i|is|are|not|then|when|if|uh+|um+|like|just|also|which|my|our))[.\s]*$", re.IGNORECASE)
 # A sentence that begins like this goes on with the one before.
 GOES_ON = re.compile(r"\W*(?:and|or|then|to|about|in|into|on|at|with|for|from|that|which|so|but|because|also)\b", re.IGNORECASE)
 SOON = 8  # seconds in which the next words still belong to the sentence before
@@ -884,6 +884,7 @@ class Brain:
 
 if __name__ == "__main__":
     shell = Shell()
+    models.meter = lambda name, usage: log("used", name=name, **{k: v for k, v in usage.items() if isinstance(v, int)})
     try:
         brain = Brain(shell)
     except Trouble as err:

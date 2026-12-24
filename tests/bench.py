@@ -80,6 +80,13 @@ def stage(full=False):
     time.sleep(1.2)
 
 
+def cost(mine):
+    """What the questions took. A new token counts 1, one kept by the server 0.1 and one it stores 1.25, as Anthropic counts them."""
+    used = [e for e in mine if e["t"] == "used"]
+    new, kept, stored = (sum(e.get(k, 0) for e in used) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    return {"new": new, "kept": kept, "stored": stored, "cost": round(new + 0.1 * kept + 1.25 * stored)}
+
+
 rows = []
 stage()
 start(1.0)
@@ -113,6 +120,7 @@ for run in range(runs):
             "plan": round(after["at"] - plan["at"], 2) if after else None,
             "speech": round(end - onset, 2), "heard": heard, "did": [(e["kind"], e["what"]) for e in starts],
             "said": [e["text"] for e in mine if e["t"] == "say"], "load": os.getloadavg()[0],
+            "asks": sum(e["t"] == "ask" for e in mine), "checks": sum(e["t"] == "decided" for e in mine), **cost(mine),
         }
         rows.append(row)
         print(json.dumps(row), flush=True)
@@ -120,5 +128,6 @@ for run in range(runs):
 shot("bench-" + name)
 softfall("f.close()")
 closed = wait(lambda e: e["t"] == "event" and e["event"]["t"] == "closed", 4)
-(cache / f"bench-{name}.json").write_text(json.dumps({"rows": rows, "usage": closed and closed["event"].get("usage")}, indent=1))
-print("USAGE", closed and closed["event"].get("usage"))
+(cache / f"bench-{name}.json").write_text(json.dumps(rows, indent=1))
+for key in ("first", "from_end", "whole", "asks", "cost"):
+    print(key, {s: round(sum(got) / len(got), 2) for s in TASKS if (got := [r[key] for r in rows if r["sample"] == s and r[key] is not None])})

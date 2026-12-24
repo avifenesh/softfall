@@ -59,6 +59,8 @@ FORM = re.compile(
 )
 # In "type into the terminal", "type it here" or "type what I said" these are not the words to type.
 NOT_WORDS = re.compile(r"\b(?:in|into|inside|on|onto|to|at|out|here|u+h+|u+m+|er+m*)\b|^(?:it|that|this|what|something|the same|again|my|a|an|some)\b", re.IGNORECASE)
+# Nobody ends on one of these, so more is coming.
+HANGING = re.compile(r"(?:,|\b(?:and|or|but|so|because|that|the|a|an|to|of|in|on|for|with|from|we|i|is|are|not|then|when|if|uh+|um+|like|just|also|which|my|our))[.\s]*$", re.IGNORECASE)
 WRITE = re.compile(r"\b(?:type|write|dictate|reply|answer|draft|compose)\b", re.IGNORECASE)
 # Says where, but not yet what.
 WHERE_ONLY = re.compile(r"(?:type|write|enter|dictate)(?: (?:in|into|inside|on|to|at)(?: (?:the|my|this|that))?(?: \w+){1,2}| (?:here|there|something|it|this|that))?")
@@ -154,6 +156,13 @@ class Act:
 class World:
     apps: dict = field(default_factory=dict)  # spoken name -> desktop id
     controls: list = field(default_factory=list)  # names in the focused window
+
+
+def core(text):
+    """The words without a loose end such as "and then the", which asks for nothing yet."""
+    while hangs := HANGING.search(text):
+        text = text[: hangs.start()]
+    return text
 
 
 def norm(text):
