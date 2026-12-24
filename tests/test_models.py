@@ -9,6 +9,7 @@ import textwrap
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -236,6 +237,8 @@ class Early(unittest.TestCase):
             ({"do": "url", "url": "example.com"}, "type visit example.com and select a plan", False),
             ({"do": "url", "url": "example.com"}, "write an email to Dana saying please, visit example.com, and check the prices", False),
             ({"do": "url", "url": "en.wikipedia.org/wiki/Cat"}, "open wikipedia and search for cats", False),
+            ({"do": "url", "url": "https://duckduckgo.com?q=ca"}, "open duckduckgo and search for ca", False),
+            ({"do": "url", "url": "https://github.com@evil.example"}, "go to github and search for cats", False),
         ):
             self.assertEqual(Planner.early(step, self.look, said), want, (step, said))
 
@@ -244,6 +247,37 @@ class Early(unittest.TestCase):
         seen = describe(Look({"id": 1, "title": "Page", "app": "Browser"}, nodes=nodes), {"windows": []})
         self.assertIn("Download finished", seen)
         self.assertEqual(seen.count(" button "), 139)
+        nodes += [{"index": i, "role": "label", "name": f"Text {i}"} for i in range(400, 500)]
+        nodes += [{"index": 500, "role": "button", "name": "Here", "states": ["focused", "showing"]}, {"index": 501, "role": "label", "name": "Ready"}]
+        seen = describe(Look({"id": 1, "title": "Page", "app": "Browser"}, nodes=nodes), {"windows": []})
+        for name in ("Download finished", "Here", "Ready"):
+            self.assertIn(name, seen)
+
+    def test_a_model_without_pictures_gets_the_words_of_the_page(self):
+        hands = SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None, words=False)
+        hands.picture = lambda look: setattr(look, "picture", SimpleNamespace(data="x", w=1, h=1))
+        asked = []
+
+        def see():
+            return Look({"id": 1, "title": "Page", "app": "Browser"}, nodes=[{"index": 1, "role": "label", "name": "Page text"}] * hands.words)
+
+        conf = {"planner": "local", "local": {"model": "a"}, "behavior": {"see": True, "instructions": ""}}
+        brain = SimpleNamespace(conf=conf, log=lambda *_, **__: None, see=see, fresh=threading.Event(), say=self.fail, steps=[])
+        planner = Planner(hands, brain)
+        made = lambda *_: SimpleNamespace(blind=False, up=lambda: True, close=lambda: None, ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
+        with unittest.mock.patch("planner.connect", made):
+            planner.connect()
+            for _ in range(3):
+                talk = Talk()
+                talk.direct = True
+                talk.update("What does it say", True)
+                planner.run(talk, str, see())
+                planner.model.blind = planner.model.blind or len(asked) == 1
+            conf["local"] = {"model": "b"}
+            planner.connect()
+            planner.connect()
+        self.assertEqual(["Page text" in text for text in asked], [False, True, True])
+        self.assertFalse(planner.model.blind)
 
     def test_held_steps_run_only_if_the_sentence_ended_there(self):
         planner = Planner(SimpleNamespace(alive=lambda: None), None)

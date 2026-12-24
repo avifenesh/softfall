@@ -7,6 +7,7 @@ safe on half a sentence waits for the end of it.
 import json
 import re
 import time
+import urllib.parse
 
 import settings
 from hands import EDITABLE
@@ -81,10 +82,12 @@ def describe(look, desk, limit=140):
             flags.append("disabled")
         if n["index"] == bar:
             flags.append("address bar")
-        lines.append((role in ("label", "image", "heading"), f"{n['index']} {role} {json.dumps(name[:80], ensure_ascii=False)}" + (f" text={json.dumps(text[-300:], ensure_ascii=False)}" if text else "") + (" " + ",".join(flags) if flags else "")))
+        lines.append((0 if "focused" in flags else 2 if role in ("label", "image", "heading") else 1, f"{n['index']} {role} {json.dumps(name[:80], ensure_ascii=False)}" + (f" text={json.dumps(text[-300:], ensure_ascii=False)}" if text else "") + (" " + ",".join(flags) if flags else "")))
     # In a crowded window the things to press matter more than the words around them.
     order = sorted(range(len(lines)), key=lambda i: (lines[i][0], i))
-    words = [i for i in order if lines[i][0]][: limit // 5]  # some words always stay, such as "Download finished"
+    # Some words always stay, from both ends: a page starts with its title, and a status line is often the last one.
+    words = [i for i in order if lines[i][0] == 2]
+    words = words[:10] + words[10:][-10:]
     kept = [i for i in order if i not in words][: limit - len(words)] + words
     lines = [lines[i][1] for i in sorted(kept)]
     win = look.win
@@ -113,10 +116,12 @@ def visited(url, text):
     asked = VISIT.fullmatch(first) if more else None
     if not asked:
         return False
-    host, _, path = re.sub(r"^https?://", "", url.casefold()).partition("/")
-    host = host.removeprefix("www.")
+    at = urllib.parse.urlsplit(url.casefold() if "://" in url else "//" + url.casefold())
+    if at.path.strip("/") or at.query or at.fragment or "@" in at.netloc:
+        return False
+    host = at.netloc.removeprefix("www.")
     said = re.sub(r"\s*\bdot\b\s*", ".", re.sub(r"^(?:https?://)?(?:www\.)?", "", asked[1].casefold()))
-    return not path and "".join(re.findall(r"[\w.-]", said)).strip(".") in (host, host.partition(".")[0])
+    return "".join(re.findall(r"[\w.-]", said)).strip(".") in (host, host.partition(".")[0])
 
 
 def keys_from(text):
@@ -162,14 +167,21 @@ class Planner:
     def __init__(self, hands, brain):
         self.hands, self.brain = hands, brain
         self.past, self.model = [], None
+        self.chosen = self.reader = None  # the model in use, and the one that turned out to take no pictures
 
     def connect(self):
         """Have the next model process ready before it is needed."""
+        conf = self.brain.conf
+        chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
+            if getattr(self.model, "blind", False):
+                self.reader = self.chosen
             self.model.close()
-        self.model, self.trouble = None, None
+        self.model, self.trouble, self.chosen = None, None, chosen
         try:
-            self.model = connect(self.brain.conf, SYSTEM)
+            self.model = connect(conf, SYSTEM)
+            if chosen == self.reader:
+                self.model.blind = True  # it only reads text, which it said last time
         except Trouble as err:
             self.trouble = err
 
@@ -219,11 +231,19 @@ class Planner:
             if did:
                 ask += "Steps already taken for this request: " + " ".join(did) + "\n"
             words = json.dumps(text, ensure_ascii=False)
+            if brain.conf["behavior"]["see"]:
+                if not look.picture:
+                    hands.picture(look)
+                read = not look.picture or getattr(self.model, "blind", False)
+                if read and not hands.words:
+                    # Without a picture it needs the words of the page, so look once more.
+                    hands.words, picture = True, look.picture
+                    brain.fresh.clear()
+                    look = brain.see()
+                    look.picture = look.picture or picture
+                hands.words = read
             now = describe(look, hands.desk)
-            if brain.conf["behavior"]["see"] and not look.picture:
-                hands.picture(look)
             seen = look.picture
-            hands.words = not seen or getattr(self.model, "blind", False)  # from the next look on
             shows = now, seen and seen.data
             # What it has seen already costs time and money again and tells it nothing.
             ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
