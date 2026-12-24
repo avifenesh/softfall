@@ -57,9 +57,9 @@ class Hands(hands.Hands):
                 tell({"t": "desk", "focus": next((w for w in seen if w["focused"]), None), "windows": seen})
             time.sleep(0.12)
 
-    def read(self, win, words=True):
+    def read(self, win, words=False):
         try:
-            got = self.computer.call("get_app_state", window_id=win["id"])
+            got = self.computer.call("get_app_state", window_id=win["id"], visible_only=not (words or self.words))
         except Refused:
             return None  # the window changed meanwhile
         return Look(win, win["id"], got["snapshot_id"], got["accessibility_tree"], got.get("typing"))
