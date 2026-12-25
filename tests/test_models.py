@@ -21,7 +21,7 @@ import gate
 import models
 import settings
 from hands import Look
-from planner import Planner, Talk, describe
+from planner import Planner, Talk, describe, meant
 
 STEPS = ['{"do":"open",', '"app":"files"}\n{"do":', '"done"}']
 
@@ -309,6 +309,65 @@ class Early(unittest.TestCase):
         threading.Timer(0.1, talk.update, ("Write bread and butter", True)).start()
         self.assertFalse(planner.settled(talk, str, "write bread"))
 
+
+    def planned(self, answers, focus="Calculator", conf=None, node=()):
+        """What the planner did, and what it was asked, when the model gives these answers in turn."""
+        did, asked, answers = [], [], iter(answers)
+        desk = {"windows": [], "focus": {"id": 1, "title": "Notes", "app": "Notes"}}
+        look = lambda: Look(desk["focus"], nodes=[{"index": 5, "role": "text box", "name": desk["focus"]["title"]}, *node])
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}, **(conf or {})}, log=lambda *_, **__: None, see=look, fresh=threading.Event(), say=self.fail, steps=[])
+        hands = SimpleNamespace(alive=lambda: None, apps={"calculator": "calc"}, desk=desk, pause=lambda _: None, desk_app=lambda w: {"Calculator": "calc"}.get(w.get("app")))
+        planner = Planner(hands, brain)
+
+        def step(step, _):
+            did.append(step["do"])
+            if step["do"] == "open":
+                desk["focus"] = {"id": 2, "title": focus, "app": focus}
+
+        planner.step, planner.model = step, SimpleNamespace(ask=lambda text, *_: asked.append(text) or next(answers))
+        talk = Talk()
+        talk.update("Work out 2 times 3 on the calculator", True)
+        planner.steps(talk, str, look())
+        return did, asked
+
+    def test_keys_may_follow_an_app_that_opened(self):
+        did, asked = self.planned([['{"do":"open","app":"calculator"}', '{"do":"type","text":"2*3"}', '{"do":"key","keys":"enter"}', '{"do":"done"}']])
+        self.assertEqual((did, len(asked)), (["open", "type", "key"], 1))
+
+    def test_nothing_is_typed_into_another_window(self):
+        did, asked = self.planned([['{"do":"open","app":"calculator"}', '{"do":"type","text":"2*3"}'], ['{"do":"done"}']], focus="Update found")
+        self.assertEqual((did, len(asked)), (["open"], 2))
+
+    def test_old_control_numbers_end_with_the_old_window(self):
+        for step in ('{"do":"type","text":"2*3","n":5}', '{"do":"click","n":5}', '{"do":"click","x":3,"y":4,"what":"Go"}'):
+            did, asked = self.planned([['{"do":"open","app":"calculator"}', step], ['{"do":"done"}']])
+            self.assertEqual((did, len(asked)), (["open"], 2))
+
+    def test_an_app_that_opened_is_looked_at_when_nothing_follows(self):
+        did, asked = self.planned([['{"do":"open","app":"calculator"}'], ['{"do":"done"}']])
+        self.assertEqual(len(asked), 2)
+
+    def test_it_thinks_only_when_the_settings_ask_for_it(self):
+        for effort, quick in (("low", True), ("", True), ("high", False)):
+            _, asked = self.planned([['{"do":"done"}']], conf={"planner": "claude", "claude": {"effort": effort}})
+            self.assertEqual("without thinking" in asked[0], quick)
+
+    def test_a_pause_is_short_when_the_words_are_enough(self):
+        enough = []
+        planner = Planner(SimpleNamespace(alive=lambda: None), SimpleNamespace(enough=enough.append))
+        for words, whole, unaware, told, back in (("Work out 2 times 3", True, False, 1, True), ("Write that I am late", True, False, 0, True), ("Work out 2 times 3", False, True, 0, False)):
+            enough.clear()
+            talk = Talk()
+            talk.update(words, False)
+            talk.paused = True
+            threading.Timer(0.15, talk.update, (words, True)).start()
+            self.assertEqual(planner.settled(talk, str, words, unaware=unaware, whole=whole), back)
+            self.assertEqual(len(enough), told)
+
+    def test_a_click_goes_by_the_name_when_the_number_is_its_neighbour(self):
+        look = Look({"id": 1}, nodes=[{"index": i, "name": name} for i, name in ((34, "Preferences"), (35, "Download report"), (36, "Delete"), (37, "Delete"), (38, ""))])
+        for n, what, want in ((34, "Download report", 35), (35, "Download report", 35), (37, "Delete", 37), (34, "Delete", 34), (38, "the round button", 38), (34, None, 34)):
+            self.assertEqual(meant({"n": n, "what": what}, look), want)
 
     def test_every_look_is_a_new_one(self):
         asked, looks = [], iter(range(1, 9))

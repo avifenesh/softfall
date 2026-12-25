@@ -163,6 +163,7 @@ class Brain:
         self.whose, self.keep = None, 0.0  # whose words are waiting in carry, and until when
         self.clear_now = False  # whether they are a request by themselves
         self.stray = self.awaits = False  # other talk, or a request that Esc can still end
+        self.since = 0.0  # when that pause began
         self.short = False  # they wait only because more may follow, not because they sound unfinished
         self.rest = 0  # raised by new speech, so a long text that was only paused is not finished yet
         self.deaf = False  # after a stop, until you start a new sentence
@@ -710,6 +711,12 @@ class Brain:
         """Come back to the waiting words after that time, unless there is new speech."""
         threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest}]).start()
 
+    def enough(self, talk):
+        """The pause sounded or read unfinished, but the planner can act on the words as they are, so it need not be twice as long."""
+        if talk is self.talk and self.carry:
+            log("enough", text=self.carry)
+            self.settle(self.since + self.conf["voice"]["write_pause"] - time.monotonic())
+
     def engaged(self):
         """After a request the next words are likely for Softfall too, so for a while the planner itself hears them.
 
@@ -738,7 +745,7 @@ class Brain:
             self.shell.send(t="state", state="thinking")  # Esc ends it from here on
         wait = self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5)
         self.carry, self.rest, self.whose, self.keep = text, self.rest + 1, who, time.monotonic() + 60
-        self.talk.paused = True
+        self.talk.paused, self.since = True, time.monotonic()
         log("pause", text=text, over=over, wait=wait)
         self.settle(wait)
         return True
