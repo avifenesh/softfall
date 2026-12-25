@@ -216,7 +216,7 @@ class Brain:
     def configure(self):
         """Read the settings, now and whenever the file changes."""
         try:
-            conf, self.wrong = models.picked(settings.load()), ""
+            conf, self.wrong = models.kept(settings.load(), self.conf), ""
         except settings.Wrong as err:
             self.wrong = str(err)
             self.say(self.wrong)
@@ -230,8 +230,7 @@ class Brain:
         name = conf["planner"]
         if not old or (old["planner"], old.get(name)) != (name, conf.get(name)):
             self.do(self.planner.connect, always=True)
-        if not old or decide.chosen(old) != decide.chosen(conf):
-            self.do(self.decider.connect, always=True)
+        self.do(self.decider.follow, always=True)
         if not old or old["speech"] != conf["speech"]:
             last, self.reader = self.reader, speech.Reader(conf) if conf["speech"]["use"] != "here" else None
             self.misread = False
@@ -810,7 +809,7 @@ class Brain:
         """Is it worth reading again? Plain orders, answers and stops are clear already, and talk that is not for Softfall stays here."""
         raw = gate.named(text)
         whole = f"{self.carry} {raw}".strip()
-        if not raw or who == "" or self.deaf or self.asked or self.holding or self.intent.done or self.talk.planned:
+        if not raw or who == "" or self.deaf or self.asked or self.holding or self.talk.planned or any(a.kind == "type" for a in self.intent.done):
             return False
         if bare(raw) in NOW or bare(raw) in STOP or norm(raw) in CLOSE or self.whole(raw) or self.whole(whole):
             return False
@@ -858,6 +857,8 @@ class Brain:
         if e["why"] and not self.misread:
             self.say(e["why"])
         self.misread = bool(e["why"])
+        if not self.intent.begins(f"{self.carry} {gate.named(e['event']['text'])}"):
+            e["event"]["text"] = e["mine"]["text"]  # its beginning is done already, and this one reads another beginning
         self.ago, self.vouched = time.monotonic() - e["since"], e["mine"]["vouched"]  # the pause after the sentence is partly over
         try:
             self.take({k: v for k, v in e["event"].items() if k != "vouched"})
@@ -871,7 +872,8 @@ class Brain:
         kind, text, who = e["t"], gate.named(e.get("text", "")), e.get("who")
         if kind == "speech":
             self.spoke = e.get("at", time.monotonic())
-        if kind in ("partial", "final") and who != "" and (bare(text) in NOW or self.holding and refuses(text)):
+        working = kind == "final" or self.holding or self.busy and not self.glancing or not self.jobs.empty()  # else it may become "stop the timer"
+        if kind in ("partial", "final") and who != "" and (working and bare(text) in NOW or self.holding and refuses(text)):
             self.stop()
             return
         if self.asked and self.spoke > self.asked and who != "":

@@ -734,6 +734,14 @@ def picked(conf):
     return {**conf, "planner": here[0]} if here else conf  # it will say that nobody is logged in
 
 
+def kept(conf, old):
+    """Changed settings with the choice made before. Looking for servers takes a moment, and whoever listens cannot wait for it."""
+    if conf["planner"] != "auto" or not old or "auto" not in old or old["planner"] == "auto":
+        return conf
+    command = {"command": old["harness"]["command"]} if old["planner"] == "harness" else {}
+    return {**conf, "auto": conf["harness"], "planner": old["planner"], "harness": {**conf["harness"], **command}}
+
+
 def again(conf):
     """The same choice made anew: a server may have stopped since, or somebody logged in."""
     return picked({**{k: v for k, v in conf.items() if k != "auto"}, "planner": "auto", "harness": conf["auto"]} if "auto" in conf else conf)

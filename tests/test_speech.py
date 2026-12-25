@@ -240,6 +240,32 @@ class Reading(test_brain.Words):
 
     # ---- no sentence gets lost
 
+    def test_what_is_done_already_is_not_done_again(self):
+        self.b.hands.apps = {"calculator": "calc"}
+        opened = []
+        self.b.perform = lambda act: opened.append(act.arg)
+        for words, want in (("Open the calculator, then write to Dana that the meeting is on Friday.", "Dana"), ("Open a calculation, then write to Dana that the meeting is on Friday.", "Donna")):
+            opened.clear()
+            self.asked.clear()
+            self.sent.clear()
+            self.words = words
+            heard = "Open the calculator, then write to Donna that the meeting is on Friday."
+            self.b.events.put({"t": "speech"})
+            for part in ("Open the calculator, then", "Open the calculator, then write to", heard):
+                self.b.events.put({"t": "partial", "text": part, "who": None})
+            self.b.events.put({"t": "final", "text": heard, "who": None, "over": 1.0, "sound": SOUND})
+            self.until(lambda: self.asked)
+            self.assertEqual((opened, len(self.sent)), (["calc"], 1))
+            self.assertIn(want, self.asked[0])
+
+    def test_a_sentence_that_begins_with_stop_ends_nothing(self):
+        self.busy_with_a_reading()
+        for e in ({"t": "speech"}, {"t": "partial", "text": "Stop", "who": None}, {"t": "partial", "text": "Stop the timer", "who": None}, {"t": "final", "text": "Stop the timer in the clock app.", "who": None, "over": 1.0}):
+            self.b.events.put(e)
+        time.sleep(0.1)
+        self.hold.set()
+        self.until(lambda: "Friday" in " ".join(self.asked) and "timer" in " ".join(self.asked))
+
     def test_the_name_spelled_another_way_is_still_the_name(self):
         for attention in ("smart", "name"):
             for pause in (0, 0.2):
@@ -293,7 +319,10 @@ class Auto(unittest.TestCase):
             self.assertEqual((models.again(conf)["planner"], models.again(conf)["harness"]["command"]), ("harness", ["qwen", "--acp"]))
             here.append({"model": "qwen:8b", "name": "Ollama"})
             self.assertEqual((models.again(models.again(conf))["planner"], models.again(conf)["harness"]["command"]), ("local", []))
+            changed = models.kept({**settings.DEFAULTS, "orb": {"position": "top"}}, conf)
+            self.assertEqual((changed["planner"], changed["orb"]["position"]), ("local", "top"))  # without looking again
         chosen = {**settings.DEFAULTS, "planner": "codex"}
+        self.assertIs(models.kept(chosen, conf), chosen)
         self.assertIs(models.again(chosen), chosen)
 
     def test_a_key_that_lies_around_is_only_offered(self):

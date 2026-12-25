@@ -216,6 +216,8 @@ class Planner:
         conf = again(was)  # with "auto" a model may have come or gone since
         if self.brain.conf is was:  # else the settings changed meanwhile, and another connect follows
             self.brain.conf = conf
+            if conf is not was and (conf["planner"], conf["harness"]) != (was["planner"], was["harness"]):
+                self.brain.decider.follow()  # by default it belongs to the same account
         chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
             if getattr(self.model, "reads_only", False):

@@ -275,6 +275,11 @@ class Intent:
                 break
         return out, self.left(text) if final and (self.stuck or len(clauses) == len(self.done)) else ""
 
+    def begins(self, text):
+        """Do these words, from another speech model, begin with what is already done?"""
+        clauses = split(text)
+        return len(clauses) >= len(self.said) and all(norm(c).startswith(norm(s)) for c, s in zip(clauses, self.said))
+
     def left(self, text):
         """What the utterance asks for beyond the clauses already handled."""
         clauses, n = split(text), len(self.done)

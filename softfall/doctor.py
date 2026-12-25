@@ -198,6 +198,9 @@ def ears(conf):
 def planner(conf):
     now = models.picked(conf)
     if now["planner"] == "auto":
+        there = models.servers()
+        if there:
+            return item("Model", BAD, f"{there[0]['name']} runs, but it has no model yet.", "Load one there, or choose another under Model.")
         asleep = models.asleep([])
         return item("Model", BAD, "There is no model on this computer yet.", f"Start {asleep[0]['name']}: {asleep[0]['start']}" if asleep else "Install Claude Code, Codex, OpenCode or Pi and log in, or start Ollama or LM Studio, or add an API key under Model.")
     out = account("Model", now["planner"], now[now["planner"]])

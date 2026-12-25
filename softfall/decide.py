@@ -54,13 +54,20 @@ class Decider:
     def __init__(self, brain):
         self.brain = brain
         self.model, self.asked, self.told = None, 0, False
+        self.pick = None  # which one that is
+
+    def follow(self):
+        """The settings may mean another model now."""
+        if chosen(self.brain.conf) != self.pick:
+            self.connect()
 
     def connect(self):
         """Have a fresh model ready before it is needed."""
         if self.model:
             self.model.close()
         self.model, self.asked = None, 0
-        if pick := chosen(self.brain.conf):
+        self.pick = pick = chosen(self.brain.conf)
+        if pick:
             try:
                 self.model = connect({"planner": pick[0], pick[0]: pick[1]}, SYSTEM)
             except Trouble as err:
