@@ -78,11 +78,11 @@ class Setup(unittest.TestCase):
             self.assertNotIn("layer", doctor.missing())
             self.assertIn("gtk", doctor.missing())
 
-    def choice(self, have, server, answers):
+    def choice(self, have, server, answers, agents=()):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.toml"
             with (mock.patch.object(settings, "path", path), mock.patch.object(cli, "person", lambda: True), mock.patch.object(doctor, "installed", lambda: {k: k in have for k in doctor.AGENTS}),
-                  mock.patch.object(cli.models, "servers", lambda: server), mock.patch.object(cli, "say"), mock.patch("builtins.input", side_effect=answers) as asked):
+                  mock.patch.object(cli.models, "servers", lambda: server), mock.patch.object(cli.models, "signed_in", lambda name: True), mock.patch.object(cli.models, "agents", lambda: dict(agents)), mock.patch.object(cli, "say"), mock.patch("builtins.input", side_effect=answers) as asked):
                 cli.choose()
                 return path.exists() and settings.load()["planner"], asked.call_count
 
@@ -91,7 +91,8 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.choice(["claude"], [], []), (False, 0))
         self.assertEqual(self.choice([], [], []), (False, 0))
         self.assertEqual(self.choice(["claude", "codex"], ollama, ["9", "x", "3"]), ("local", 3))
-        self.assertEqual(self.choice(["codex"], [], []), (False, 0))
+        self.assertEqual(self.choice(["codex"], [], [""]), ("codex", 1))  # it is here, and still yours to choose
+        self.assertEqual(self.choice(["claude"], [], ["2"], {"Qwen Code": ["qwen", "--acp"]}), ("harness", 1))
         self.assertEqual(self.choice(["codex", "pi"], [], [""]), ("codex", 1))
 
     def keys(self, desktop, name, before):
@@ -177,7 +178,11 @@ class Setup(unittest.TestCase):
 
     def test_another_agent_that_is_there_is_named(self):
         with mock.patch.object(doctor.shutil, "which", lambda name: "/bin/codex" if name == "codex" else None):
-            self.assertIn("Codex", doctor.account("Model", "claude", {"command": [], "model": ""})["fix"])
+            with mock.patch.object(cli.models, "servers", list), mock.patch.object(cli.models, "signed_in", lambda name: True):
+                now = doctor.planner(settings.DEFAULTS)
+                self.assertEqual((now["state"], now["fix"].endswith("choose what is here under Model: Codex.")), (doctor.BAD, True), now)
+                now = doctor.planner({**settings.DEFAULTS, "planner": "codex"})
+                self.assertEqual((now["state"], "Also here" in now["text"]), (doctor.GOOD, False))
 
 
 if __name__ == "__main__":

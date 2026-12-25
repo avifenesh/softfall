@@ -107,7 +107,7 @@ def answer(m):
                 settings.save(m["name"], m["value"])
         out = {
             "load": load, "save": load, "reset": reset, "level": lambda: level(seq), "checks": doctor.checks, "try": lambda: (decide.attempt if m.get("name") == "decider" else attempt)(settings.load()), "learn": lambda: learn(seq, m["name"]), "forget": lambda: forget(m["name"]), "drop": lambda: drop(m.get("line")),
-            "models": lambda: speech.offered(settings.load()) if m["name"] == "speech" else models.available(asked(m["name"])), "servers": models.servers, "move": lambda: move(m["name"], m["value"]), "key": lambda: settings.save_key(keyed(m["name"]), m["value"]),
+            "models": lambda: speech.offered(settings.load()) if m["name"] == "speech" else models.available(asked(m["name"])), "servers": models.servers, "loggedout": doctor.loggedout, "move": lambda: move(m["name"], m["value"]), "key": lambda: settings.save_key(keyed(m["name"]), m["value"]),
             "about_key": lambda: settings.about_key(keyed(m["name"])), "drop_key": lambda: settings.drop_key(keyed(m["name"])), "heard": lambda: heard(seq), "inuse": lambda: doctor.inuse(settings.load()), "asleep": lambda: models.asleep(models.servers()), "file": lambda: str(settings.make()),
         }[do]()
         send(id=seq, ok=out)

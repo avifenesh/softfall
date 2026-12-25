@@ -196,32 +196,30 @@ def ears(conf):
 
 
 def planner(conf):
-    now = models.picked(conf)
-    if now["planner"] == "auto":
-        there = models.servers()
-        if there:
-            return item("Model", BAD, f"{there[0]['name']} runs, but it has no model yet.", "Load one there, or choose another under Model.")
-        asleep = models.asleep([])
-        return item("Model", BAD, "There is no model on this computer yet.", f"Start {asleep[0]['name']}: {asleep[0]['start']}" if asleep else "Install Claude Code, Codex, OpenCode or Pi and log in, or start Ollama or LM Studio, or add an API key under Model.")
-    out = account("Model", now["planner"], now[now["planner"]])
-    return out if now is conf else {**out, "text": "Found by itself: " + out["text"]}
+    """The model you chose, and what else is here to choose from."""
+    out, there = account("Model", conf["planner"], conf[conf["planner"]]), models.around(conf["planner"])
+    if not there:
+        return out
+    if out["state"] == BAD:
+        return {**out, "fix": f"{out['fix'].partition(', or choose another')[0].rstrip('.')}, or choose what is here under Model: {models.both(there)}."}
+    return {**out, "text": f"{out['text']} Also here: {models.both(there)}."}
 
 
 def inuse(conf):
     """The model that answers now, by the name a person knows it by, and whether it can. For the top of the settings windows."""
-    now, state = models.picked(conf), planner(conf)
-    name, bad = now["planner"], state["state"] == BAD
-    mine = now.get(name) or {}
+    state = planner(conf)
+    name, bad = conf["planner"], state["state"] == BAD
+    mine = conf[name]
     if name in ("openai", "anthropic"):
         known = {url: title for title, url in (settings.APIS if name == "openai" else settings.MESSAGES).items()}
         title = ", ".join(x for x in (known.get(mine["url"], settings.account(mine)), mine["model"]) if x)
     elif name == "local":
-        title = "Local model" if bad else state["text"].removeprefix("Found by itself: ").split(", ")[0].rstrip(".")
+        title = "Local model" if bad else state["text"].split(", ")[0].rstrip(".")
     elif name == "harness" and mine["command"]:
         title = next((n for n, c in settings.AGENTS.items() if c == mine["command"]), Path(mine["command"][0]).name)
     else:
-        title = "No model yet" if name == "auto" else models.NAMES[name]
-    text = f"{state['text']} {state['fix']}".strip() if bad else ("Found by itself. " if conf["planner"] == "auto" else "") + settings.WHERE[name]
+        title = models.NAMES[name]
+    text = f"{state['text']} {state['fix']}".strip() if bad else settings.WHERE[name]
     return {"name": title, "well": not bad, "text": text}
 
 
@@ -270,9 +268,6 @@ def account(what, name, mine):
         if not command[0]:
             return item(what, BAD, "No command is set for the agent.", "Fill it in under Model.")
         if not shutil.which(command[0]):
-            others = [AGENTS[k][1] for k, there in installed().items() if there and k != name]
-            if others:
-                return item(what, BAD, f"{title} is not installed ({command[0]}).", f"You have {' and '.join(others)}. Choose it under Model in softfall settings.")
             return item(what, BAD, f"{title} is not installed ({command[0]}).", f"Get it at {home} and log in, or choose another under Model." if home else "Install it, or change the command under Model.")
         if not mine.get("command") and not models.signed_in(name):
             return item(what, BAD, f"Nobody is logged in to {title}.", f"Run {' '.join(LOGIN[name])}, or choose another under Model.")
@@ -309,6 +304,11 @@ def file():
 def installed():
     """Which accounts can be used right now, for the tiles in the settings window."""
     return {name: bool(shutil.which(program)) for name, (program, _, _) in AGENTS.items()}
+
+
+def loggedout():
+    """Agents that are installed but have nobody logged in, for the same tiles. Asking them takes a moment."""
+    return [name for name, there in installed().items() if there and not models.signed_in(name)]
 
 
 def checks():

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 
 import brain
 import models
+import planner
 import settings
 import speech
 import test_brain
@@ -286,51 +287,44 @@ class Reading(test_brain.Words):
             self.hold.set()
 
 
-class Auto(unittest.TestCase):
-    """Which model is taken when nobody chose one."""
+class Found(unittest.TestCase):
+    """Softfall says which models are here. Which one gets your words is never its own choice."""
 
-    def pick(self, programs, servers=()):
+    def around(self, programs, servers=(), but=""):
         with mock.patch("shutil.which", lambda name: name if name in programs else None), mock.patch.object(models, "servers", lambda: list(servers)):
-            got = models.picked(settings.DEFAULTS)
-        return got["planner"], got["harness"]["command"]
+            return models.around(but)
 
-    def test_the_first_that_is_here(self):
-        server = {"model": "qwen:8b", "name": "Ollama"}
-        self.assertEqual(self.pick(["codex", "claude", "qwen"], [server])[0], "claude")
-        self.assertEqual(self.pick(["pi", "qwen"], [server])[0], "pi")
-        self.assertEqual(self.pick(["qwen"], [server])[0], "local")
-        self.assertEqual(self.pick(["qwen"], [{**server, "model": ""}]), ("harness", ["qwen", "--acp"]))
-        self.assertEqual(self.pick([])[0], "auto")
-
-    def test_a_program_without_a_login_is_passed_over(self):
+    def test_it_names_what_can_answer(self):
         self.addCleanup(models.known.clear)
         models.known.update(claude=(False, time.monotonic()), codex=(True, time.monotonic()))
-        self.assertEqual(self.pick(["claude", "codex"])[0], "codex")
-        self.assertEqual(self.pick(["claude", "pi"])[0], "pi")
-        self.assertEqual(self.pick(["claude"], [{"model": "qwen:8b", "name": "Ollama"}])[0], "local")
-        self.assertEqual(self.pick(["claude"])[0], "claude")  # which then says that nobody is logged in
+        server = {"model": "qwen:8b", "name": "Ollama"}
+        self.assertEqual(self.around(["claude", "codex", "pi", "qwen"], [server]), ["Codex", "Pi", "Ollama", "Qwen Code"])  # nobody is logged in to Claude Code
+        self.assertEqual(self.around(["codex"], [{**server, "model": ""}], "codex"), [])
+        self.assertEqual(models.both(["Codex", "Pi", "Ollama"]), "Codex, Pi and Ollama")
+        self.assertEqual((models.both(["Codex"]), models.both([])), ("Codex", ""))
 
-    def test_a_server_that_stopped_is_replaced(self):
-        with mock.patch("shutil.which", lambda name: name if name == "qwen" else None), mock.patch.object(models, "servers", lambda: list(here)):
-            here = [{"model": "qwen:8b", "name": "Ollama"}]
-            conf = models.picked(settings.DEFAULTS)
-            self.assertEqual((conf["planner"], models.again(conf)["planner"]), ("local", "local"))
-            here.clear()
-            self.assertEqual((models.again(conf)["planner"], models.again(conf)["harness"]["command"]), ("harness", ["qwen", "--acp"]))
-            here.append({"model": "qwen:8b", "name": "Ollama"})
-            self.assertEqual((models.again(models.again(conf))["planner"], models.again(conf)["harness"]["command"]), ("local", []))
-            changed = models.kept({**settings.DEFAULTS, "orb": {"position": "top"}}, conf)
-            self.assertEqual((changed["planner"], changed["orb"]["position"]), ("local", "top"))  # without looking again
-        chosen = {**settings.DEFAULTS, "planner": "codex"}
-        self.assertIs(models.kept(chosen, conf), chosen)
-        self.assertIs(models.again(chosen), chosen)
+    def test_nothing_is_taken_in_place_of_your_choice(self):
+        """Claude Code is gone and three others are here: it says so, and none of them is asked."""
+        started = []
+        with mock.patch.object(models, "around", lambda but: ["Codex", "Ollama"]), mock.patch.object(planner, "around", lambda but: ["Codex", "Ollama"]):
+            brain = mock.Mock(conf={**settings.DEFAULTS, "planner": "claude"})
+            one = planner.Planner(mock.Mock(), brain)
+
+            def connect(conf, system):
+                started.append(conf["planner"])
+                raise Trouble("Claude Code isn’t installed.")
+
+            with mock.patch.object(planner, "connect", connect):
+                one.connect()
+                with self.assertRaisesRegex(Trouble, "isn’t installed. Codex and Ollama are here. Choose one in settings."):
+                    one.run(None, None, None)
+        self.assertEqual((set(started), brain.conf["planner"]), ({"claude"}, "claude"))
+        self.assertNotIn("auto", settings.CHOICES["planner"])
 
     def test_a_key_that_lies_around_is_only_offered(self):
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "not-a-real-key"}):
-            self.assertEqual(self.pick([])[0], "auto")
             self.assertIn(["OpenAI", "openai", "OPENAI_API_KEY"], settings.found_keys())
-        with mock.patch.object(models, "picked", lambda conf: conf), self.assertRaisesRegex(Trouble, "no model on this computer"):
-            models.make(settings.DEFAULTS, "")
+            self.assertEqual(self.around([]), [])
 
 
 class Explained(unittest.TestCase):

@@ -1,9 +1,9 @@
 # Softfall's settings. Every line shows a default: take the # away before a name and change the value.
 # An open orb follows at once. The settings window writes the same file and keeps your comments.
 
-# Who works out what plain commands do not cover: auto, claude, codex, opencode, pi, harness, openai, anthropic or local.
-# auto takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent.
-# planner = "auto"
+# Who works out what plain commands do not cover: claude, codex, opencode, pi, harness, openai, anthropic or local.
+# Softfall never changes it by itself. Settings and softfall doctor show which ones are on this computer.
+# planner = "claude"
 
 # Claude Code, with the login it has.
 [claude]

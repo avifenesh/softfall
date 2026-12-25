@@ -28,7 +28,7 @@ from planner import attempt
 here = Path(__file__).resolve().parent
 VOICE = Path.home() / ".local/share/softfall/voice/bin/python"
 PLANNERS = {
-    "auto": ("Automatic", "the first one that is here"), "claude": ("Claude", "your Claude Code login"), "codex": ("ChatGPT", "your Codex login"), "opencode": ("OpenCode", "its own login"),
+    "claude": ("Claude", "your Claude Code login"), "codex": ("ChatGPT", "your Codex login"), "opencode": ("OpenCode", "its own login"),
     "pi": ("Pi", "its own login"), "local": ("Local model", "a server on this computer"), "harness": ("Another agent", "any that speaks ACP"),
     "openai": ("OpenAI API", f"or {len(settings.APIS) - 1} services like it"), "anthropic": ("Anthropic API", f"or {len(settings.MESSAGES) - 1} services like it"),
 }
@@ -342,7 +342,7 @@ class Window(Adw.ApplicationWindow):
         keys = settings.found_keys()
         about = {k: "not installed" for k, there in here.items() if not there} | ({"harness": f"{', '.join(others[:2])}{f' and {len(others) - 2} more' if len(others) > 2 else ''}"} if others else {})
         about |= {table: f"your {next(v for _, t, v in keys if t == table)} is here" for table in ("openai", "anthropic") if any(t == table for _, t, _ in keys)}
-        ready = {**here, "auto": True, "harness": bool(others), "local": False, "openai": False, "anthropic": False}
+        ready = {**here, "harness": bool(others), "local": False, "openai": False, "anthropic": False}
         near = {k: v for k, v in PLANNERS.items() if k not in ("openai", "anthropic")}
         near = dict(sorted(near.items(), key=lambda x: x[0] in here and not here[x[0]]))  # what is not installed comes last
         page.append(label("On this computer", "group"))
@@ -350,7 +350,7 @@ class Window(Adw.ApplicationWindow):
         page.append(label("With an API key", "group"))
         far = self.tiles(page, {k: PLANNERS[k] for k in ("openai", "anthropic")}, self.conf["planner"], self.took, ready.get, about)
         for tile in far.values():
-            tile.set_group(self.choices["auto"])
+            tile.set_group(self.choices["claude"])
         self.choices |= far
         self.choices[self.conf["planner"]].set_active(True)
         self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -358,9 +358,10 @@ class Window(Adw.ApplicationWindow):
         self.detail(self.conf["planner"])
         self.inuse()
         background(models.servers, self.servers_found)
+        background(doctor.loggedout, self.loggedout)
         page.append(label("The small model in front", "group"))
         page.append(label("It reads your words first and says whether there is anything to do. Only then is the model above asked, which costs far more.", "quiet", wrap=True))
-        use = self.choice("decider.use", [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model"), *((k, n) for k, (n, _) in PLANNERS.items() if k != "auto")])
+        use = self.choice("decider.use", [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model"), *((k, n) for k, (n, _) in PLANNERS.items())])
         self.row(page, "Which one", "The cheapest model of the same account, unless you choose another", use)
         self.gate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         page.append(self.gate)
@@ -372,6 +373,12 @@ class Window(Adw.ApplicationWindow):
             self.save("planner", key)
         self.detail(key)
         self.inuse()
+
+    def loggedout(self, names):
+        """An agent without a login is here, but cannot answer yet."""
+        for name in names if isinstance(names, list) else []:
+            self.choices[name].line.set_label("nobody is logged in")
+            self.choices[name].dot.set_visible(False)
 
     def servers_found(self, found):
         """Say on the tile what runs here, once that is known."""
@@ -437,8 +444,6 @@ class Window(Adw.ApplicationWindow):
         box = self.details
         while child := box.get_first_child():
             box.remove(child)
-        if key == "auto":
-            return
         box.append(label(PLANNERS[key][0], "group"))
         if key in doctor.AGENTS and not doctor.installed()[key]:
             get = Gtk.LinkButton(uri=doctor.AGENTS[key][2], label=f"Get {doctor.AGENTS[key][1]}", css_classes=["link"], halign=Gtk.Align.START)

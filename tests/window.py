@@ -77,7 +77,7 @@ def go(app):
             if "spot" in one.get_css_classes() or "tile" in one.get_css_classes():
                 one.set_active(True)
                 settle(5)
-    check("every way to a model has its tile", set(win.choices) == {"auto", *settings.PLANNERS}, set(win.choices))
+    check("every way to a model has its tile", set(win.choices) == set(settings.PLANNERS), set(win.choices))
     for name, tile in win.choices.items():
         tile.set_active(True)
         settle(5)

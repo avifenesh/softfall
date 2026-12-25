@@ -51,7 +51,7 @@ os.environ["PATH"] = ":".join(dict.fromkeys([f"{Path.home()}/.local/bin", *["/op
 
 # An empty model means a quick one of that account.
 DEFAULTS = {
-    "planner": "auto",
+    "planner": "claude",
     "claude": {"command": [], "model": "", "effort": "low"},
     "codex": {"model": "", "effort": "low"},
     "opencode": {"model": "", "effort": ""},
@@ -121,7 +121,6 @@ HEARD = {  # and with each of those
     "harness": "Goes to the agent you name, and to whoever it asks. It has to take sound." + STAYS,
 }
 WHERE = {  # what leaves this machine with each planner
-    "auto": "It takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent. An API key is never used without your choice.",
     "claude": "Requests and window pictures go to Anthropic.", "codex": "Requests and window pictures go to OpenAI.",
     "opencode": "Requests and window pictures go wherever this OpenCode model runs.", "pi": "Requests and window pictures go wherever this Pi model runs.",
     "harness": "Requests and window pictures go wherever this agent sends them.", "openai": "Requests and window pictures go to the address below.",
@@ -137,7 +136,7 @@ EFFORTS = {  # what each one takes. The others pass on whatever is written there
     "opencode": ("none", "low", "medium", "high", "max"), "harness": ("none", "low", "medium", "high", "max"),
 }
 PLACES = ("pointer", "top", "top-left", "top-right", "bottom", "bottom-left", "bottom-right")
-CHOICES = {"planner": ("auto", *PLANNERS), "speech.use": SPEAKERS, "decider.use": ("same", "systemone", "off", *PLANNERS), "voice.attention": ATTENTION, "behavior.pace": tuple(PACES), "orb.position": PLACES,
+CHOICES = {"planner": PLANNERS, "speech.use": SPEAKERS, "decider.use": ("same", "systemone", "off", *PLANNERS), "voice.attention": ATTENTION, "behavior.pace": tuple(PACES), "orb.position": PLACES,
            "claude.effort": ("", *EFFORTS["claude"]), "pi.effort": ("", *EFFORTS["pi"])}
 # The least and the most that make sense. The settings windows show a smaller part of it.
 RANGES = {
@@ -308,7 +307,7 @@ def reset():
 # ---- the same file with everything explained
 
 NOTES = {
-    "planner": "Who works out what plain commands do not cover: auto, claude, codex, opencode, pi, harness, openai, anthropic or local.\nauto takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent.",
+    "planner": "Who works out what plain commands do not cover: claude, codex, opencode, pi, harness, openai, anthropic or local.\nSoftfall never changes it by itself. Settings and softfall doctor show which ones are on this computer.",
     "claude": "Claude Code, with the login it has.",
     "claude.command": "Another way to start it, such as a script that points it at a compatible provider: [\"my-claude\"]",
     "claude.model": "haiku, sonnet, opus, or a full name. Empty means sonnet.",

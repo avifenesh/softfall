@@ -318,18 +318,20 @@ def person():
 
 
 def choose():
-    """Which model works out the requests, when more than one could and nobody chose yet."""
+    """Which model works out the requests, when there is a choice and nobody made it yet."""
     try:
         chosen = "planner" in tomllib.loads(settings.path.read_text()) if settings.path.exists() else False
     except (OSError, ValueError):
         return
     if chosen or not person():
         return
-    found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there]
+    found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there and models.signed_in(name)]
     if server := next((s for s in models.servers() if s["model"]), None):
         found.append(("local", f"{server['model']} in {server['name']}, on this machine"))
-    if len(found) < 2:
-        return  # it takes the one that is here, and the checkup says what to do without any
+    others = models.agents()
+    found += [("harness", name) for name in others]
+    if not found or [name for name, _ in found] == ["claude"]:
+        return  # Claude Code is what it uses anyway, and the checkup says what to do without any
     say("Which model works out your requests? Softfall settings can change it later.\n")
     for i, (name, title) in enumerate(found, 1):
         say(f"  {i}  {title}. {'Nothing leaves this machine.' if name == 'local' else settings.WHERE[name]}")
@@ -339,7 +341,10 @@ def choose():
         except EOFError:
             got = "1"
         if got.isdecimal() and 0 < int(got) <= len(found):
-            settings.save("planner", found[int(got) - 1][0])
+            name, title = found[int(got) - 1]
+            if name == "harness":
+                settings.save("harness.command", others[title])
+            settings.save("planner", name)
             say("")
             return
 

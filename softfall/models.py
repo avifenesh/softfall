@@ -690,7 +690,6 @@ KINDS = {"claude": Claude, "codex": Codex, "opencode": OpenCode, "pi": Pi, "harn
 
 # The agents that Softfall knows by name, and the program each one is.
 LOGINS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi"}
-NONE = "There is no model on this computer yet. Install Claude Code, Codex, OpenCode or Pi, start Ollama or LM Studio, or add an API key in settings."
 
 
 def agents():
@@ -716,42 +715,19 @@ def signed_in(name):
     return said
 
 
-def picked(conf):
-    """The settings with "auto" replaced by the first model that is here. It stays "auto" when there is none.
-
-    An API key that lies around is never used without being chosen, because it costs money.
-    """
-    if conf["planner"] != "auto":
-        return conf
-    conf = {**conf, "auto": conf["harness"]}  # so that again() can look once more
-    here = [n for n, program in LOGINS.items() if shutil.which(program)]
-    if name := next((n for n in here if conf[n].get("command") or signed_in(n)), None):
-        return {**conf, "planner": name}
-    if any(s["model"] for s in servers()):
-        return {**conf, "planner": "local"}
-    if other := next(iter(agents().values()), None):
-        return {**conf, "planner": "harness", "harness": {**conf["harness"], "command": other}}
-    return {**conf, "planner": here[0]} if here else conf  # it will say that nobody is logged in
+def both(names):
+    return " and ".join(x for x in (", ".join(names[:-1]), *names[-1:]) if x)
 
 
-def kept(conf, old):
-    """Changed settings with the choice made before. Looking for servers takes a moment, and whoever listens cannot wait for it."""
-    if conf["planner"] != "auto" or not old or "auto" not in old or old["planner"] == "auto":
-        return conf
-    command = {"command": old["harness"]["command"]} if old["planner"] == "harness" else {}
-    return {**conf, "auto": conf["harness"], "planner": old["planner"], "harness": {**conf["harness"], **command}}
-
-
-def again(conf):
-    """The same choice made anew: a server may have stopped since, or somebody logged in."""
-    return picked({**{k: v for k, v in conf.items() if k != "auto"}, "planner": "auto", "harness": conf["auto"]} if "auto" in conf else conf)
+def around(but=""):
+    """What else could answer on this computer, by name. Nobody is switched to it: which model gets your words is your choice."""
+    there = [NAMES[n] for n, program in LOGINS.items() if n != but and shutil.which(program) and signed_in(n)]
+    there += [s["name"] for s in servers() if s["model"]] if but != "local" else []
+    return there + (list(agents()) if but != "harness" else [])
 
 
 def make(conf, system):
-    conf = picked(conf)
     name = conf["planner"]
-    if name == "auto":
-        raise Trouble(NONE)
     return KINDS[name](name, conf[name], system)
 
 
@@ -763,7 +739,6 @@ def connect(conf, system):
 
 def available(conf):
     """The models this account offers, for the settings window."""
-    conf = picked(conf)
     if conf["planner"] == "claude":
         return ["haiku", "sonnet", "opus", "fable"]
     if conf["planner"] == "pi":

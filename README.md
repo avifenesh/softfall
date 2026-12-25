@@ -46,9 +46,9 @@ Recorded at real speed on the test desktop, with Claude Code as the model and a 
 
 ## Choose your model
 
-**You may not have to.** Softfall looks at what is on your computer and takes the first it finds: Claude Code or Codex when you are logged in, OpenCode, Pi, a model server that runs, then another agent. An API key costs money, so it is never used without your choice.
+Softfall finds what is on your computer: Claude Code, Codex, OpenCode, Pi, other agents, model servers that run, and API keys in your environment. Settings show all of it, with a dot on what is ready.
 
-Settings show everything it found, with a dot. Pick another with one click and press **Try it**.
+**You choose which one answers.** It starts with Claude Code and never moves to another by itself. If your choice cannot answer, it says so and names the others that are here. Pick one with a click and press **Try it**.
 
 <p align="center"><img src="https://raw.githubusercontent.com/avifenesh/softfall/main/docs/settings-model.png" width="860" alt="The Model page: the model in use on top, then a tile for each choice, with a dot on the ones found on this computer"></p>
 
@@ -207,7 +207,7 @@ softfall config --edit    # open your file
 ```
 
 ```toml
-# Who works out what plain commands do not cover: auto, claude, codex, opencode, pi, harness, openai, anthropic or local.
+# Who works out what plain commands do not cover: claude, codex, opencode, pi, harness, openai, anthropic or local.
 planner = "codex"
 
 [speech]

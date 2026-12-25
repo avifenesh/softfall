@@ -80,6 +80,7 @@ final class Store: ObservableObject {
     @Published var about: [String: [String: String]] = [:]
     @Published var servers: [J]?
     @Published var asleep: [J] = []
+    @Published var loggedout: [String] = []  // agents that are here without a login
     private var child: Child?, seq = 0, waiting: [Int: (Any?, String?) -> Void] = [:], progress: [Int: (Double) -> Void] = [:], follow: [Int: (String, String) -> Void] = [:]
 
     init() {
@@ -129,6 +130,7 @@ final class Store: ObservableObject {
     func find() {
         servers = nil
         ask(["do": "servers"]) { [weak self] ok, _ in self?.servers = ok as? [J] ?? [] }
+        ask(["do": "loggedout"]) { [weak self] ok, _ in self?.loggedout = ok as? [String] ?? [] }
         ask(["do": "asleep"]) { [weak self] ok, _ in self?.asleep = ok as? [J] ?? [] }
     }
 
@@ -147,7 +149,7 @@ final class Store: ObservableObject {
 }
 
 private let near = [
-    ("auto", "Automatic", "the first one that is here"), ("claude", "Claude", "your Claude Code login"), ("codex", "ChatGPT", "your Codex login"), ("opencode", "OpenCode", "its own login"),
+    ("claude", "Claude", "your Claude Code login"), ("codex", "ChatGPT", "your Codex login"), ("opencode", "OpenCode", "its own login"),
     ("pi", "Pi", "its own login"), ("local", "Local model", "a server on this Mac"), ("harness", "Another agent", "any that speaks ACP"),
 ]
 private let far = [("openai", "OpenAI API", "or a service like it"), ("anthropic", "Anthropic API", "or a service like it")]
@@ -503,14 +505,14 @@ private struct ModelPage: View {
     @EnvironmentObject var store: Store
     let c: Palette
     var body: some View {
-        let now = store.value("planner") as? String ?? "auto", here = near.filter { !store.missing.contains($0.0) } + near.filter { store.missing.contains($0.0) }
+        let now = store.value("planner") as? String ?? "claude", here = near.filter { !store.missing.contains($0.0) } + near.filter { store.missing.contains($0.0) }
         Head(c: c, title: "Model", text: "Plain commands never need one. Everything longer goes to the model you pick here.")
         InUse(c: c)
         Group_(c: c, name: "On this Mac")
         LazyVGrid(columns: two, spacing: 10) {
             ForEach(here, id: \.0) { p in
-                let away = store.missing.contains(p.0)
-                Tile(c: c, name: p.1, about: away ? "not installed" : about(p.0) ?? p.2, on: now == p.0, ready: !away && ready(p.0), away: away) { store.save("planner", p.0) }
+                let away = store.missing.contains(p.0), out = store.loggedout.contains(p.0)
+                Tile(c: c, name: p.1, about: away ? "not installed" : out ? "nobody is logged in" : about(p.0) ?? p.2, on: now == p.0, ready: !away && !out && ready(p.0), away: away) { store.save("planner", p.0) }
             }
         }.padding(.top, 8).onAppear { if store.servers == nil { store.find() } }
         Group_(c: c, name: "With an API key")
@@ -520,20 +522,18 @@ private struct ModelPage: View {
                 Tile(c: c, name: p.1, about: key.map { "your \($0[2]) is here" } ?? "or \(more) services like it", on: now == p.0) { store.save("planner", p.0) }
             }
         }.padding(.top, 8)
-        if now != "auto" {
-            Group_(c: c, name: (near + far).first { $0.0 == now }?.1 ?? "")
-            if store.missing.contains(now), let home = homes[now].flatMap(URL.init) { Link("Get it", destination: home).font(.system(size: 13, weight: .medium)).foregroundStyle(c.accent) }
-            if now == "local" { Servers(c: c) }
-            VStack(spacing: 0) {
-                if now == "harness" { Agents(c: c, name: "harness.command") }
-                if ["openai", "anthropic", "local"].contains(now) { Service(c: c, kind: now) }
-                Row(c: c, name: "Model", why: "Small models answer faster") {
-                    Field(c: c, name: "\(now).model", hint: now == "local" ? "The one it has loaded" : ["openai", "anthropic"].contains(now) ? "Choose one" : "Its own quick model")
-                    Browse(c: c, kind: now, name: "\(now).model")
-                }
-                Row(c: c, name: "Thinking", why: "More is slower") { Choice(c: c, name: "\(now).effort", options: levels(store, now)) }
-            }.id(now)
-        }
+        Group_(c: c, name: (near + far).first { $0.0 == now }?.1 ?? "")
+        if store.missing.contains(now), let home = homes[now].flatMap(URL.init) { Link("Get it", destination: home).font(.system(size: 13, weight: .medium)).foregroundStyle(c.accent) }
+        if now == "local" { Servers(c: c) }
+        VStack(spacing: 0) {
+            if now == "harness" { Agents(c: c, name: "harness.command") }
+            if ["openai", "anthropic", "local"].contains(now) { Service(c: c, kind: now) }
+            Row(c: c, name: "Model", why: "Small models answer faster") {
+                Field(c: c, name: "\(now).model", hint: now == "local" ? "The one it has loaded" : ["openai", "anthropic"].contains(now) ? "Choose one" : "Its own quick model")
+                Browse(c: c, kind: now, name: "\(now).model")
+            }
+            Row(c: c, name: "Thinking", why: "More is slower") { Choice(c: c, name: "\(now).effort", options: levels(store, now)) }
+        }.id(now)
         Deciding(c: c)
     }
     private func ready(_ name: String) -> Bool { name == "harness" ? !store.agents.isEmpty : name != "local" || store.servers?.contains { $0["model"] as? String ?? "" != "" } == true }
@@ -557,7 +557,7 @@ private struct Deciding: View {
         Group_(c: c, name: "The small model in front")
         Text("It reads your words first and says whether there is anything to do. Only then is the model above asked, which costs far more.").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true)
         VStack(spacing: 0) {
-            Row(c: c, name: "Which one", why: "The cheapest model of the same account, unless you choose another") { Choice(c: c, name: "decider.use", options: [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model")] + (near.dropFirst() + far).map { ($0.0, $0.1) }) }
+            Row(c: c, name: "Which one", why: "The cheapest model of the same account, unless you choose another") { Choice(c: c, name: "decider.use", options: [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model")] + (near + far).map { ($0.0, $0.1) }) }
             if use != "same", use != "off" {
                 if use == "harness" { Row(c: c, name: "Command", why: "It must speak the Agent Client Protocol") { Field(c: c, name: "decider.command", hint: "qwen --acp", list: true, words: true) } }
                 if ["openai", "anthropic", "local", "systemone"].contains(use) {

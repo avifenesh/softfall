@@ -13,7 +13,7 @@ import urllib.parse
 import settings
 from hands import EDITABLE, SECRET
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
-from models import Trouble, again, connect
+from models import Trouble, around, both, connect
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
 {"do":"open","app":"calculator"}            open or switch to an app
@@ -212,12 +212,7 @@ class Planner:
 
     def connect(self):
         """Have the next model process ready before it is needed."""
-        was = self.brain.conf
-        conf = again(was)  # with "auto" a model may have come or gone since
-        if self.brain.conf is was:  # else the settings changed meanwhile, and another connect follows
-            self.brain.conf = conf
-            if conf is not was and (conf["planner"], conf["harness"]) != (was["planner"], was["harness"]):
-                self.brain.decider.follow()  # by default it belongs to the same account
+        conf = self.brain.conf
         chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
             if getattr(self.model, "reads_only", False):
@@ -229,11 +224,12 @@ class Planner:
             if chosen == self.reader:
                 self.model.blind = self.model.reads_only = True  # which it said last time
         except Trouble as err:
-            self.trouble = err
+            there = around(conf["planner"])
+            self.trouble = Trouble(f"{err} {both(there[:3])} {'is' if len(there) == 1 else 'are'} here. Choose one in settings.") if there else err
 
     def run(self, talk, left, look):
         """talk may still be growing. left(text) is the part of it that is ours."""
-        if self.model and not self.model.up() or not self.model and self.brain.conf["planner"] == "auto":
+        if self.model and not self.model.up() or not self.model and self.brain.conf["planner"]:  # it may be installed by now
             self.connect()
         if not self.model:
             raise self.trouble

@@ -4,7 +4,7 @@ import re
 import time
 
 import settings
-from models import Trouble, connect, picked
+from models import Trouble, connect
 
 SYSTEM = """You are the gate in front of a computer assistant that the person talks to all day. You get text and answer with one word: pass or hold.
 
@@ -29,11 +29,10 @@ KEYS = ("command", "url", "model", "effort", "key_env", "key_cmd", "extra")
 
 def chosen(conf):
     """Which way to reach the model that decides, and its settings. None when it is off."""
-    conf = picked(conf)
     mine = conf["decider"]
     same = mine["use"] == "same"
     name = conf["planner"] if same else mine["use"]
-    if name in ("", "off", "auto"):
+    if name in ("", "off"):
         return None
     out = dict(SYSTEMONE if name == "systemone" else conf[name])
     if not same:

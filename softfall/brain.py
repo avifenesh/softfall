@@ -216,7 +216,7 @@ class Brain:
     def configure(self):
         """Read the settings, now and whenever the file changes."""
         try:
-            conf, self.wrong = models.kept(settings.load(), self.conf), ""
+            conf, self.wrong = settings.load(), ""
         except settings.Wrong as err:
             self.wrong = str(err)
             self.say(self.wrong)
