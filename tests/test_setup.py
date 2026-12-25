@@ -82,7 +82,7 @@ class Setup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.toml"
             with (mock.patch.object(settings, "path", path), mock.patch.object(cli, "person", lambda: True), mock.patch.object(doctor, "installed", lambda: {k: k in have for k in doctor.AGENTS}),
-                  mock.patch.object(cli.models, "servers", lambda: server), mock.patch.object(cli.models, "signed_in", lambda name: True), mock.patch.object(cli.models, "agents", lambda: dict(agents)), mock.patch.object(cli, "say"), mock.patch("builtins.input", side_effect=answers) as asked):
+                  mock.patch.object(cli.models, "servers", lambda: server), mock.patch.object(cli.models, "ready", lambda conf, name: True), mock.patch.object(cli.models, "agents", lambda: dict(agents)), mock.patch.object(cli, "say"), mock.patch("builtins.input", side_effect=answers) as asked):
                 cli.choose()
                 return path.exists() and settings.load()["planner"], asked.call_count
 

@@ -344,6 +344,11 @@ class Found(unittest.TestCase):
                         one.run(None, None, None)
                 self.assertEqual(set(started), {"claude"})
 
+    def test_a_long_list_says_how_many_more(self):
+        for there, says in ((["A", "B", "C"], "A, B and C are here too"), (["A", "B", "C", "D"], "A, B and 2 more are here too"), (["A"], "A is here too")):
+            with mock.patch.object(planner, "around", lambda conf, there=there: there):
+                self.assertIn(says, str(planner.Planner(mock.Mock(), mock.Mock(conf=settings.DEFAULTS)).told(Trouble("It is gone."))))
+
     def test_a_key_that_lies_around_is_only_offered(self):
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "not-a-real-key"}):
             self.assertIn(["OpenAI", "openai", "OPENAI_API_KEY"], settings.found_keys())

@@ -229,7 +229,8 @@ class Planner:
     def told(self, err):
         """What went wrong with the chosen model, and which others are here. None of them is asked in its place."""
         conf = self.brain.conf
-        there = around(conf)[:3] if conf["planner"] else []
+        there = around(conf) if conf["planner"] else []
+        there = there if len(there) < 4 else [*there[:2], f"{len(there) - 2} more"]
         return Trouble(f"{err} {both(there)} {'is' if len(there) == 1 else 'are'} here too. You can choose one in settings.") if there else err
 
     def answer(self, ask, picture):
