@@ -207,7 +207,7 @@ def planner(conf):
 
 def inuse(conf):
     """The model that answers now, by the name a person knows it by, and whether it can. For the top of the settings windows."""
-    state = planner(conf)
+    state = account("Model", conf["planner"], conf[conf["planner"]])  # the tiles below it show what else is here
     name, bad = conf["planner"], state["state"] == BAD
     mine = conf[name]
     if name in ("openai", "anthropic"):
