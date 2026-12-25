@@ -10,7 +10,7 @@ repository = "https://github.com/avifenesh/softfall"
 readme = "README.md"
 keywords = ["voice", "computer-use", "desktop", "gnome", "speech"]
 categories = ["accessibility", "command-line-utilities"]
-include = ["/launch/*.rs", "/softfall/*.py", "/softfall/gate.json", "/shell/extension.js", "/shell/metadata.json", "/shell/stylesheet.css", "/shell/schemas/*.xml", "/softfall.svg", "/README.md", "/LICENSE"]
+include = ["/launch/*.rs", "/softfall/*.py", "/softfall/gate.json", "/shell/extension.js", "/shell/drop.js", "/shell/metadata.json", "/shell/stylesheet.css", "/shell/schemas/*.xml", "/softfall.svg", "/README.md", "/LICENSE"]
 
 [[bin]]
 name = "softfall"

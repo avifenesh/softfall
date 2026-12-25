@@ -1,5 +1,7 @@
 // Softfall's presence on the desktop: the orb, its cursor, and the input it sends.
 // The brain is a child process on private pipes, so no other program can ask for input.
+import Cairo from 'cairo';
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -11,19 +13,12 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PointerWatcher from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-const ORB = 52;
-const TINT = {
-    listening: [0.56, 0.85, 1.0],
-    hearing: [0.56, 0.85, 1.0],
-    thinking: [0.76, 0.70, 1.0],
-    acting: [0.62, 0.95, 0.80],
-    hold: [1.0, 0.78, 0.42],
-    paused: [0.72, 0.74, 0.80],
-    watching: [0.56, 0.85, 1.0],
-    muted: [0.52, 0.54, 0.60],
-};
+const ORB = 52;  // what a click reaches at a fixed place
+const GLOW = 18;  // how far the light around a window reaches
+const FIELD = 128, TRAVEL = 200;  // the pictures of the orb and of the cursor, with room for light and trail
 const RESTING = ['listening', 'watching', 'muted'];
 const WORKING = ['thinking', 'acting', 'hold', 'paused'];
 const BREATH_MS = 66;  // between two pictures of an orb at rest
@@ -31,7 +26,10 @@ const ICE = [0.56, 0.85, 1.0];
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot_stage_to_content');
 Gio._promisify(Shell.Screenshot, 'composite_to_stream');
 const OWN_INPUT_MS = 180;
+const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const now = () => GLib.get_monotonic_time() / 1000;
+
+import {Motion, paint} from './drop.js';
 
 export default class Softfall extends Extension {
     enable() {
@@ -74,8 +72,10 @@ export default class Softfall extends Extension {
     }
 
     open() {
-        this._state = 'listening';
-        this._level = this._shown = 0;
+        this._drop = new Motion();
+        this._glowing = false;  // in the color of a question
+        this._goal = this._light = this._tapped = null;  // the control in hand, the window with light around it, when it clicked
+        this._plan = [];
         this._breathing = false;
         this._ownInput = 0;
         this._timers = new Set();
@@ -143,7 +143,9 @@ export default class Softfall extends Extension {
         global.display.disconnect(this._focusId);
         Main.layoutManager.disconnect(this._monitorsId);
         this._follow(null);
+        this._watched.remove();
         this._drawMarks([]);
+        this._drawPlan([]);
         this._menu?.destroy();
         this._menu = null;
         if (this._idleId)
@@ -151,7 +153,7 @@ export default class Softfall extends Extension {
         this._idleId = 0;
         this._pointer = this._keys = null;
         this._frames.stop();
-        for (const actor of [this._cursor, this._target, this._caption])
+        for (const actor of [this._cursor, this._hit, this._over, this._notes])
             actor.destroy();
         const orb = this._orb;
         orb.ease({opacity: 0, scale_x: 0.6, scale_y: 0.6, duration: 160,
@@ -170,42 +172,93 @@ export default class Softfall extends Extension {
     // ---- what you see
 
     _build() {
-        this._orb = new St.DrawingArea({width: ORB, height: ORB, reactive: true, opacity: 0,
-            scale_x: 0.6, scale_y: 0.6, accessible_name: 'Softfall'});
+        // What it writes lies in a group of its own, which stays out of the picture that the model gets.
+        this._over = new St.Widget();
+        this._notes = new St.Widget();
+        this._glow = new St.DrawingArea({opacity: 0, visible: false});
+        this._glow.connect('repaint', area => this._paintGlow(area));
+        this._sweepBox = new St.Widget({clip_to_allocation: true, visible: false});
+        this._sweep = new St.Widget({style_class: 'softfall-sweep'});
+        this._sweepBox.add_child(this._sweep);
+        this._target = new St.Widget({style_class: 'softfall-target', opacity: 0, visible: false});
+        this._ring = new St.DrawingArea({visible: false});
+        this._ring.connect('repaint', area => this._paintRing(area));
+        this._caption = new St.Label({style_class: 'softfall-caption', opacity: 0, visible: false});
+        this._caption.clutter_text.line_wrap = true;
+        for (const actor of [this._glow, this._sweepBox, this._target, this._ring])
+            this._over.add_child(actor);
+        this._notes.add_child(this._caption);
+
+        this._orb = new St.DrawingArea({width: FIELD, height: FIELD, opacity: 0, scale_x: 0.6, scale_y: 0.6});
         this._orb.set_pivot_point(0.5, 0.5);
-        this._place('top');
-        this._orb.connect('repaint', area => this._paintOrb(area));
-        this._orb.connect('button-press-event', (_, event) => {
+        this._orb.connect('repaint', area => this._paintDrop(area, FIELD, false));
+        this._cursor = new St.DrawingArea({width: TRAVEL, height: TRAVEL, visible: false});
+        this._cursor.connect('repaint', area => this._paintDrop(area, TRAVEL, true));
+        // What takes the clicks. Beside the pointer it does so only once the pointer rests on it.
+        this._hit = new St.Widget({width: ORB, height: ORB, reactive: true, accessible_name: 'Softfall', accessible_role: Atk.Role.PUSH_BUTTON});
+        this._hit.connect('button-press-event', (_, event) => {
             if (event.get_button() === Clutter.BUTTON_SECONDARY)
                 this._openMenu();
-            else if (WORKING.includes(this._state))
+            else if (WORKING.includes(this._drop.state))
                 this._send({t: 'stop'});
             else
                 this._ask();
             return Clutter.EVENT_STOP;
         });
-        Main.layoutManager.addTopChrome(this._orb);
+        for (const actor of [this._over, this._notes, this._orb, this._cursor, this._hit])
+            Main.layoutManager.addTopChrome(actor);
         this._orb.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 220,
             mode: Clutter.AnimationMode.EASE_OUT_BACK});
 
-        this._caption = new St.Label({style_class: 'softfall-caption', opacity: 0, visible: false});
-        this._caption.clutter_text.line_wrap = true;
-        this._target = new St.Widget({style_class: 'softfall-target', opacity: 0, visible: false});
-        this._cursor = new St.DrawingArea({width: 30, height: 34, opacity: 0, visible: false});
-        this._cursor.connect('repaint', area => this._paintCursor(area));
-        for (const actor of [this._caption, this._target, this._cursor])
-            Main.layoutManager.addTopChrome(actor);
-
-        this._frames = new Clutter.Timeline({actor: this._orb, duration: 60000, repeat_count: -1});
-        this._frames.connect('new-frame', () => {
-            this._shown += (this._level - this._shown) * 0.22;
-            this._orb.queue_repaint();
-            if (now() < this._drawing)
-                this._sheets.forEach(s => s.queue_repaint());
-            else if (RESTING.includes(this._state) && Math.abs(this._level - this._shown) < 0.02)
-                this._calm();
-        });
+        this._frames = new Clutter.Timeline({actor: this._over, duration: 60000, repeat_count: -1});
+        this._frames.connect('new-frame', () => this._frame());
+        this._place('pointer');
         this._frames.start();
+        this._watched = PointerWatcher.getPointerWatcher().addWatch(16, (x, y) => this._pointed(x, y));
+    }
+
+    // The drop rests below the pointer, on the side with room.
+    _pointed(x, y) {
+        const drop = this._drop;
+        if (drop.fixed || now() - this._ownInput < OWN_INPUT_MS)
+            return;
+        const mon = this._monitorAt(x, y);
+        const want = [x + (x + 44 > mon.x + mon.width ? -25 : 25), y + (y + 46 > mon.y + mon.height ? -25 : 27)];
+        drop.frozen = !!this._entry || !!this._menu?.isOpen;
+        drop.point(x, y, want, now());
+        this._wake();
+    }
+
+    _monitorAt(x, y) {
+        return Main.layoutManager.monitors.find(m => x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height) ?? Main.layoutManager.primaryMonitor;
+    }
+
+    _frame() {
+        const drop = this._drop, t = now(), was = drop.away ? drop.at : drop.home, leaned = drop.lean;
+        drop.still = !St.Settings.get().enable_animations;
+        const moves = drop.step(t), here = drop.away ? drop.at : drop.home;
+        this._orb.visible = drop.fixed || !drop.away;
+        this._orb.set_position(drop.home[0] - FIELD / 2, drop.home[1] - FIELD / 2);
+        this._cursor.visible = drop.away;
+        this._hit.reactive = drop.armed && (drop.fixed || !drop.away);
+        this._hit.set_position(Math.round(drop.home[0] - this._hit.width / 2), Math.round(drop.home[1] - this._hit.height / 2));
+        if (drop.away) {
+            this._cursor.set_position(drop.at[0] - TRAVEL / 2, drop.at[1] - TRAVEL / 2);
+            this._cursor.queue_repaint();
+        } else {
+            this._goal = null;
+        }
+        this._orb.queue_repaint();
+        if (this._caption.visible && !this._goal && (far(here, was) > 0 || drop.lean !== leaned))
+            this._settle();
+        const wave = this._tapped !== null && t - this._tapped < 500;
+        this._ring.visible = this._held() || wave;
+        if (this._ring.visible)
+            this._ring.queue_repaint();
+        if (t < this._drawing)
+            this._sheets.forEach(s => s.queue_repaint());
+        else if (!moves && !this._ring.visible)
+            this._calm();
     }
 
     // At rest the orb only breathes, which needs few pictures, and none when it is muted.
@@ -214,9 +267,11 @@ export default class Softfall extends Extension {
         if (this._breathing)
             return;
         const breathe = () => {
-            this._breathing = !this._frames.is_playing() && this._state !== 'muted' && St.Settings.get().enable_animations;
+            this._breathing = !this._frames.is_playing() && this._drop.state !== 'muted' && St.Settings.get().enable_animations;
             if (!this._breathing)
                 return;
+            if (this._drop.step(now()))
+                this._wake();
             this._orb.queue_repaint();
             this._later(BREATH_MS, breathe);
         };
@@ -228,28 +283,60 @@ export default class Softfall extends Extension {
             this._frames.start();
     }
 
+    // Beside the pointer, or at a fixed place.
     _place(where) {
         this._where = where;
-        const mon = Main.layoutManager.primaryMonitor;
+        const mon = Main.layoutManager.primaryMonitor, drop = this._drop;
         const [row, side] = where.split('-');
-        const x = {left: 24, right: mon.width - ORB - 24}[side] ?? (mon.width - ORB) / 2;
+        drop.fixed = where !== 'pointer';
+        drop.armed = drop.fixed;
         this._low = row === 'bottom';
-        this._orb.set_position(Math.round(mon.x + x), mon.y + (this._low ? mon.height - ORB - 34 : 34));
+        const size = drop.fixed ? ORB : 32;
+        this._hit.set_size(size, size);
+        if (drop.fixed) {
+            const x = {left: 24 + ORB / 2, right: mon.width - ORB / 2 - 24}[side] ?? mon.width / 2;
+            drop.home = [mon.x + x, mon.y + (this._low ? mon.height - ORB / 2 - 34 : 34 + ORB / 2)];
+        } else {
+            this._pointed(...global.get_pointer());
+            drop.home = drop.want ?? drop.home;
+        }
+        this._wake();
     }
 
-    // Beside the orb and inside the screen.
-    _beside(actor, width, height) {
-        const mon = Main.layoutManager.primaryMonitor;
-        const x = Math.max(mon.x + 16, Math.min(this._orb.x + ORB / 2 - width / 2, mon.x + mon.width - width - 16));
-        actor.set_position(Math.round(x), Math.round(this._low ? this._orb.y - height - 4 : this._orb.y + ORB + 4));
+    // Under the control in hand, else next to the drop, and inside the screen.
+    _beside(actor, width, height, goal = null) {
+        const drop = this._drop, [x, y] = drop.away ? drop.at : drop.home;
+        const mon = this._monitorAt(x, y);
+        let left, top;
+        if (goal) {
+            left = goal.x + goal.w / 2 - width / 2;
+            top = goal.y + goal.h + 12;
+            if (top + height > mon.y + mon.height - 8)
+                top = goal.y - height - 12;
+        } else if (drop.fixed && !drop.away) {
+            left = x - width / 2;
+            top = this._low ? y - ORB / 2 - height - 4 : y + ORB / 2 + 4;
+        } else {
+            left = x + 22 + 16 * drop.lean;
+            top = y - 17 + (drop.away ? 14 : 0);
+            if (left + width > mon.x + mon.width - 8)
+                left = x - 22 - width - (drop.away ? 0 : 26);
+        }
+        left = Math.max(mon.x + 8, Math.min(left, mon.x + mon.width - width - 8));
+        actor.set_position(Math.round(left), Math.round(Math.max(mon.y + 8, Math.min(top, mon.y + mon.height - height - 8))));
+    }
+
+    _settle() {
+        const width = Math.min(this._caption.get_preferred_width(-1)[1], 460);
+        this._beside(this._caption, width, this._caption.get_preferred_height(width)[1], this._goal);
     }
 
     // Right click on the orb.
     _openMenu() {
         this._menu?.destroy();
-        const menu = this._menu = new PopupMenu.PopupMenu(this._orb, 0.5, this._low ? St.Side.BOTTOM : St.Side.TOP);
+        const menu = this._menu = new PopupMenu.PopupMenu(this._hit, 0.5, this._low ? St.Side.BOTTOM : St.Side.TOP);
         Main.uiGroup.add_child(menu.actor);
-        this._menus = new PopupMenu.PopupMenuManager(this._orb);
+        this._menus = new PopupMenu.PopupMenuManager(this._hit);
         this._menus.addMenu(menu);
         menu.addAction(this._muted ? 'Listen again' : 'Mute', () => this._send({t: 'mute'}));
         if (this._marks.length)
@@ -382,139 +469,193 @@ export default class Softfall extends Extension {
         }
     }
 
-    _paintOrb(area) {
+    // What remains of the countdown, from 1 to 0.
+    _left() {
+        return this._drop.state === 'hold' ? Math.max(0, (this._holdEnd - now()) / this._holdMs) : null;
+    }
+
+    _held() {
+        return this._drop.state === 'hold' && !!this._goal;
+    }
+
+    _paintDrop(area, size, away) {
         const cr = area.get_context();
-        const s = now() / 1000;
-        const [r, g, b] = TINT[this._state] ?? TINT.listening;
-        const c = ORB / 2;
-        const still = !St.Settings.get().enable_animations;
-        const breath = still ? 0 : Math.sin(s * 1.7) * 0.6;
-        const radius = 11 + breath + this._shown * 7;
-        const disc = (rad, alpha) => {
-            cr.setSourceRGBA(r, g, b, alpha);
-            cr.arc(c, c, rad, 0, 2 * Math.PI);
-            cr.fill();
-        };
-        disc(radius + 9, 0.07);
-        disc(radius + 5, 0.12);
-        cr.setSourceRGBA(0.07, 0.08, 0.11, 0.92);
-        cr.arc(c, c, radius + 1.5, 0, 2 * Math.PI);
-        cr.fill();
-        disc(radius, 0.30);
-        // A light that drifts inside the orb. It turns faster while Softfall thinks.
-        const turn = still ? 0 : s * (this._state === 'thinking' ? 5 : 1.1);
-        cr.setSourceRGBA(r, g, b, 0.95);
-        cr.arc(c + Math.cos(turn) * radius * 0.30, c + Math.sin(turn) * radius * 0.30, radius * 0.52, 0, 2 * Math.PI);
-        cr.fill();
-        if (this._state === 'watching') {
-            const at = still ? -Math.PI / 2 : s * 1.4;
-            cr.setLineWidth(1.8);
-            cr.setSourceRGBA(r, g, b, 0.75);
-            cr.arc(c, c, radius + 6, at, at + 1.5);
+        paint(cr, size / 2, size / 2, this._drop.look(now(), away, this._goal ? null : this._left()));
+        cr.$dispose();
+    }
+
+    // Time runs out around the control. After a click a wave leaves from it.
+    _paintRing(area) {
+        const cr = area.get_context(), [w, h] = area.get_surface_size();
+        const k = this._tapped === null ? 1 : (now() - this._tapped) / 450;
+        if (this._held()) {
+            const wide = w - 40, tall = h - 40, c = Math.min(18, wide / 2, tall / 2), [l, t, r, b] = [20, 20, w - 20, h - 20];
+            cr.newPath();
+            cr.arc(r - c, t + c, c, -Math.PI / 2, 0);
+            cr.arc(r - c, b - c, c, 0, Math.PI / 2);
+            cr.arc(l + c, b - c, c, Math.PI / 2, Math.PI);
+            cr.arc(l + c, t + c, c, Math.PI, 1.5 * Math.PI);
+            cr.closePath();
+            cr.setLineWidth(3.5);
+            cr.setLineCap(Cairo.LineCap.ROUND);
+            cr.setSourceRGBA(1, 0.78, 0.42, 0.35);
+            cr.strokePreserve();
+            const whole = 2 * (wide + tall - 4 * c) + 2 * Math.PI * c;
+            cr.setDash([Math.max(0.01, whole * this._left()), whole], 0);
+            cr.setSourceRGBA(0.94, 0.59, 0.12, 1);
             cr.stroke();
-        }
-        if (this._state === 'muted') {
-            for (const [w, color] of [[5, [0.07, 0.08, 0.11]], [2.2, [0.93, 0.94, 0.97]]]) {
-                cr.setLineWidth(w);
-                cr.setLineCap(1);
-                cr.setSourceRGBA(...color, 1);
-                cr.moveTo(c - 9, c - 9);
-                cr.lineTo(c + 9, c + 9);
-                cr.stroke();
-            }
-        }
-        if (this._state === 'hold') {
-            const left = Math.max(0, (this._holdEnd - now()) / this._holdMs);
+        } else if (k >= 0 && k < 1) {
+            cr.newPath();
+            cr.arc(w / 2, h / 2, 6 + 24 * (1 - (1 - k) ** 3), 0, 2 * Math.PI);
             cr.setLineWidth(2.5);
-            cr.setSourceRGBA(r, g, b, 1);
-            cr.arc(c, c, radius + 7, -Math.PI / 2, -Math.PI / 2 + left * 2 * Math.PI);
+            cr.setSourceRGBA(0.18, 0.58, 0.90, 1 - k);
             cr.stroke();
         }
         cr.$dispose();
     }
 
-    _paintCursor(area) {
-        const cr = area.get_context();
-        const path = d => {
-            cr.moveTo(4 + d, 3 + d);
-            cr.lineTo(4 + d, 24 + d);
-            cr.lineTo(9.6 + d, 18.6 + d);
-            cr.lineTo(18.6 + d, 18.2 + d);
+    // Only outside the edge: a shadow of the stylesheet would color the whole window.
+    _paintGlow(area) {
+        const cr = area.get_context(), [w, h] = area.get_surface_size();
+        const color = this._glowing ? [1, 0.78, 0.42] : [0.56, 0.85, 1];
+        const edge = out => {
+            const c = 12 + out, l = GLOW - out, t = GLOW - out, r = w - l, b = h - t;
+            cr.newSubPath();
+            cr.arc(r - c, t + c, c, -Math.PI / 2, 0);
+            cr.arc(r - c, b - c, c, 0, Math.PI / 2);
+            cr.arc(l + c, b - c, c, Math.PI / 2, Math.PI);
+            cr.arc(l + c, t + c, c, Math.PI, 1.5 * Math.PI);
             cr.closePath();
         };
-        cr.setLineJoin(1);
-        path(1.5);
-        cr.setSourceRGBA(0, 0, 0, 0.28);
-        cr.setLineWidth(3);
-        cr.strokePreserve();
-        cr.fill();
-        path(0);
-        cr.setSourceRGBA(1, 1, 1, 1);
-        cr.setLineWidth(3);
-        cr.strokePreserve();
-        cr.setSourceRGBA(0.20, 0.62, 0.95, 1);
-        cr.fill();
+        cr.setLineWidth(1.5);
+        for (let out = 1; out < GLOW - 1; out += 1.5) {
+            edge(out);
+            cr.setSourceRGBA(...color, 0.42 * (1 - out / GLOW) ** 2);
+            cr.stroke();
+        }
+        edge(-1);
+        cr.setLineWidth(2);
+        cr.setSourceRGBA(...color, 0.75);
+        cr.stroke();
         cr.$dispose();
     }
 
     _setState(state) {
-        this._state = state;
+        this._drop.setState(state, now());
         this._wake();
-        if (RESTING.includes(state) && !this._cursor.get_transition('x'))
-            this._restCursor();
+        if (this._glowing !== (state === 'hold')) {
+            this._glowing = state === 'hold';
+            this._glow.queue_repaint();
+            if (!this._glowing)
+                this._say('');  // the question is answered
+        }
+        if (RESTING.includes(state)) {
+            this._shine(null);
+            this._drawPlan([]);
+        }
         this._grabEscape(state === 'acting' || state === 'hold' || state === 'thinking');
     }
 
-    _say(text, ms) {
+    // maybe: words that may still change, shown faintly.
+    _say(text, ms, maybe = '') {
         const cap = this._caption;
         cap.remove_all_transitions();
         // A timer and not the delay of an animation, which is nothing at all when animations are off.
         const hide = duration => cap.ease({opacity: 0, duration, onComplete: () => cap.hide()});
         const turn = this._said = {};
-        if (!text) {
+        if (!text && !maybe) {
             hide(200);
             return;
         }
-        cap.text = text;
+        const plain = GLib.markup_escape_text(text, -1);
+        cap.clutter_text.set_markup(maybe ? `${plain}<span alpha="50%">${text ? ' ' : ''}${GLib.markup_escape_text(maybe, -1)}</span>` : plain);
         cap.show();
-        const [, w] = cap.get_preferred_width(-1);
-        const width = Math.min(w, 460);
-        this._beside(cap, width, cap.get_preferred_height(width)[1]);
+        this._settle();
         cap.ease({opacity: 255, duration: 140});
         this._later(140 + ms, () => this._said === turn && hide(320));
     }
 
-    _glide({x, y, w, h, ms}) {
-        const cur = this._cursor;
-        cur.remove_all_transitions();
-        if (!cur.visible) {
-            const [px, py] = global.get_pointer();
-            cur.set_position(px, py);
-            cur.show();
-        }
-        const cx = x + w / 2, cy = y + h / 2;
-        cur.opacity = 255;
-        cur.ease({x: cx - 4, y: cy - 3, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            onComplete: () => RESTING.includes(this._state) && this._restCursor()});
-        if (w < 4 || h < 4 || w * h > 400000)
+    _glide({x, y, w, h, ms, tap}) {
+        const drop = this._drop;
+        drop.go(x + w / 2, y + h / 2, ms, now());
+        this._wake();
+        const small = w >= 4 && h >= 4 && w * h <= 400000;
+        const goal = this._goal = small ? {x, y, w, h} : {x: x + w / 2 - 14, y: y + h / 2 - 14, w: 28, h: 28};
+        const [rw, rh] = [Math.max(goal.w, 28) + 50, Math.max(goal.h, 28) + 50];
+        this._ring.set_position(Math.round(goal.x + goal.w / 2 - rw / 2), Math.round(goal.y + goal.h / 2 - rh / 2));
+        this._ring.set_size(Math.round(rw), Math.round(rh));
+        this._tapped = tap && St.Settings.get().enable_animations ? now() + ms : null;
+        if (this._caption.visible)
+            this._settle();
+        if (!small)
             return;
+        // It lights up before the cursor is there.
         const box = this._target;
         box.remove_all_transitions();
         box.set_position(x - 4, y - 4);
         box.set_size(w + 8, h + 8);
         box.opacity = 0;
         box.show();
+        box.ease({opacity: 255, duration: 90});
         const turn = this._boxed = {};
-        this._later(ms * 0.6, () => this._boxed === turn && box.ease({opacity: 255, duration: 90}));
-        this._later(ms * 0.6 + 350, () => this._boxed === turn &&
+        this._later(ms + 350, () => this._boxed === turn &&
             box.ease({opacity: 0, duration: 260, onComplete: () => box.hide()}));
     }
 
-    // The cursor stays where it worked and moves on from there. It fades once the task is over.
-    _restCursor() {
-        const cur = this._cursor;
-        if (cur.visible)
-            cur.ease({opacity: 0, delay: 900, duration: 400, onComplete: () => cur.hide()});
+    // Light around the window it works in. A window that fills the screen shows it inside its edge.
+    _shine(box, read = false) {
+        const glow = this._glow, drop = this._drop;
+        if (!box) {
+            if (this._light)
+                glow.ease({opacity: 0, duration: 500, onComplete: () => glow.hide()});
+            this._light = drop.light = null;
+            return;
+        }
+        const mon = this._monitorAt(box.x + box.w / 2, box.y + box.h / 2);
+        const l = Math.max(box.x - 2, mon.x), t = Math.max(box.y - 2, mon.y);
+        const w = Math.min(box.x + box.w + 2, mon.x + mon.width) - l, h = Math.min(box.y + box.h + 2, mon.y + mon.height) - t;
+        if (w < 40 || h < 40)
+            return;
+        drop.light = [l + w / 2, t + h / 2];
+        glow.set_position(l - GLOW, t - GLOW);
+        glow.set_size(w + 2 * GLOW, h + 2 * GLOW);
+        if (!this._light) {
+            glow.remove_all_transitions();
+            glow.show();
+            glow.ease({opacity: 255, duration: 280});
+        }
+        this._light = box;
+        if (!read || !St.Settings.get().enable_animations)
+            return;
+        // Light passes over the window once while it is read.
+        const tall = Math.min(70, h * 0.4), sweep = this._sweep;
+        this._sweepBox.set_position(l, t);
+        this._sweepBox.set_size(w, h);
+        this._sweepBox.show();
+        sweep.remove_all_transitions();
+        sweep.set_size(w, tall);
+        sweep.set_position(0, -tall);
+        sweep.ease({y: h, duration: 1000, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE, onComplete: () => this._sweepBox.hide()});
+    }
+
+    // What comes next, faintly: words in the field they will fill, and a number on each place.
+    _drawPlan(items) {
+        this._plan.forEach(a => a.destroy());
+        this._plan = [];
+        const lay = (actor, x, y) => {
+            this._plan.push(actor);
+            this._notes.insert_child_below(actor, this._caption);
+            actor.set_position(Math.round(x), Math.round(y));
+        };
+        for (const {x, y, w, h, n, text} of items) {
+            if (text) {
+                const words = new St.Label({style_class: 'softfall-ghost', text, width: Math.max(10, w - 22)});
+                words.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                lay(words, x + 11, y + (Math.min(h, 40) - 18) / 2);
+            }
+            if (n)
+                lay(new St.Label({style_class: 'softfall-number', text: `${n}`}), x - 7, y - 9);
+        }
     }
 
     _ask() {
@@ -523,6 +664,7 @@ export default class Softfall extends Extension {
         const entry = this._entry = new St.Entry({style_class: 'softfall-entry', hint_text: 'Tell Softfall what to do', can_focus: true});
         Main.layoutManager.addTopChrome(entry);
         this._beside(entry, 340, entry.get_preferred_height(340)[1]);
+        this._drop.frozen = true;
         this._modal = Main.pushModal(entry, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
         entry.grab_key_focus();
         entry.clutter_text.connect('activate', () => {
@@ -545,6 +687,7 @@ export default class Softfall extends Extension {
         Main.popModal(this._modal);
         this._entry.destroy();
         this._entry = this._modal = null;
+        this._drop.frozen = false;
     }
 
     // Escape belongs to the apps except while Softfall is doing something.
@@ -613,7 +756,11 @@ export default class Softfall extends Extension {
                 }
                 box = all.intersect(box)[1];
             }
-            const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+            this._notes.opacity = 0;  // what Softfall writes over the window is no part of it
+            const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content().finally(() => {
+                if (this._brain === brain)
+                    this._notes.opacity = 255;
+            });
             if (this._brain !== brain)
                 return;
             const out = file.replace(null, false, Gio.FileCreateFlags.PRIVATE, null);
@@ -771,14 +918,24 @@ export default class Softfall extends Extension {
         switch (m.t) {
         case 'state': this._setState(m.state); break;
         case 'level':
-            this._level = m.v;
-            if (Math.abs(this._level - this._shown) >= 0.02)
+            this._drop.level = m.v;
+            if (Math.abs(m.v - this._drop.shown) >= 0.02)
                 this._wake();
+            break;
+        case 'heard': this._say(m.sure, 2600, m.maybe); break;
+        case 'window': this._shine('x' in m ? m : null, m.read); break;
+        case 'plan': this._drawPlan(m.items); break;
+        case 'tick':
+            this._drop.ticked = now();
+            this._wake();
             break;
         case 'say': this._say(m.text, m.ms ?? 2600); break;
         case 'hold':
             this._holdMs = m.ms;
             this._holdEnd = now() + m.ms;
+            this._tapped = null;
+            if (!('x' in m))
+                this._goal = null;
             this._setState('hold');
             break;
         case 'glide': this._glide(m); break;

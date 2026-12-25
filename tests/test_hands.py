@@ -65,7 +65,7 @@ class Memory(unittest.TestCase):
     def test_recent_steps_reach_the_model_and_old_ones_do_not(self):
         now, asked = time.monotonic(), []
         steps = [(now - 5000, "Clicking Ancient", "Page"), (now - 30, "Typing Dana", "Contact us")]
-        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=window, fresh=threading.Event(), say=self.fail, steps=steps)
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=window, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=self.fail, steps=steps)
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
         planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
         talk = Talk()

@@ -173,6 +173,7 @@ class Brain:
         self.steps = deque(maxlen=20)  # what was done lately: (when, what, in which window). Kept in memory only
         self.report = None  # what was done, while another agent waits for it
         self.marks = []  # what it drew on the screen
+        self.light, self.shown, self.hush = None, "", 0.0  # the window with light around it, the words beside the orb, and until when other lines go first
         self.watches = []  # what it waits for: Watch
         self.muted = False
         self.hinting = None
@@ -247,6 +248,7 @@ class Brain:
     def rested(self):
         """What the orb shows when nothing is going on."""
         if not self.busy:
+            self.light = None
             self.shell.send(t="state", state="muted" if self.muted or not self.hears else "thinking" if self.carry and self.awaits else "watching" if self.watches else "listening")
 
     def watch(self):
@@ -330,9 +332,11 @@ class Brain:
             self.mine.turn, self.mine.talk = turn, talk
             if turn != self.turn:
                 continue
-            self.busy = True
+            self.busy, before = True, self.steps and self.steps[-1]
             try:
                 job()
+                if self.steps and self.steps[-1] is not before and self.jobs.empty() and turn == self.turn and not self.heard:
+                    self.shell.send(t="tick")
             except Stopped:
                 log("stopped")
             except Trouble as err:
@@ -345,8 +349,6 @@ class Brain:
                 self.busy = self.glancing = False
                 if self.jobs.empty():
                     self.rested()
-                    if self.noted == "Thinking":
-                        self.note("")
                     log("idle")
                     if self.tour and self.moved:
                         self.hint(1.2)  # after what the step itself said
@@ -443,8 +445,36 @@ class Brain:
         """always: a stop does not cancel it."""
         self.jobs.put((None if always else self.turn, job, talk or Talk()))
 
-    def act(self, kind, step, what="", unsure=False):
-        """Every action passes here: your hands first, then a yes or a pause before anything risky."""
+    def lit(self, win, read=False):
+        """Light around the window it works in. read: it looks at it right now."""
+        at = {k: win[k] for k in "xywh"} if win and win.get("w") and win.get("h") else None
+        if at != self.light or at and read:
+            self.light = at
+            self.shell.send(t="window", **(at or {}), **({"read": True} if at and read else {}))
+
+    def preview(self, items):
+        """Where the next steps will land, faintly, before they happen."""
+        self.shell.send(t="plan", items=items)
+
+    def echo(self, text, final=False):
+        """Your words beside the orb while you speak. Those that no longer change come out clear, the rest faint."""
+        safe = norm(self.conf["behavior"]["safe_word"])
+        if not self.conf["orb"]["captions"] or self.asked or time.monotonic() < self.hush or safe and safe in norm(text):
+            return
+        words, before = text.split(), self.shown.split()
+        same = len(words) if final else next((i for i, w in enumerate(words) if i >= len(before) or w != before[i]), len(words))
+        self.shown = text
+        start = next((i for i in range(len(words)) if len(" ".join(words[i:])) <= 52), 0)
+        sure = " ".join(words[start:same])
+        self.shell.send(t="heard", sure=("… " if start else "") + sure, maybe=" ".join(words[max(same, start):]))
+
+    def unheard(self):
+        if self.shown:
+            self.shown = ""
+            self.shell.send(t="heard", sure="", maybe="")
+
+    def act(self, kind, step, what="", unsure=False, at=lambda: None):
+        """Every action passes here: your hands first, then a yes or a pause before anything risky. at tells where it lands."""
         hold = max(0.0, self.conf["behavior"]["hold"])
         while time.monotonic() - self.touched < self.conf["behavior"]["yield_for"]:
             self.shell.send(t="state", state="paused")
@@ -458,11 +488,14 @@ class Brain:
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
         if need and not focus:
             raise Trouble("No window is in front.")
+        spot = need and at() or None
+        if spot:
+            self.shell.send(t="glide", ms=round(260 * self.hands.pace), **spot)  # the question is asked where it will happen
         # Spoken words may be misheard or meant for somebody else. A request typed into the orb is neither.
         if need == "ask" and self.conf["behavior"]["ask"] and not talk.typed:
-            self.confirm(*question(kind, what, app))
+            self.confirm(*question(kind, what, app), spot)
         elif need and hold:
-            self.pause(hold, f"{line or 'Typing'} · Esc to cancel")
+            self.pause(hold, f"{line or 'Typing'} · Esc to cancel", spot=spot)
         if need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id"):
             self.say("The window changed, so I left it.")
             raise Stopped
@@ -500,9 +533,9 @@ class Brain:
         if gate.for_me(text, self.conf["voice"]["attention"], False) == 2:
             self.note(f"Not for me: “{text if len(text) < 60 else text[:58] + '…'}”")
 
-    def pause(self, seconds, line, over=lambda: False):
-        """Show a line while time runs out on the orb. Esc, "no" and your own hands end the whole request."""
-        self.shell.send(t="hold", ms=int(seconds * 1000))
+    def pause(self, seconds, line, over=lambda: False, spot=None):
+        """Show a line while time runs out around the control, or on the orb. Esc, "no" and your own hands end the whole request."""
+        self.shell.send(t="hold", ms=int(seconds * 1000), **(spot or {}))
         self.shell.send(t="say", text=line, ms=int(seconds * 1000))
         log("hold", what=line)
         began, self.holding = time.monotonic(), True
@@ -516,11 +549,11 @@ class Brain:
         finally:
             self.holding = False
 
-    def confirm(self, line, answer):
+    def confirm(self, line, answer, spot=None):
         """Go on only after a yes. Silence means no."""
         self.answer, self.wanted, self.asked = None, answer, time.monotonic()
         try:
-            self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if self.conf['behavior']['safe_word'].strip() else f'“{answer}”'}", lambda: self.answer is not None)
+            self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if self.conf['behavior']['safe_word'].strip() else f'“{answer}”'}", lambda: self.answer is not None, spot)
         finally:
             self.asked = 0.0
         if self.answer:
@@ -535,7 +568,7 @@ class Brain:
         if act.kind in ("click", "point"):
             look = look or h.look_now
             node = look.find(act.arg)
-            self.act(act.kind, lambda: (h.click if act.kind == "click" else h.point)(node, look), act.arg)
+            self.act(act.kind, lambda: (h.click if act.kind == "click" else h.point)(node, look), act.arg, at=lambda: h.place(node, look))
         elif act.kind == "type":
             look = self.see()
             try:
@@ -568,7 +601,7 @@ class Brain:
 
     def think(self, talk, left):
         self.shell.send(t="state", state="thinking")
-        self.note("Thinking", 20000)
+        self.lit(self.hands.desk["focus"])
         log("plan", text=left(talk.text), final=talk.final)
         self.planner.run(talk, left, self.see())
 
@@ -649,20 +682,20 @@ class Brain:
 
     log = staticmethod(log)
 
-    def note(self, text, ms=2200):
-        """What is happening right now, under the orb."""
-        if self.report is not None and text not in ("", "Thinking"):
+    def note(self, text, ms=2200, short=""):
+        """What is happening right now, beside the orb. short is all that is shown when the rest is on screen anyway."""
+        if self.report is not None and text:
             self.report.append(text)
         if self.conf["orb"]["captions"]:
+            self.hush = time.monotonic() + 1
             log("note", text=text)
-            self.noted = text
-            self.shell.send(t="say", text=text if len(text) < 90 else text[:88] + "…", ms=ms)
+            self.shell.send(t="say", text=short or (text if len(text) < 90 else text[:88] + "…"), ms=ms)
 
     def say(self, text):
-        self.noted = ""
         if self.report is not None:
             self.report.append(f"Told the user: {text}")
         log("say", text=text)
+        self.hush = time.monotonic() + 1
         self.shell.send(t="say", text=text, ms=max(2200, 60 * len(text)))
 
     def stop(self):
@@ -675,6 +708,7 @@ class Brain:
         self.lost = ("", 0.0)
         self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
         log("stop")
+        self.light, self.shown = None, ""
         self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if self.watches else "listening")
         self.shell.send(t="say", text="")
 
@@ -822,6 +856,11 @@ class Brain:
                 self.shell.send(t="say", text="")
                 sys.exit(0)
             intent, self.intent, self.carry, self.talk, self.awaits = self.intent, Intent(), "", Talk(), False
+            if sure and talk.text and not typed:
+                self.echo(talk.text, True)
+                self.shown = ""
+            else:
+                self.unheard()
             if not sure and talk.text:
                 log("ignored", text=talk.text, who=who)
                 self.rested()
@@ -839,7 +878,9 @@ class Brain:
                 self.do(lambda: self.finish(talk, intent), talk)
             return
         if not sure:
+            self.unheard()
             return
+        self.echo(text)
         # While something is under way, the words wait. They are read again when it ends.
         # New words after a pause may be an order of their own, which shows at their end.
         if working or talk.planned or self.carry and self.short and text != self.carry:
@@ -856,7 +897,7 @@ class Brain:
 
     def run(self):
         self.events = queue.Queue()
-        self.conf, self.noted = settings.DEFAULTS, ""
+        self.conf = settings.DEFAULTS
         self.start()
         for target in (self.work, self.stdin, self.watch):
             threading.Thread(target=target, daemon=True).start()
@@ -891,6 +932,8 @@ class Brain:
             was = self.hands.desk["focus"]
             self.hands.set_desk(e)
             self.keep_marks(e)
+            if self.busy and self.light:
+                self.lit(e["focus"])
             # A new title in the same window is a new page or tab.
             if e["focus"] and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])) and not self.busy:
                 self.fresh.clear()

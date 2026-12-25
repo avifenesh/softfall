@@ -281,7 +281,7 @@ class Early(unittest.TestCase):
             return Look({"id": 1, "title": "Page", "app": "Browser"}, nodes=[{"index": 1, "role": "label", "name": "Page text"}] * hands.words)
 
         conf = {"planner": "local", "local": {"model": "a"}, "behavior": {"see": True, "instructions": ""}}
-        brain = SimpleNamespace(conf=conf, log=lambda *_, **__: None, see=see, fresh=threading.Event(), say=self.fail, steps=[])
+        brain = SimpleNamespace(conf=conf, log=lambda *_, **__: None, see=see, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=self.fail, steps=[])
         planner = Planner(hands, brain)
         made = lambda *_: SimpleNamespace(blind=False, reads_only=False, up=lambda: True, close=lambda: None, ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
         with unittest.mock.patch("planner.connect", made):
@@ -319,7 +319,7 @@ class Early(unittest.TestCase):
             if pops and pops[0] == 1 and did:
                 pops[1](desk)  # while it reads the window that opened
             return Look(desk["focus"], nodes=[{"index": 5, "role": role, "name": desk["focus"]["title"]}])
-        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}, **(conf or {})}, log=lambda *_, **__: None, see=look, fresh=threading.Event(), say=self.fail, steps=[])
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}, **(conf or {})}, log=lambda *_, **__: None, see=look, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=self.fail, steps=[])
         hands = SimpleNamespace(alive=lambda: None, apps={"calculator": "calc"}, desk=desk, pause=lambda _: None, desk_app=lambda w: {"Calculator": "calc"}.get(w.get("app")))
         planner = Planner(hands, brain)
 
@@ -335,6 +335,19 @@ class Early(unittest.TestCase):
         talk.update("Work out 2 times 3 on the calculator", True)
         planner.steps(talk, str, look())
         return did, asked
+
+    def test_a_look_ahead_takes_nothing_from_the_answer(self):
+        model = models.Model("local", {}, "")
+        model.send, model.read = (lambda *_: None), (lambda e: e or None)
+        for e in ("one\ntw", "o\nthree\n"):
+            model.events.put(e)
+        answer = model.ask("", lambda: None)
+        self.assertEqual((next(answer), model.peek(), model.peek()), ("one", ["two", "three"], ["two", "three"]))
+        model.events.put(models.Trouble("broke off"))
+        self.assertEqual(model.peek(), ["two", "three"])
+        self.assertEqual((next(answer), next(answer)), ("two", "three"))
+        with self.assertRaises(models.Trouble):
+            next(answer)
 
     def test_keys_may_follow_an_app_that_opened(self):
         did, asked = self.planned([['{"do":"open","app":"calculator"}', '{"do":"type","text":"2*3"}', '{"do":"key","keys":"enter"}', '{"do":"done"}']])
@@ -404,7 +417,7 @@ class Early(unittest.TestCase):
             asked.append(text)
             return ['{"do":"done"}' if "Page 3" in text else '{"do":"look"}'] if len(asked) < 6 else ['{"do":"done"}']
 
-        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=see, fresh=threading.Event(), say=self.fail, steps=[])
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=see, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=self.fail, steps=[])
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
         planner.model = SimpleNamespace(ask=ask)
         talk = Talk()
@@ -415,7 +428,7 @@ class Early(unittest.TestCase):
 
     def test_the_same_step_without_effect_ends(self):
         look, did, said = Look({"id": 1, "title": "Page", "app": "Browser"}), [], []
-        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=lambda: look, fresh=threading.Event(), say=said.append, steps=[])
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=lambda: look, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=said.append, steps=[])
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
         planner.model = SimpleNamespace(ask=lambda *_: ['{"do":"key","keys":"tab"}'])
         planner.step = lambda step, _: did.append(step)

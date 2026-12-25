@@ -69,7 +69,11 @@ if kind == "X11":
     # Click the orb and type into it. The page gets its keyboard back, and your own mouse is noticed.
     size = [int(v) for v in os.environ["SIZE"].split("x")]
     xdo = lambda *args: subprocess.run(["xdotool", *map(str, args)], check=False)
-    xdo("mousemove", size[0] // 2, 60, "click", 1)
+    xdo("mousemove", size[0] // 2, 300)  # the orb comes and rests beside the pointer
+    time.sleep(1)
+    xdo("mousemove_relative", 25, 27)
+    time.sleep(0.5)
+    xdo("click", 1)
     time.sleep(0.6)
     xdo("type", "--delay", "20", "type hello there")
     picture("entry")

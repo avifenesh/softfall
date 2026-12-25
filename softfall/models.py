@@ -59,23 +59,13 @@ def claude_content(message, picture):
     return [{"type": "text", "text": message}] + [image] * bool(picture)
 
 
-def lines(chunks):
-    text = ""
-    for chunk in chunks:
-        text += chunk
-        while "\n" in text:
-            line, text = text.split("\n", 1)
-            yield line
-    if text.strip():
-        yield text
-
-
 class Model:
     SILENT = 120  # seconds without a sign of life before a request is given up
 
     def __init__(self, name, conf, system):
         self.name, self.conf, self.system = NAMES[name], conf, system
         self.events, self.open_turn = queue.Queue(), False
+        self.came = ""  # what arrived of the answer and was not handed out yet
 
     def warm(self):
         """Do what takes time before the first question comes."""
@@ -103,13 +93,28 @@ class Model:
         """picture is a JPEG in base64."""
         while self.open_turn:  # the rest of an answer that was cut short by a "look"
             self.piece(alive)
-        self.open_turn = True
+        self.open_turn, self.came = True, ""
         self.send(message, picture)
-        yield from lines(self.answer(alive))
+        while self.open_turn or self.came.strip():
+            while "\n" in self.came:
+                line, self.came = self.came.split("\n", 1)
+                yield line
+            if self.open_turn:
+                self.came += self.piece(alive)
+            elif self.came.strip():
+                line, self.came = self.came, ""
+                yield line
 
-    def answer(self, alive):
-        while self.open_turn:
-            yield self.piece(alive)
+    def peek(self):
+        """The lines that arrived while an earlier one is still being acted on. ask() hands them out later all the same."""
+        while self.open_turn and not self.events.empty():
+            try:
+                self.came += self.piece(lambda: None)
+            except Exception as err:
+                self.events.queue.appendleft(err)  # for ask(), when its turn comes
+                break
+        *whole, rest = self.came.split("\n")
+        return whole if self.open_turn else [*whole, rest]
 
     def piece(self, alive):
         text = self.read(self.next(alive))

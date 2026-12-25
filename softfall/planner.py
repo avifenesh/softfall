@@ -4,6 +4,7 @@ It starts while the person is still talking. Lines run as they stream in; what i
 safe on half a sentence waits for the end of it.
 """
 
+import contextlib
 import json
 import re
 import time
@@ -49,7 +50,7 @@ Rules:
 - To close, send, buy, delete or publish, just take the step. The program asks the person first or lets them cancel it.
 - Before closing or quitting something, make sure the focused window is the one the person named. Never close or quit as a step the person did not ask for.
 - If you cannot do it, use one "say". You also hear what the person says to others soon after a request. When the words are not meant for you, send only "done".
-- You get a picture of the focused window. Trust it over the list, and never guess: if you cannot see what you need, scroll, "look", or say so. A small glowing orb with a caption, and blue outlines and dark labels over the window, are Softfall itself; ignore them.
+- You get a picture of the focused window. Trust it over the list, and never guess: if you cannot see what you need, scroll, "look", or say so. A small drop of light or a blue cursor, a dark caption beside it, and light, blue outlines, numbers and dark labels over the window are Softfall itself; ignore them.
 - When the person asks where something is, how to do something, or to be shown, they want to do it themselves: mark the place with a short text and do not click. For more than one step, mark the first and "watch" until they have done it, with "then" to show the next one.
 - When they ask you to wait for something or to act once it happens, use "watch". Never sit in a loop of "look" for something that takes longer than a few seconds.
 - After steps whose result you cannot be sure of, end with "look" and check the picture before "done".
@@ -64,6 +65,7 @@ Rules:
 ORDERED = re.compile(r"\b(?:remember|forget|don't forget|from now on|keep in mind|always|never|note that)\b", re.IGNORECASE)
 FRAMES = ("window", "frame", "application", "generic", "group", "panel", "filler")
 WORDS = ("label", "static", "heading", "image", "paragraph")  # what nobody means to click when a control has the same name
+PLACED = ("click", "type")  # steps with a place of their own, which the preview shows
 BLIND = ("type", "key", "scroll", "say", "wait", "look", "done")  # what can follow in a window it has not seen
 ASKS = re.compile(r"\b(?:is|are)[.?\s]*$", re.IGNORECASE)  # "how much 12 times 5 is" ends like that and is whole
 TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|send|say|saying|note|let (?:\w+ ){1,3}know)\b", re.IGNORECASE)  # dictation without a word such as "write"
@@ -198,6 +200,7 @@ class Planner:
         self.hands, self.brain = hands, brain
         self.past, self.model = [], None
         self.went = None  # the window it switched to last
+        self.planned = None  # what the preview shows: for which step, how many lines had come, and the items
         self.chosen = self.reader = None  # the model in use, and the one that turned out to take no pictures
 
     def connect(self):
@@ -227,6 +230,10 @@ class Planner:
         try:
             self.steps(talk, left, look)
         finally:
+            self.hands.tick = lambda: None
+            if self.planned:
+                self.planned = None
+                self.brain.preview([])
             if self.asked:  # what was held back is no context for the next request
                 # A new request starts clean, with the next process already loading.
                 if self.took:  # other talk is no context for the next request
@@ -273,6 +280,8 @@ class Planner:
                     look = brain.see()
                     look.picture = look.picture or picture
                 hands.words = read
+            if look.win:
+                brain.lit(look.win, read=True)
             now = describe(look, hands.desk)
             seen = look.picture
             shows = now, seen and seen.data
@@ -288,6 +297,7 @@ class Planner:
             talk.whole = final
             paused = talk.paused  # whether it knows that they stopped speaking
             base, trouble, more, answered, spoke, blind, looked, words = text, "", False, False, False, False, False, ""
+            shows_from = 1  # the number that the next step has in the preview
             moved = there = False  # it went to another window in this turn, and has done nothing there yet
             for line in (part for whole in self.model.ask(ask, hands.alive, seen and shows != last and seen.data) for part in apart(whole)):
                 brain.log("answer", line=line)
@@ -330,6 +340,8 @@ class Planner:
                 if again[line, now] > 3:
                     brain.say("I stopped. The same step keeps changing nothing.")
                     return
+                hands.tick = lambda step=step, look=look, first=shows_from: self.ahead(step, look, first)
+                hands.tick()
                 try:
                     try:
                         self.step(step, look)
@@ -339,6 +351,9 @@ class Planner:
                 except Trouble as err:
                     trouble, more = str(err), True
                     break
+                finally:
+                    hands.tick = lambda: None
+                shows_from += do in PLACED
                 self.took, self.waits = True, 0
                 spoke, blind = do == "say", blind or "x" in step
                 did.append(line)
@@ -352,6 +367,9 @@ class Planner:
                 if there:
                     look, moved = new, True
                     now = describe(look, hands.desk)
+            if self.planned:
+                self.planned = None
+                brain.preview([])
             more = more or there
             if not answered:
                 raise Trouble(words[:200] or "I didn’t get an answer from the planner.")
@@ -365,6 +383,46 @@ class Planner:
                 brain.fresh.clear()
                 look = brain.see()
         brain.say("I stopped. That was taking too many steps.")
+
+    def ahead(self, step, look, first):
+        """Show where this step and those that already came with it will land. Nothing waits for it, and what is not known yet is left out."""
+        peek = getattr(self.model, "peek", None)
+        came = [part for line in (peek() if peek else []) for part in apart(line)]
+        if self.planned and self.planned[0] is step and self.planned[1] == len(came):
+            return
+        steps, items = [step], []
+        for line in came:
+            with contextlib.suppress(ValueError):
+                steps.append(json.loads(line))
+        for one in steps[:5]:
+            if not isinstance(one, dict) or one.get("do") not in (*PLACED, "key"):
+                break  # after this the window looks different
+            if one["do"] != "key":
+                try:
+                    at = self.spot(one, look)
+                except (Trouble, KeyError, TypeError, ValueError, AttributeError):
+                    break
+                items.append(at and {**at, "n": first + len(items)})
+        alone = first == 1 and len(items) < 2
+        items = [{k: v for k, v in i.items() if k != "n" or not alone} for i in items if i]
+        if items or self.planned and self.planned[2]:
+            self.brain.preview(items)
+        self.planned = step, len(came), items
+
+    def spot(self, step, look):
+        """Where a step lands, and the words that will stand there if the place is still empty."""
+        if step["do"] == "click" and "x" in step and step.get("n") is None:
+            x, y = self.hands.on_screen(look, float(step["x"]), float(step["y"]))
+            return {"x": x, "y": y, "w": 0, "h": 0}
+        text = str(step.get("text", "")) if step["do"] == "type" else ""
+        n = int(step["n"]) if step.get("n") is not None else None
+        node = look.by_index(meant({**step, "n": n}, look) if step["do"] == "click" else n) if n is not None else look.field(text) if text else None
+        at = node and self.hands.place(node, look)
+        if not at:
+            return None
+        old = ((node.get("text") or {}).get("content") or "").strip()
+        secret = "password" in (node.get("role") or "")
+        return {**at, **({"text": text.split("\n")[0][:120]} if text and not secret and (not old or old == (node.get("name") or "").strip()) else {})}
 
     def needed(self, text, final, passed, talk, did):
         """Whether these words need the planner now. A small model says so, because most half sentences and much other talk do not."""
@@ -447,11 +505,11 @@ class Planner:
             brain.act("open", lambda: hands.open(app), app)
         elif do == "click" and node:
             name = node.get("name") or ""
-            brain.act(act, lambda: hands.click(node, look, button, times), name or called(node))
+            brain.act(act, lambda: hands.click(node, look, button, times), name or called(node), at=lambda: hands.place(node, look))
         elif do == "click" and "x" in step:
             # A place has no name of its own, so an unnamed one is held like a risky one.
             what = str(step.get("what") or "")
-            brain.act(act, lambda: hands.click_at(look, float(step["x"]), float(step["y"]), times, button), what or "there", unsure=not what and act == "click")
+            brain.act(act, lambda: hands.click_at(look, float(step["x"]), float(step["y"]), times, button), what or "there", unsure=not what and act == "click", at=lambda: self.spot(step, look))
         elif do == "drag":
             ends = [tuple(map(float, e)) if isinstance(e, list) and len(e) == 2 else look.by_index(e) for e in (step.get("from"), step.get("to"))]
             what = " to ".join((e.get("name") or called(e)) if isinstance(e, dict) else "there" for e in ends)

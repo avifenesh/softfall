@@ -22,7 +22,27 @@
   box-shadow: none;
 }
 .softfall-target {
-  border: 2px solid rgba(143, 216, 255, 0.95);
+  border: 2px solid rgba(47, 147, 230, 0.95);
   background-color: rgba(143, 216, 255, 0.10);
   border-radius: 9px;
+}
+.softfall-sweep {
+  background-gradient-direction: vertical;
+  background-gradient-start: rgba(143, 216, 255, 0);
+  background-gradient-end: rgba(143, 216, 255, 0.26);
+}
+.softfall-ghost {
+  font-size: 13px;
+  color: rgba(31, 111, 214, 0.62);
+}
+.softfall-number {
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #1f7fd6;
+  border: 1.5px solid #ffffff;
+  border-radius: 99px;
+  width: 15px;
+  height: 15px;
+  text-align: center;
 }

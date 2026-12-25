@@ -50,12 +50,37 @@ def look():
 class Steps(unittest.TestCase):
     def setUp(self):
         self.hands, self.did, self.marks = Fake(), [], []
-        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False: (self.did.append((kind, what, unsure)), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
+        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False, at=None: (self.did.append((kind, what, unsure)), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
                                      say=lambda text: self.did.append(("say", text)), mine=SimpleNamespace(talk=Talk()), log=lambda *_, **__: None)
         self.planner = Planner(self.hands, self.brain)
 
     def step(self, **step):
         self.planner.step(step, look())
+
+    def test_the_preview_shows_steps_that_came_already(self):
+        shown = []
+        self.brain.preview, self.planner.planned = shown.append, None
+        page = look()
+        page.nodes.append({"index": 7, "role": "entry", "name": "", "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
+        page.nodes.append({"index": 8, "role": "password text", "name": "", "at": {"x": 120, "y": 120, "w": 60, "h": 20}})
+        first = {"do": "type", "text": "hello", "n": 7}
+        came = []
+        self.planner.model = SimpleNamespace(peek=lambda: came)
+        self.planner.ahead(first, page, 1)
+        self.assertEqual(shown, [[{"x": 120, "y": 90, "w": 60, "h": 20, "text": "hello"}]])  # one step needs no number
+        self.planner.ahead(first, page, 1)
+        self.assertEqual(len(shown), 1)  # nothing new came
+        came += ['{"do":"key","keys":"tab"}{"do":"click","n":3,"what":"Save"}', '{"do":"scroll","way":"down"}', '{"do":"click","n":4,"what":"Trash"}']
+        self.planner.ahead(first, page, 1)
+        self.assertEqual([(i["x"], i["n"]) for i in shown[-1]], [(120, 1), (200, 2)])  # after a scroll the places are others
+        self.planner.model = SimpleNamespace()
+        self.planner.ahead({"do": "type", "text": "secret", "n": 8}, page, 1)
+        self.assertNotIn("text", shown[-1][0])
+
+    def test_words_already_there_are_not_drawn_over(self):
+        page = look()
+        page.nodes.append({"index": 7, "role": "entry", "name": "", "text": {"content": "Hi"}, "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
+        self.assertNotIn("text", self.planner.spot({"do": "type", "text": "hello", "n": 7}, page))
 
     def test_right_click_and_double_click(self):
         self.step(do="click", n=3, button="right")

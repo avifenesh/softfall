@@ -68,7 +68,7 @@ DEFAULTS = {
     "decider": {"use": "same", "command": [], "url": "", "model": "", "effort": "", "key_env": "", "key_cmd": [], "extra": {}},
     "voice": {"model": next((v for v in heard if v.startswith("parakeet")), heard[0] if heard else "phonon-2"), "microphone": "", "pause": 0.55, "write_pause": 1.5, "threads": 6, "attention": "smart", "follow": 60.0, "match": 0.25},
     "behavior": {"see": True, "start_early": True, "ask": True, "safe_word": "", "ask_words": [], "ask_for": 8.0, "hold": 3.0, "yield_for": 0.9, "hold_words": [], "accept_requests": False, "pace": "balanced", "instructions": "", "watch_for": 60.0},
-    "orb": {"position": "top", "captions": True},
+    "orb": {"position": "pointer", "captions": True},
 }
 PLANNERS = ("claude", "codex", "opencode", "pi", "harness", "openai", "anthropic", "local")
 # Services that speak the OpenAI API, for the settings windows. Any other address works too.
@@ -92,7 +92,7 @@ EFFORTS = {  # what each one takes. The others pass on whatever is written there
     "openai": ("none", "minimal", "low", "medium", "high", "xhigh"), "local": ("none", "low", "medium", "high"), "systemone": (),
     "opencode": ("none", "low", "medium", "high", "max"), "harness": ("none", "low", "medium", "high", "max"),
 }
-PLACES = ("top", "top-left", "top-right", "bottom", "bottom-left", "bottom-right")
+PLACES = ("pointer", "top", "top-left", "top-right", "bottom", "bottom-left", "bottom-right")
 CHOICES = {"planner": PLANNERS, "decider.use": ("same", "systemone", "off", *PLANNERS), "voice.attention": ATTENTION, "behavior.pace": tuple(PACES), "orb.position": PLACES,
            "claude.effort": ("", *EFFORTS["claude"]), "pi.effort": ("", *EFFORTS["pi"])}
 # The least and the most that make sense. The settings windows show a smaller part of it.

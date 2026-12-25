@@ -140,10 +140,15 @@ if not only or "menu" in only:
         check(until(lambda: not ears(), 5), "Mute in the menu mutes")
     elif kind == "X11":
         middle = int(os.environ["SIZE"].split("x")[0]) // 2
-        subprocess.run(["xdotool", "mousemove", str(middle), "60", "click", "3"], check=False)
+        xdo = lambda *args: subprocess.run(["xdotool", *args], check=False)
+        xdo("mousemove", str(middle), "300")  # the orb comes and rests beside the pointer
+        time.sleep(1)
+        xdo("mousemove_relative", "25", "27")
+        time.sleep(0.5)
+        xdo("click", "3")
         time.sleep(0.8)
         picture("menu")
-        subprocess.run(["xdotool", "mousemove", str(middle), "112", "click", "1"], check=False)
+        xdo("mousemove_relative", "50", "24", "click", "1")
         check(until(lambda: not ears(), 5), "Mute in the menu mutes")
 check(not [e for e in events() if e["t"] == "crash"], "nothing crashed", str([e.get("error") for e in events() if e["t"] == "crash"])[:900])
 settings.path.unlink(missing_ok=True)

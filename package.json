@@ -30,6 +30,7 @@
     "softfall/*.py",
     "softfall/gate.json",
     "shell/extension.js",
+    "shell/drop.js",
     "shell/metadata.json",
     "shell/stylesheet.css",
     "shell/schemas/*.xml",

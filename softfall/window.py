@@ -19,6 +19,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 import decide
 import doctor
+import drop
 import models
 import settings
 from planner import attempt
@@ -72,6 +73,7 @@ progressbar trough { background: @line@; border-radius: 9px; min-height: 5px; } 
 .screen { background: @lift@; border: 1.5px solid @line@; border-radius: 13px; padding: 7px; }
 .spot { background: none; border: none; box-shadow: none; border-radius: 9px; min-width: 44px; min-height: 28px; padding: 0; }
 .spot > box { background: @line@; border-radius: 99px; min-width: 10px; min-height: 10px; }
+.near { background: @lift@; border: 1.5px solid @line@; box-shadow: none; border-radius: 11px; padding: 7px 12px; min-height: 22px; font-weight: 500; color: @ink@; } .near:checked { border-color: @accent@; background: @glow@; }
 .spot:hover > box { background: @quiet@; } .spot:checked > box { background: @accent@; min-width: 14px; min-height: 14px; }
 .more { background: none; border: none; box-shadow: none; padding: 8px 0; margin-top: 18px; color: @quiet@; font-weight: 550; font-size: 13px; } .more:hover { color: @ink@; }
 .dot { border-radius: 99px; min-width: 9px; min-height: 9px; } .dot.good { background: @accent@; } .dot.bad { background: @warn@; } .dot.note { background: @quiet@; }
@@ -164,22 +166,8 @@ class Window(Adw.ApplicationWindow):
 
     @staticmethod
     def orb(_, cr, w, h):
-        t, c = time.monotonic(), w / 2
-        still = not Gtk.Settings.get_default().get_property("gtk-enable-animations")
-        dark = Adw.StyleManager.get_default().get_dark()
-        r = 13 + (0 if still else math.sin(t * 1.7) * 0.6)
-        ice = (0.56, 0.85, 1.0) if dark else (0.10, 0.52, 0.76)
-        for radius, alpha in ((r + 9, 0.08), (r + 5, 0.14)):
-            cr.set_source_rgba(*ice, alpha)
-            cr.arc(c, c, radius, 0, 7)
-            cr.fill()
-        cr.set_source_rgba(0.07, 0.08, 0.11, 0.92)
-        cr.arc(c, c, r + 1.5, 0, 7)
-        cr.fill()
-        turn = 0.6 if still else t * 1.1
-        cr.set_source_rgba(0.56, 0.85, 1.0, 0.95)
-        cr.arc(c + math.cos(turn) * r * 0.3, c + math.sin(turn) * r * 0.3, r * 0.52, 0, 7)
-        cr.fill()
+        t = 0 if not Gtk.Settings.get_default().get_property("gtk-enable-animations") else time.monotonic()
+        drop.paint(cr, w / 2, h / 2, 13 + math.sin(t * 1.7) * 0.6, drop.colors("listening"), t=t % 1000)
 
     def turn(self, key):
         self.stack.set_visible_child_name(key)
@@ -728,7 +716,7 @@ class Window(Adw.ApplicationWindow):
         self.row(fine, "Give up watching after", "For something you asked it to wait for", self.scale("behavior.watch_for", 5, 240, 5, "min"))
 
     def place(self):
-        """A small screen with the six places on it."""
+        """Beside the pointer, or one of six places on a small screen."""
         grid = Gtk.Grid(css_classes=["screen"], row_spacing=22, column_homogeneous=True)
         first, now = None, self.value("orb.position")
         for i, name in enumerate(("top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right")):
@@ -738,7 +726,12 @@ class Window(Adw.ApplicationWindow):
             first = first or spot
             spot.connect("toggled", lambda s, name=name: s.get_active() and self.save("orb.position", name))
             grid.attach(spot, i % 3, i // 3, 1, 1)
-        return grid
+        near = Gtk.ToggleButton(label="Beside the pointer", css_classes=["near"], group=first, active=now == "pointer", margin_bottom=8)
+        near.connect("toggled", lambda s: s.get_active() and self.save("orb.position", "pointer"))
+        both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        both.append(near)
+        both.append(grid)
+        return both
 
     def checkup(self, page):
         page.append(label("Checkup", "title"))

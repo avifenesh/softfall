@@ -196,12 +196,17 @@ class Hands(Controls):
         look.picture = None
         if not look.wid or time.monotonic() < self.blind:
             return
+        # What Softfall shows over the window is no part of it. Two pictures of the screen later it is gone from there.
+        self.shell.send(t="veil", on=False)
+        time.sleep(0.035)
         args = {"window_id": look.wid, "raise_window": False, "max_width": View.LONG, "max_height": View.LONG, "format": "jpeg"}
         try:
             got = self.computer.rpc("tools/call", {"name": "screenshot", "arguments": args})["content"]
         except Refused:
             self.blind = time.monotonic() + 60
             return
+        finally:
+            self.shell.send(t="veil", on=True)
         image = next(c["data"] for c in got if c["type"] == "image")
         facts = json.loads(next(c["text"] for c in got if c["type"] == "text"))
         win = look.win
@@ -225,7 +230,7 @@ class Hands(Controls):
         return True
 
     def click(self, node, look, button="left", times=1):
-        self.glide(node, look)
+        self.glide(node, look, tap=True)
         self.alive()
         plain = button == "left" and times == 1
         if plain and node.get("role") in hands.EDITABLE:

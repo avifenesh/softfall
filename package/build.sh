@@ -14,7 +14,7 @@ for ARCH in "${@:-amd64 arm64}"; do for ARCH in $ARCH; do
   mkdir -p "$app/softfall" "$app/shell/schemas" "$STAGE/usr/lib/softfall/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/scalable/apps" "$STAGE/usr/share/licenses/softfall"
   cp softfall/*.py softfall/gate.json "$app/softfall/"
   chmod 755 "$app/softfall/cli.py"
-  cp shell/extension.js shell/metadata.json shell/stylesheet.css "$app/shell/"
+  cp shell/extension.js shell/drop.js shell/metadata.json shell/stylesheet.css "$app/shell/"
   cp shell/schemas/*.xml "$app/shell/schemas/"
   glib-compile-schemas --strict "$app/shell/schemas"
   cp softfall.svg "$app/"

@@ -106,12 +106,13 @@ class Hands:
 
     def __init__(self, shell, alive):
         self.shell, self.alive = shell, alive  # alive() raises Stopped once the task is cancelled
-        self.note = lambda text: None  # shows a line under the orb
+        self.note = lambda text, short="": None  # shows a line beside the orb
         self.desk = {"focus": None, "windows": []}
         self.changed = threading.Condition()
         self.look_now = Look(None)
         self.apps = self.installed()
         self.pace = 1.0  # how long moves take
+        self.tick = lambda: None  # called while it waits, so what comes next can be shown
         self.words = False  # read a web page's text as well, for a planner that gets no picture
 
     def send(self, kind, **args):
@@ -142,11 +143,11 @@ class Hands:
 
     # ---- moving
 
-    def glide(self, node, look, wait=0.13):
+    def glide(self, node, look, wait=0.13, tap=False):
         """The cursor leaves for the target. The action lands as it arrives, without waiting for the fade."""
         at = self.place(node, look)
         if at:
-            self.shell.send(t="glide", ms=round(190 * self.pace), **at)
+            self.shell.send(t="glide", ms=round(190 * self.pace), **at, **({"tap": True} if tap else {}))
             self.pause(wait * self.pace)
         return at
 
@@ -154,6 +155,7 @@ class Hands:
         end = time.monotonic() + seconds
         while (left := end - time.monotonic()) > 0:
             self.alive()
+            self.tick()
             time.sleep(min(left, 0.03))
         self.alive()
 
@@ -180,7 +182,7 @@ class Hands:
         return self.apps.get(norm(win.get("app") or ""))
 
     def click(self, node, look, button="left", times=1):
-        at = self.glide(node, look)
+        at = self.glide(node, look, tap=True)
         self.alive()
         if button != "left" or times > 1:
             self.tap(*self.middle(node, at), times, button)
@@ -208,7 +210,7 @@ class Hands:
     def spot(self, look, x, y):
         """Go to a place the model saw in the picture."""
         x, y = self.on_screen(look, x, y)
-        self.shell.send(t="glide", ms=round(190 * self.pace), x=x, y=y, w=0, h=0)
+        self.shell.send(t="glide", ms=round(190 * self.pace), x=x, y=y, w=0, h=0, tap=True)
         self.pause(0.16 * self.pace)
         return x, y
 
@@ -263,7 +265,7 @@ class Hands:
         if (node and "password" in (node.get("role") or "")) or self.send("secret"):
             raise Trouble("I don’t type passwords.")
         self.alive()
-        self.note(f"Typing {text}")
+        self.note(f"Typing {text}", short="Typing")
         if replace:
             self.key((CMD, "a"))
             self.pause(0.05)

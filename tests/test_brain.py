@@ -52,7 +52,7 @@ class Words(unittest.TestCase):
         conf = {**settings.DEFAULTS, "behavior": {**settings.DEFAULTS["behavior"], "see": False, "yield_for": 0}, "voice": {**settings.DEFAULTS["voice"], "write_pause": 0}}
         with mock.patch("brain.Hands", Hands):
             self.b = b = brain.Brain(SimpleNamespace(send=lambda **_: None))
-        b.conf, b.events, b.noted, b.planner.connect = conf, queue.Queue(), "", lambda: None
+        b.conf, b.events, b.planner.connect = conf, queue.Queue(), lambda: None
         b.planner.model = SimpleNamespace(ask=self.plan, up=lambda: True)
         b.decider = SimpleNamespace(ask=lambda text, *_, **__: self.gated.append(text) or True, model=None)
         b.hands.look()
@@ -159,6 +159,22 @@ class Words(unittest.TestCase):
             self.until(lambda: len(self.asked) == 2)
         self.assertIn("already taken for this request: {\"do\":\"key\"", self.asked[1])
         self.assertNotIn("earlier requests", self.asked[1])
+
+    def test_words_show_while_they_are_said(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        heard = lambda: [(m["sure"], m["maybe"]) for m in sent if m["t"] == "heard"]
+        self.b.asked = 0.0
+        self.b.echo("Softfall tell Dana")
+        self.b.echo("Softfall tell Diana that")
+        self.b.echo("Softfall tell Diana that", True)
+        self.assertEqual(heard(), [("", "Softfall tell Dana"), ("Softfall tell", "Diana that"), ("Softfall tell Diana that", "")])
+        self.b.conf["behavior"]["safe_word"] = "blue harbor"
+        self.b.echo("Softfall blue harbor")
+        self.b.asked = time.monotonic()
+        self.b.echo("yes do it")
+        self.assertEqual(len(heard()), 3)  # a safe word and an answer stay off the screen
+        self.b.asked = 0.0
 
     def test_two_steps_on_one_line(self):
         self.answers = [['{"do":"key","keys":"ctrl+a"}{"do":"key","keys":"ctrl+c"}', '{"do":"done"}']]
