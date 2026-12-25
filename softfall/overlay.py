@@ -429,7 +429,7 @@ class Orb(Gtk.Application):
                 if w in (self.orb, self.cursor):
                     x, y = self.drop.home if w is self.orb else self.drop.at
                     if stage is s and w.get_visible():
-                        rects.append((x - s.box.x - 20, y - s.box.y - 20, 40, 40))
+                        rects.append((x - s.box.x - 20, y - s.box.y - 20, 40, 44))  # the arrow reaches 22 down
                 elif stage is s and w.get_visible():
                     ok, r = w.compute_bounds(s.window)
                     if ok:
