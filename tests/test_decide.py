@@ -25,7 +25,7 @@ from planner import Planner, Talk
 
 
 def conf(**mine):
-    return {**settings.DEFAULTS, **{k: v for k, v in mine.items() if k != "decider"}, "decider": {**settings.DEFAULTS["decider"], **mine.get("decider", {})}}
+    return {**settings.DEFAULTS, "planner": "claude", **{k: v for k, v in mine.items() if k != "decider"}, "decider": {**settings.DEFAULTS["decider"], **mine.get("decider", {})}}
 
 
 class Choosing(unittest.TestCase):
