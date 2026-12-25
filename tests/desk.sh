@@ -16,7 +16,7 @@ cp /usr/share/dbus-1/services/org.a11y.Bus.service "$base/services/"
 # No quick settings: its volume control connects to X11 from the shell's own main loop and deadlocks.
 mkdir -p "$base/data/gnome-shell/modes"
 echo '{"parentMode":"user","hasOverview":false,"panel":{"left":[],"center":["dateMenu"],"right":[]}}' > "$base/data/gnome-shell/modes/softfall.json"
-cat > "$base/config/glib-2.0/settings/keyfile" <<'EOF'
+cat > "$base/config/glib-2.0/settings/keyfile" <<EOF
 [org/gnome/shell]
 enabled-extensions=['computer-use-linux@avifenesh.dev', 'softfall@avifenesh']
 disable-user-extensions=false
@@ -24,6 +24,11 @@ welcome-dialog-last-shown-version='99'
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
 toolkit-accessibility=true
+[org/gnome/desktop/background]
+picture-options='none'
+color-shading-type='vertical'
+primary-color='${SKY:-#20294d}'
+secondary-color='${GROUND:-#7d8fc4}'
 [org/gnome/desktop/session]
 idle-delay=uint32 0
 [org/gnome/desktop/lockdown]

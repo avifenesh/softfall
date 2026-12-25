@@ -13,6 +13,7 @@ from pathlib import Path
 import decide
 import models
 import settings
+import speech
 
 VOICE = settings.home / "voice/bin/python"
 UUID = "softfall@avifenesh"
@@ -195,7 +196,52 @@ def ears(conf):
 
 
 def planner(conf):
-    return account("Model", conf["planner"], conf[conf["planner"]])
+    now = models.picked(conf)
+    if now["planner"] == "auto":
+        asleep = models.asleep([])
+        return item("Model", BAD, "There is no model on this computer yet.", f"Start {asleep[0]['name']}: {asleep[0]['start']}" if asleep else "Install Claude Code, Codex, OpenCode or Pi and log in, or start Ollama or LM Studio, or add an API key under Model.")
+    out = account("Model", now["planner"], now[now["planner"]])
+    return out if now is conf else {**out, "text": "Found by itself: " + out["text"]}
+
+
+def inuse(conf):
+    """The model that answers now, by the name a person knows it by, and whether it can. For the top of the settings windows."""
+    now, state = models.picked(conf), planner(conf)
+    name, bad = now["planner"], state["state"] == BAD
+    mine = now.get(name) or {}
+    if name in ("openai", "anthropic"):
+        known = {url: title for title, url in (settings.APIS if name == "openai" else settings.MESSAGES).items()}
+        title = ", ".join(x for x in (known.get(mine["url"], settings.account(mine)), mine["model"]) if x)
+    elif name == "local":
+        title = "Local model" if bad else state["text"].removeprefix("Found by itself: ").split(", ")[0].rstrip(".")
+    elif name == "harness" and mine["command"]:
+        title = next((n for n, c in settings.AGENTS.items() if c == mine["command"]), Path(mine["command"][0]).name)
+    else:
+        title = "No model yet" if name == "auto" else models.NAMES[name]
+    text = f"{state['text']} {state['fix']}".strip() if bad else ("Found by itself. " if conf["planner"] == "auto" else "") + settings.WHERE[name]
+    return {"name": title, "well": not bad, "text": text}
+
+
+def listener(conf):
+    """The other speech model, when one is chosen."""
+    mine = conf["speech"]
+    if mine["use"] == "here":
+        return []
+    what, limit = "Speech model", f" It gets the sentences that are for Softfall, and {mine['wait']:g} seconds for each."
+    if mine["use"] == "codex":
+        return [item(what, GOOD, "Your ChatGPT login in Codex." + limit) if shutil.which("codex") else item(what, BAD, "Codex is not installed.", f"Get it at {AGENTS['codex'][2]} and log in, or choose another under Listening.")]
+    if mine["use"] in ("gemini", "harness"):
+        command = settings.AGENTS["Antigravity"] if mine["use"] == "gemini" else mine["command"]
+        if not command:
+            return [item(what, BAD, "No command is set for the agent.", "Fill it in under Listening.")]
+        name = "Antigravity" if mine["use"] == "gemini" else command[0]
+        return [item(what, GOOD, f"{name}.{limit}") if shutil.which(command[0]) else item(what, BAD, f"{name} is not installed ({command[0]}).", "Install it and log in, or choose another under Listening.")]
+    host = settings.account(mine)
+    if not speech.model(mine):
+        return [item(what, BAD, f"No speech model is chosen for {host}.", "Pick one under Listening.")]
+    if host not in settings.LOOP and not settings.key(mine):
+        return [item(what, BAD, f"There is no key for {host}.", "Paste it under Listening.")]
+    return [item(what, GOOD, f"{speech.model(mine)} at {host}.{limit}")]
 
 
 def gate(conf):
@@ -225,7 +271,8 @@ def account(what, name, mine):
         try:
             found = models.serving(mine, settings.key(mine) if mine["url"] else "")
         except models.Trouble as err:
-            return item(what, BAD, str(err), "Start Ollama, LM Studio, llama-server, vLLM or SGLang, or choose another under Model.")
+            asleep = models.asleep(models.servers())
+            return item(what, BAD, str(err), f"Start {asleep[0]['name']}: {asleep[0]['start']}" if asleep else "Start Ollama, LM Studio, llama-server, vLLM or SGLang, or choose another under Model.")
         if found["models"] is None:
             return item(what, BAD, f"Nothing answers at {mine['url']}.", "Start that server, or choose another under Model.")
         if found["locked"]:
@@ -237,7 +284,7 @@ def account(what, name, mine):
         return item(what, GOOD, f"{found['model']} in {found['name']}, {where}.")
     host = settings.account(mine)
     if host not in settings.LOOP and not settings.key(mine):
-        ours = host in ("api.openai.com", "api.anthropic.com")  # any other could be a server that takes none
+        ours = host in settings.KEYS  # any other could be a server that takes none
         return item(what, BAD if ours else NOTE, f"There is no key for {host}.{'' if ours else ' Some servers need none.'}", "Paste it under Model." if settings.MAC or shutil.which("secret-tool") else install("keyring"))
     return item(what, GOOD, f"{mine['model'] or 'Its own model'} at {host}.")
 
@@ -258,8 +305,8 @@ def checks():
     conf, mine = file()
     if settings.MAC:
         # The app asks for the microphone and the desktop itself, and shows those under Permissions.
-        return [mine, ears(conf), planner(conf), gate(conf)]
-    return [mine, orb(), hands(), microphone(conf), ears(conf), planner(conf), gate(conf)]
+        return [mine, ears(conf), *listener(conf), planner(conf), gate(conf)]
+    return [mine, orb(), hands(), microphone(conf), ears(conf), *listener(conf), planner(conf), gate(conf)]
 
 
 def main():

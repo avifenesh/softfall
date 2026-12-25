@@ -74,9 +74,13 @@ final class Store: ObservableObject {
     @Published var missing: [String] = []
     @Published var file = ""
     @Published var checks: [[String: String]] = []
-    @Published var apis: [[String]] = []
+    @Published var services: [String: [[String]]] = [:]  // name and address, by the table they belong to
+    @Published var agents: [(name: String, command: [String])] = []  // those that are here
+    @Published var found: [[String]] = []  // keys in the environment: service, table, variable
+    @Published var about: [String: [String: String]] = [:]
     @Published var servers: [J]?
-    private var child: Child?, seq = 0, waiting: [Int: (Any?, String?) -> Void] = [:], progress: [Int: (Double) -> Void] = [:]
+    @Published var asleep: [J] = []
+    private var child: Child?, seq = 0, waiting: [Int: (Any?, String?) -> Void] = [:], progress: [Int: (Double) -> Void] = [:], follow: [Int: (String, String) -> Void] = [:]
 
     init() {
         child = try? Child("bridge.py", line: { [weak self] m in DispatchQueue.main.async { self?.got(m) } }, ended: {})
@@ -87,14 +91,15 @@ final class Store: ObservableObject {
     private func got(_ m: J) {
         guard let id = m["id"] as? Int else { return }
         if let part = m["done"] as? Double { progress[id]?(part); return }
-        progress[id] = nil
+        if let now = m["now"] as? String { follow[id]?(now, m["text"] as? String ?? ""); return }
+        (progress[id], follow[id]) = (nil, nil)
         waiting.removeValue(forKey: id)?(m["ok"], m["error"] as? String)
     }
 
-    func ask(_ m: J, progress part: ((Double) -> Void)? = nil, done: @escaping (Any?, String?) -> Void) {
+    func ask(_ m: J, progress part: ((Double) -> Void)? = nil, now: ((String, String) -> Void)? = nil, done: @escaping (Any?, String?) -> Void) {
         seq += 1
         waiting[seq] = done
-        progress[seq] = part
+        (progress[seq], follow[seq]) = (part, now)
         child?.send(json(m.merging(["id": seq]) { $1 }))
     }
 
@@ -115,12 +120,16 @@ final class Store: ObservableObject {
         efforts = m["efforts"] as? [String: [String]] ?? [:]
         missing = m["missing"] as? [String] ?? []
         file = m["file"] as? String ?? ""
-        apis = m["apis"] as? [[String]] ?? []
+        services = ["openai": m["apis"], "anthropic": m["messages"], "speech": m["speeches"]].mapValues { ($0 as? [[String]]) ?? [] }
+        agents = (m["agents"] as? [[Any]] ?? []).compactMap { a in a.count == 3 && a[2] as? Bool == true ? (a[0] as? String ?? "", a[1] as? [String] ?? []) : nil }
+        found = m["found"] as? [[String]] ?? []
+        about = ["where": m["where"], "heard": m["heard"]].mapValues { ($0 as? [String: String]) ?? [:] }
     }
 
     func find() {
         servers = nil
         ask(["do": "servers"]) { [weak self] ok, _ in self?.servers = ok as? [J] ?? [] }
+        ask(["do": "asleep"]) { [weak self] ok, _ in self?.asleep = ok as? [J] ?? [] }
     }
 
     func value(_ name: String) -> Any? {
@@ -137,12 +146,17 @@ final class Store: ObservableObject {
     }
 }
 
-private let planners = [
-    ("claude", "Claude", "your Claude Code login", "Requests and window pictures go to Anthropic."), ("codex", "ChatGPT", "your Codex login", "Requests and window pictures go to OpenAI."),
-    ("opencode", "OpenCode", "its own login", "Requests and window pictures go wherever this OpenCode model runs."), ("pi", "Pi", "its own login", "Requests and window pictures go wherever this Pi model runs."),
-    ("harness", "Another agent", "any ACP command", "Requests and window pictures go wherever this agent sends them."), ("openai", "OpenAI API", "or a compatible one", "Requests and window pictures go to the address below."),
-    ("anthropic", "Anthropic API", "or a compatible one", "Requests and window pictures go to the address below."), ("local", "This machine", "a local server", "Nothing leaves this machine, unless you give another address or pick a model that Ollama runs in its cloud."),
+private let near = [
+    ("auto", "Automatic", "the first one that is here"), ("claude", "Claude", "your Claude Code login"), ("codex", "ChatGPT", "your Codex login"), ("opencode", "OpenCode", "its own login"),
+    ("pi", "Pi", "its own login"), ("local", "Local model", "a server on this Mac"), ("harness", "Another agent", "any that speaks ACP"),
 ]
+private let far = [("openai", "OpenAI API", "or a service like it"), ("anthropic", "Anthropic API", "or a service like it")]
+private let speakers = [
+    ("here", "This Mac", "nothing leaves it"), ("codex", "ChatGPT", "your Codex login"), ("gemini", "Google", "your Antigravity login"),
+    ("openai", "A speech service", "with a key, or your own server"), ("harness", "Another agent", "one that takes sound"),
+]
+private let homes = ["claude": "https://claude.com/claude-code", "codex": "https://developers.openai.com/codex", "opencode": "https://opencode.ai", "pi": "https://pi.dev"]
+private let icons = ["Model": "sparkle", "Listening": "mic", "Acting": "cursorarrow", "You": "person", "Orb": "drop", "Checkup": "checkmark.circle"]
 private let efforts = ["": "Its default", "none": "Off", "off": "Off", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"]
 private func levels(_ store: Store, _ kind: String) -> [(String, String)] { [("", "Its default")] + (store.efforts[kind] ?? []).map { ($0, efforts[$0] ?? $0) } }
 
@@ -160,7 +174,10 @@ struct SettingsView: View {
                 Text("Softfall").font(.system(size: 19, weight: .semibold)).tracking(-0.4).padding(.leading, 10).padding(.bottom, 14)
                 ForEach(["Model", "Listening", "Acting", "You", "Orb", "Checkup"], id: \.self) { name in
                     Button { page = name } label: {
-                        Text(name).fontWeight(.medium).foregroundStyle(page == name ? c.ink : c.quiet).padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        HStack(spacing: 11) {
+                            Image(systemName: icons[name] ?? "circle").font(.system(size: 14, weight: .medium)).frame(width: 18)
+                            Text(name).fontWeight(.medium)
+                        }.foregroundStyle(page == name ? c.ink : c.quiet).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                             .background(page == name ? c.tab : .clear, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
                     }.buttonStyle(.plain).accessibilityAddTraits(page == name ? .isSelected : [])
                 }
@@ -320,21 +337,94 @@ private struct Browse: View {
     }
 }
 
-/// A known service instead of an address to type.
-private struct Services: View {
-    @EnvironmentObject var store: Store
-    let c: Palette, other: () -> Void
+/// One choice of several, with a dot when it can be used right away.
+private struct Tile: View {
+    let c: Palette, name: String, about: String, on: Bool
+    var ready = false, away = false
+    let choose: () -> Void
     var body: some View {
-        let now = store.value("openai.url") as? String ?? ""
-        Menu {
-            ForEach(store.apis, id: \.self) { a in Button { store.settled(["do": "move", "name": "openai", "value": a[1]], done: store.take) } label: { if a[1] == now { Label(a[0], systemImage: "checkmark") } else { Text(a[0]) } } }
-            Button("Another address", action: other)
-        } label: {
-            HStack(spacing: 8) {
-                Text(store.apis.first { $0[1] == now }?[0] ?? "Another address").fontWeight(.medium)
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(c.quiet)
-            }.padding(.horizontal, 13).frame(minHeight: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
-        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        Button(action: choose) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).fontWeight(.medium).foregroundStyle(away ? c.quiet : c.ink)
+                    Text(about).font(.system(size: 13)).foregroundStyle(c.quiet).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if ready { Circle().fill(c.accent).frame(width: 9, height: 9).padding(.top, 4).help("Ready to use").accessibilityLabel("Ready to use") }
+            }.padding(.horizontal, 15).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).background(on ? c.glow : c.lift, in: .rect(cornerRadius: 15, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(on ? c.accent : .clear, lineWidth: 1.5) }.contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+private let two = Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+
+/// Which service, at which address, with which key.
+private struct Service: View {
+    @EnvironmentObject var store: Store
+    let c: Palette, kind: String
+    @FocusState private var typing: Bool
+    var body: some View {
+        let now = store.value("\(kind).url") as? String ?? "", known = store.services[kind] ?? []
+        if !known.isEmpty {
+            Row(c: c, name: "Service", why: "Each has its own key and its own models") {
+                Menu {
+                    ForEach(known, id: \.self) { a in Button { store.settled(["do": "move", "name": kind, "value": a[1]], done: store.take) } label: { if a[1] == now { Label(a[0], systemImage: "checkmark") } else { Text(a[0]) } } }
+                    Button("Another address") { typing = true }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(known.first { $0[1] == now }?[0] ?? "Another address").fontWeight(.medium)
+                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(c.quiet)
+                    }.padding(.horizontal, 13).frame(minHeight: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            }
+        }
+        Row(c: c, name: "Address", why: kind == "local" ? "Empty means the server that runs here" : "") { Field(c: c, name: "\(kind).url", hint: kind == "local" ? "Found by itself" : "https://", width: 320).focused($typing) }
+        Key(c: c, kind: kind).id(now)
+    }
+}
+
+/// The key for an address: whether there is one, where to get one, and a field for it. The key itself is never shown.
+private struct Key: View {
+    @EnvironmentObject var store: Store
+    let c: Palette, kind: String
+    @State private var key = ""
+    @State private var kept = "Save"
+    @State private var now: J = [:]
+    var body: some View {
+        let there = now["there"] as? Bool ?? false, origin = now["where"] as? String ?? "", page = now["page"] as? String ?? ""
+        HStack(spacing: 20) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Key").fontWeight(.medium)
+                Text(there ? "✓  " + (origin == "keyring" ? "One is in your keychain" : origin == "key_cmd" ? "From your command" : "From \(origin)") : "Goes into your keychain, never into the settings file." + (page.isEmpty ? " A local server needs none." : ""))
+                    .font(.system(size: 13)).foregroundStyle(there ? c.accent : c.quiet).fixedSize(horizontal: false, vertical: true)
+                if !there, let url = URL(string: page), !page.isEmpty { Link("Get a key", destination: url).font(.system(size: 13, weight: .medium)).foregroundStyle(c.accent).padding(.top, 3) }
+            }
+            Spacer(minLength: 0)
+            SecureField("Paste it here", text: $key).textFieldStyle(.plain).padding(.horizontal, 12).frame(width: 180, height: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous)).onSubmit(save)
+            Button(kept, action: save).buttonStyle(Plain(c)).padding(.leading, -12)
+            if there && origin == "keyring" { Button("Remove") { store.ask(["do": "drop_key", "name": kind]) { _, _ in look() } }.buttonStyle(Plain(c)).padding(.leading, -12) }
+        }.padding(.vertical, 12).overlay(alignment: .bottom) { c.line.frame(height: 1) }.onAppear(perform: look)
+    }
+    private func look() { store.ask(["do": "about_key", "name": kind]) { ok, _ in now = ok as? J ?? [:] } }
+    private func save() {
+        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        key = ""
+        if !secret.isEmpty { store.ask(["do": "key", "name": kind, "value": secret]) { ok, _ in kept = ok as? Bool == true ? "Save" : "Not saved"; look(); store.objectWillChange.send() } }
+    }
+}
+
+/// The agents that are here, one click each, and a field for any other command.
+private struct Agents: View {
+    @EnvironmentObject var store: Store
+    let c: Palette, name: String
+    var body: some View {
+        let now = store.value(name) as? [String] ?? []
+        if !store.agents.isEmpty {
+            LazyVGrid(columns: two, spacing: 10) {
+                ForEach(store.agents, id: \.name) { a in Tile(c: c, name: a.name, about: a.command.joined(separator: " "), on: a.command == now, ready: true) { store.save(name, a.command) } }
+            }.padding(.top, 14).onAppear { if now.isEmpty, let first = store.agents.first { store.save(name, first.command) } }
+        }
+        Row(c: c, name: "Command", why: "What starts the agent in ACP mode") { Field(c: c, name: name, hint: "qwen --acp", list: true, words: true) }
     }
 }
 
@@ -347,9 +437,10 @@ private struct Servers: View {
         VStack(alignment: .leading, spacing: 10) {
             if let found = store.servers {
                 if found.isEmpty {
-                    Text("No model server runs on this machine. Start Ollama, LM Studio, llama-server, vLLM or SGLang, then look again.").font(.system(size: 13)).foregroundStyle(c.warn).fixedSize(horizontal: false, vertical: true)
+                    let idle = store.asleep.first
+                    Text(idle.map { "\($0["name"] as? String ?? "") is installed but does not run. Start it: \($0["start"] as? String ?? "")" } ?? "No model server runs on this Mac. Start Ollama, LM Studio, llama-server or oMLX, then look again.").font(.system(size: 13)).foregroundStyle(c.warn).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    LazyVGrid(columns: two, spacing: 10) {
                         let best = found.first { $0["model"] as? String ?? "" != "" }
                         tile("Automatic", best.map { "\($0["name"] as? String ?? ""), \($0["model"] as? String ?? "")" } ?? "whichever runs here", "", now)
                         ForEach(found.indices, id: \.self) { i in tile(found[i]["name"] as? String ?? "", about(found[i]), found[i]["url"] as? String ?? "", now) }
@@ -362,13 +453,7 @@ private struct Servers: View {
         }.padding(.top, 14).onAppear { if store.servers == nil { store.find() } }
     }
     private func tile(_ name: String, _ about: String, _ url: String, _ now: String) -> some View {
-        Button { store.settled(["do": "move", "name": "local", "value": url], done: store.take) } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).fontWeight(.medium)
-                Text(about).font(.system(size: 13)).foregroundStyle(c.quiet).lineLimit(1)
-            }.padding(.horizontal, 15).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).background(now == url ? c.glow : c.lift, in: .rect(cornerRadius: 15, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(now == url ? c.accent : .clear, lineWidth: 1.5) }.contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityAddTraits(now == url ? .isSelected : [])
+        Tile(c: c, name: name, about: about, on: now == url, ready: true) { store.settled(["do": "move", "name": "local", "value": url], done: store.take) }
     }
     private func about(_ s: J) -> String {
         let models = s["models"] as? [String] ?? []
@@ -378,59 +463,78 @@ private struct Servers: View {
 
 // ---- pages
 
-private struct ModelPage: View {
+/// The model that answers now, and whether it can.
+private struct InUse: View {
     @EnvironmentObject var store: Store
     let c: Palette
+    @State private var now: J = [:]
     @State private var said = ""
     @State private var well: Bool?
     @State private var busy = false
-    @State private var key = ""
-    @State private var kept = "Save"
-    @FocusState private var typing: Bool
     var body: some View {
-        let now = store.value("planner") as? String ?? "claude"
-        Head(c: c, title: "Model", text: "Plain commands need no model. Everything else goes to the one you choose here.")
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
-            ForEach(planners, id: \.0) { p in
-                Button { store.save("planner", p.0); said = "" } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.1).fontWeight(.medium)
-                        Text(store.missing.contains(p.0) ? "not installed here" : p.2).font(.system(size: 13)).foregroundStyle(c.quiet)
-                    }.padding(.horizontal, 15).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).background(now == p.0 ? c.glow : c.lift, in: .rect(cornerRadius: 15, style: .continuous))
-                        .overlay { RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(now == p.0 ? c.accent : .clear, lineWidth: 1.5) }.contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityAddTraits(now == p.0 ? .isSelected : [])
+        let good = now["well"] as? Bool ?? true
+        HStack(spacing: 18) {
+            Canvas { g, size in g.withCGContext { paint($0, CGPoint(x: size.width / 2, y: size.height / 2), Look(r: 15, tint: shade(good ? "done" : "hold"))) } }.frame(width: 56, height: 56).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(now["name"] as? String ?? "Looking …").font(.system(size: 20, weight: .semibold)).tracking(-0.4)
+                if said.isEmpty { Text(now["text"] as? String ?? "").font(.system(size: 13)).foregroundStyle(good ? c.quiet : c.warn).fixedSize(horizontal: false, vertical: true) } else { Said(c: c, text: said, state: well) }
             }
-        }.padding(.top, 20)
-        Text(planners.first { $0.0 == now }?.3 ?? "").font(.system(size: 13)).foregroundStyle(c.quiet).padding(.top, 14)
-        if now == "local" { Servers(c: c) }
-        VStack(spacing: 0) {
-            if now == "harness" { Row(c: c, name: "Command", why: "It must speak the Agent Client Protocol") { Field(c: c, name: "harness.command", hint: "qwen --acp", list: true, words: true) } }
-            if ["openai", "anthropic", "local"].contains(now) {
-                if now == "openai" { Row(c: c, name: "Service", why: "Each has its own key and its own models") { Services(c: c) { typing = true } } }
-                Row(c: c, name: "Address", why: now == "local" ? "Empty means the server that runs here" : "") { Field(c: c, name: "\(now).url", hint: now == "local" ? "Found by itself" : "https://", width: 320).focused($typing) }
-                Row(c: c, name: "Key", why: "Goes into your keychain, never into the settings file. A local server needs none.") {
-                    SecureField("Paste it here", text: $key).textFieldStyle(.plain).padding(.horizontal, 12).frame(width: 200, height: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous))
-                    Button(kept) {
-                        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                        key = ""
-                        if !secret.isEmpty { store.ask(["do": "key", "name": now, "value": secret]) { ok, _ in kept = ok as? Bool == true ? "Saved" : "Not saved" } }
-                    }.buttonStyle(Plain(c))
+            Spacer(minLength: 0)
+            if good {
+                Button("Try it") {
+                    (busy, well, said) = (true, nil, "Asking it to open the calculator…")
+                    store.settled(["do": "try"]) { ok, error in (busy, well, said) = (false, error == nil, error ?? ok as? String ?? "") }
+                }.buttonStyle(Plain(c, main: true)).disabled(busy)
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
+            .onAppear(perform: look).onChange(of: json(store.conf)) { said = ""; look() }
+    }
+    private func look() { store.ask(["do": "inuse"]) { ok, error in now = ok as? J ?? ["name": "Model", "well": false, "text": error ?? ""] } }
+}
+
+private struct ModelPage: View {
+    @EnvironmentObject var store: Store
+    let c: Palette
+    var body: some View {
+        let now = store.value("planner") as? String ?? "auto", here = near.filter { !store.missing.contains($0.0) } + near.filter { store.missing.contains($0.0) }
+        Head(c: c, title: "Model", text: "Plain commands never need one. Everything longer goes to the model you pick here.")
+        InUse(c: c)
+        Group_(c: c, name: "On this Mac")
+        LazyVGrid(columns: two, spacing: 10) {
+            ForEach(here, id: \.0) { p in
+                let away = store.missing.contains(p.0)
+                Tile(c: c, name: p.1, about: away ? "not installed" : about(p.0) ?? p.2, on: now == p.0, ready: !away && ready(p.0), away: away) { store.save("planner", p.0) }
+            }
+        }.padding(.top, 8).onAppear { if store.servers == nil { store.find() } }
+        Group_(c: c, name: "With an API key")
+        LazyVGrid(columns: two, spacing: 10) {
+            ForEach(far, id: \.0) { p in
+                let more = (store.services[p.0]?.count ?? 1) - 1, key = store.found.first { $0[1] == p.0 }
+                Tile(c: c, name: p.1, about: key.map { "your \($0[2]) is here" } ?? "or \(more) services like it", on: now == p.0) { store.save("planner", p.0) }
+            }
+        }.padding(.top, 8)
+        if now != "auto" {
+            Group_(c: c, name: (near + far).first { $0.0 == now }?.1 ?? "")
+            if store.missing.contains(now), let home = homes[now].flatMap(URL.init) { Link("Get it", destination: home).font(.system(size: 13, weight: .medium)).foregroundStyle(c.accent) }
+            if now == "local" { Servers(c: c) }
+            VStack(spacing: 0) {
+                if now == "harness" { Agents(c: c, name: "harness.command") }
+                if ["openai", "anthropic", "local"].contains(now) { Service(c: c, kind: now) }
+                Row(c: c, name: "Model", why: "Small models answer faster") {
+                    Field(c: c, name: "\(now).model", hint: now == "local" ? "The one it has loaded" : ["openai", "anthropic"].contains(now) ? "Choose one" : "Its own quick model")
+                    Browse(c: c, kind: now, name: "\(now).model")
                 }
-            }
-            Row(c: c, name: "Model", why: "Small models answer faster") {
-                Field(c: c, name: "\(now).model", hint: now == "local" ? "The one it has loaded" : ["openai", "anthropic"].contains(now) ? "Choose one" : "Its own quick model")
-                Browse(c: c, kind: now, name: "\(now).model")
-            }
-            Row(c: c, name: "Thinking", why: "More is slower") { Choice(c: c, name: "\(now).effort", options: levels(store, now)) }
-        }.id(now).padding(.top, 8)
-        HStack(spacing: 16) {
-            Button("Try it") {
-                (busy, well, said) = (true, nil, "Asking it to open the calculator…")
-                store.settled(["do": "try"]) { ok, error in (busy, well, said) = (false, error == nil, error ?? ok as? String ?? "") }
-            }.buttonStyle(Plain(c, main: true)).disabled(busy)
-            Said(c: c, text: said, state: well)
-        }.padding(.top, 20)
+                Row(c: c, name: "Thinking", why: "More is slower") { Choice(c: c, name: "\(now).effort", options: levels(store, now)) }
+            }.id(now)
+        }
         Deciding(c: c)
+    }
+    private func ready(_ name: String) -> Bool { name == "harness" ? !store.agents.isEmpty : name != "local" || store.servers?.contains { $0["model"] as? String ?? "" != "" } == true }
+    private func about(_ name: String) -> String? {
+        if name == "harness", !store.agents.isEmpty { return store.agents.prefix(2).map(\.name).joined(separator: ", ") + (store.agents.count > 2 ? " and \(store.agents.count - 2) more" : "") }
+        guard name == "local" else { return nil }
+        if let best = store.servers?.first(where: { $0["model"] as? String ?? "" != "" }) { return "\(best["name"] as? String ?? ""), \(best["model"] as? String ?? "")" }
+        return store.asleep.first.map { "\($0["name"] as? String ?? "") is here, but not running" }
     }
 }
 
@@ -441,26 +545,17 @@ private struct Deciding: View {
     @State private var said = ""
     @State private var well: Bool?
     @State private var busy = false
-    @State private var key = ""
-    @State private var kept = "Save"
     var body: some View {
         let use = store.value("decider.use") as? String ?? "same"
         Group_(c: c, name: "The small model in front")
         Text("It reads your words first and says whether there is anything to do. Only then is the model above asked, which costs far more.").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true)
         VStack(spacing: 0) {
-            Row(c: c, name: "Which one", why: "The cheapest model of the same account, unless you choose another") { Choice(c: c, name: "decider.use", options: [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model")] + planners.map { ($0.0, $0.1) }) }
+            Row(c: c, name: "Which one", why: "The cheapest model of the same account, unless you choose another") { Choice(c: c, name: "decider.use", options: [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model")] + (near.dropFirst() + far).map { ($0.0, $0.1) }) }
             if use != "same", use != "off" {
                 if use == "harness" { Row(c: c, name: "Command", why: "It must speak the Agent Client Protocol") { Field(c: c, name: "decider.command", hint: "qwen --acp", list: true, words: true) } }
                 if ["openai", "anthropic", "local", "systemone"].contains(use) {
-                    Row(c: c, name: "Address", why: use == "systemone" ? "One that answers at /systemone, such as llama-server" : "Empty means the one set for that model above") { Field(c: c, name: "decider.url", hint: store.value("\(use).url") as? String ?? "http://127.0.0.1:8080/v1", width: 320) }
-                    Row(c: c, name: "Key", why: "Goes into your keychain, never into the settings file. A local server needs none.") {
-                        SecureField("Paste it here", text: $key).textFieldStyle(.plain).padding(.horizontal, 12).frame(width: 200, height: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous))
-                        Button(kept) {
-                            let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                            key = ""
-                            if !secret.isEmpty { store.ask(["do": "key", "name": "decider", "value": secret]) { ok, _ in kept = ok as? Bool == true ? "Saved" : "Not saved" } }
-                        }.buttonStyle(Plain(c))
-                    }
+                    Row(c: c, name: "Address", why: use == "systemone" ? "One that answers at /systemone, such as llama-server" : "Empty means the one set for that model above") { Field(c: c, name: "decider.url", hint: store.value("\(use).url") as? String ?? "http://127.0.0.1:9931/v1", width: 320) }
+                    Key(c: c, kind: "decider").id(use)
                 }
                 Row(c: c, name: "Model", why: "The smaller the better") {
                     Field(c: c, name: "decider.model", hint: use == "systemone" ? "The one it serves" : (store.value("\(use).model") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (use == "local" ? "The one it has loaded" : "Its own quick model"))
@@ -474,7 +569,7 @@ private struct Deciding: View {
                 Button("Try it") {
                     (busy, well, said) = (true, nil, "Asking it three questions…")
                     store.settled(["do": "try", "name": "decider"]) { ok, error in (busy, well, said) = (false, error == nil, error ?? ok as? String ?? "") }
-                }.buttonStyle(Plain(c, main: true)).disabled(busy)
+                }.buttonStyle(Plain(c)).disabled(busy)
                 Said(c: c, text: said, state: well)
             }.padding(.top, 20)
         }
@@ -487,13 +582,42 @@ private struct ListeningPage: View {
     @State private var teaching = false
     @State private var testing = false
     @State private var loud = 0.0
-    @State private var most = 0.0
-    @State private var heard = "Press Test and say something. Nothing is kept"
+    @State private var heard = "Press Test and say a sentence. Nothing is kept"
     @State private var name = NSFullUserName().split(separator: " ").first.map(String.init) ?? "Me"
     @State private var part: Double?
     @State private var note = ""
     var body: some View {
-        Head(c: c, title: "Listening", text: "Speech is always recognized on this machine. The microphone is on only while the orb is open.")
+        let use = store.value("speech.use") as? String ?? "here"
+        Head(c: c, title: "Listening", text: "The microphone is on only while the orb is open, and a model on this Mac always hears first.")
+        Group_(c: c, name: "Who writes down what you say")
+        LazyVGrid(columns: two, spacing: 10) {
+            ForEach(speakers, id: \.0) { s in
+                let away = s.0 == "codex" && store.missing.contains("codex") || s.0 == "gemini" && !store.agents.contains { $0.name == "Antigravity" }
+                Tile(c: c, name: s.1, about: away ? "not installed" : s.2, on: use == s.0, ready: !away && ["here", "codex", "gemini"].contains(s.0), away: away) {
+                    if use != s.0 { store.save("speech.use", s.0); if store.value("speech.model") as? String ?? "" != "" { store.save("speech.model", "") } }
+                }
+            }
+        }.padding(.top, 8)
+        Text(store.about["heard"]?[use] ?? "").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+        VStack(spacing: 0) {
+            Row(c: c, name: "Model on this Mac", why: "It shows your words while you talk") { Choice(c: c, name: "voice.model", options: store.voices.map { ($0, $0) }) }
+            if use != "here" {
+                if use == "harness" { Agents(c: c, name: "speech.command") }
+                if use == "openai" { Service(c: c, kind: "speech") }
+                Row(c: c, name: "Its model", why: "") {
+                    let url = store.value("speech.url") as? String, usual = store.services["speech"]?.first { $0[1] == url }?.last ?? ""
+                    Field(c: c, name: "speech.model", hint: use != "openai" ? "A good one of that account" : usual.isEmpty ? "Choose one" : usual)
+                    Browse(c: c, kind: "speech", name: "speech.model")
+                }
+                Row(c: c, name: "Language", why: "Such as en or de. Empty means it finds out") { Field(c: c, name: "speech.language", hint: "any", width: 120) }
+                Row(c: c, name: "Wait for it", why: "After that the words this Mac heard count") { Scale(c: c, name: "speech.wait", range: 1...30, step: 0.5, unit: "s") }
+            }
+        }.id(use)
+        Row(c: c, name: "Is it hearing me?", why: heard) {
+            ZStack(alignment: .leading) { Capsule().fill(c.line); Capsule().fill(c.accent).frame(width: 180 * loud) }.frame(width: 180, height: 5).accessibilityHidden(true)
+            Button("Test") { test(use) }.buttonStyle(Plain(c, main: true)).disabled(testing).padding(.leading, 2)
+        }
+        Row(c: c, name: "Microphone", why: "") { Choice(c: c, name: "voice.microphone", options: [("", "System default")] + Mic.all().map { ($0.uniqueID, $0.localizedName) }) }
         Group_(c: c, name: "Who and when")
         Row(c: c, name: "Answer to", why: "Softfall drops everything else before a model sees it, except right after a request") { Choice(c: c, name: "voice.attention", options: [("smart", "Requests"), ("name", "“Softfall …” only"), ("all", "Every word")]) }
         Row(c: c, name: "Voices it knows", why: "Once it knows one, it ignores strangers. Voice prints stay on this machine.") {
@@ -517,26 +641,24 @@ private struct ListeningPage: View {
                 if let part { GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(c.line); Capsule().fill(c.accent).frame(width: g.size.width * part) } }.frame(height: 5) }
             }.padding(.vertical, 16)
         }
-        Group_(c: c, name: "Recognition")
-        Row(c: c, name: "Microphone", why: "") { Choice(c: c, name: "voice.microphone", options: [("", "System default")] + Mic.all().map { ($0.uniqueID, $0.localizedName) }) }
-        Row(c: c, name: "Is it hearing me?", why: heard) {
-            ZStack(alignment: .leading) { Capsule().fill(c.line); Capsule().fill(c.accent).frame(width: 180 * loud) }.frame(width: 180, height: 5).accessibilityHidden(true)
-            Button("Test") {
-                (testing, most, heard) = (true, 0, "Say something …")
-                store.ask(["do": "level"], progress: { (loud, most) = ($0, max(most, $0)) }) { _, error in
-                    (testing, loud) = (false, 0)
-                    heard = error ?? (most > 0.45 ? "It hears you." : "That was very quiet. Is it the right microphone?")
-                }
-            }.buttonStyle(Plain(c)).disabled(testing).padding(.leading, 2)
-        }
-        Row(c: c, name: "Speech model", why: "") { Choice(c: c, name: "voice.model", options: store.voices.map { ($0, $0) }) }
         Group_(c: c, name: "Timing")
         Row(c: c, name: "Stay with you after a request", why: "Until then everything you say goes straight to the model, as if you had said “Softfall”") { Scale(c: c, name: "voice.follow", range: 0...300, step: 10, unit: "s", none: "Off") }
         Row(c: c, name: "Pause that ends a sentence", why: "Shorter answers sooner, longer lets you think") { Scale(c: c, name: "voice.pause", range: 0.2...1.5, step: 0.05, unit: "s") }
         Row(c: c, name: "Pause while I dictate", why: "Time to think in a long text. Twice that in mid-sentence, half of it in other requests") { Scale(c: c, name: "voice.write_pause", range: 0...5, step: 0.1, unit: "s") }
         Fold(c: c) {
             Row(c: c, name: "How alike a voice must sound", why: "From 0 to 1. Higher keeps more strangers out and may miss you") { Scale(c: c, name: "voice.match", range: 0.1...0.6, step: 0.01) }
-            Row(c: c, name: "Processor threads", why: "For speech recognition") { Scale(c: c, name: "voice.threads", range: 1...16, step: 1) }
+            Row(c: c, name: "Processor threads", why: "For speech recognition on this Mac") { Scale(c: c, name: "voice.threads", range: 1...16, step: 1) }
+        }
+    }
+    /// One sentence through the microphone, and what each model made of it.
+    private func test(_ use: String) {
+        (testing, heard) = (true, "One moment …")
+        store.ask(["do": "heard"], progress: { loud = $0 }, now: { kind, text in heard = kind == "ready" ? "Say something …" : kind == "asking" ? "“\(text)”\nAsking the other one …" : "“\(text)”" }) { ok, error in
+            (testing, loud) = (false, 0)
+            guard let m = ok as? J else { heard = error ?? ""; return }
+            let mine = "“\(m["here"] as? String ?? "")”", there = m["there"] as? String ?? "", why = m["why"] as? String ?? ""
+            let took = ((m["took"] as? NSNumber)?.doubleValue ?? 0).formatted(.number.precision(.fractionLength(1)))
+            heard = use == "here" ? mine : "This Mac: \(mine)\n\(speakers.first { $0.0 == use }?.1 ?? ""): " + (there.isEmpty ? why.isEmpty ? "It heard nothing." : why : "“\(there)”, after \(took) s")
         }
     }
 }
@@ -597,12 +719,33 @@ private struct YouPage: View {
     }
 }
 
+/// Its colors as they move on screen, with what each one says.
+private struct Lights: View {
+    let c: Palette
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach([("listening", "Listening"), ("hearing", "Hearing you"), ("thinking", "Thinking"), ("acting", "Acting"), ("done", "Done"), ("hold", "Waits for you")], id: \.0) { s in
+                VStack(spacing: 6) {
+                    TimelineView(.animation) { _ in
+                        let t = still ? 0 : CGFloat(CACurrentMediaTime().truncatingRemainder(dividingBy: 1000)), acts = s.0 == "acting"
+                        Canvas { g, size in
+                            g.withCGContext { paint($0, CGPoint(x: size.width / 2 - (acts ? 7 : 0), y: size.height / 2 - (acts ? 10 : 0)), Look(r: 13, tint: shade(s.0), level: s.0 == "hearing" ? 0.35 + 0.3 * sin(t * 5) * sin(t * 1.3) : 0, sharp: acts ? 1 : 0, t: t)) }
+                        }
+                    }.frame(height: 64).accessibilityHidden(true)
+                    Text(s.1).font(.system(size: 12.5)).foregroundStyle(c.quiet)
+                }.frame(maxWidth: .infinity)
+            }
+        }.padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
+    }
+}
+
 private struct OrbPage: View {
     let c: Palette, changedKey: () -> Void
     @State private var listening: Any?
     @State private var shown = Shortcut.saved.text
     var body: some View {
-        Head(c: c, title: "Orb", text: "Where it sits and what it shows.")
+        Head(c: c, title: "Orb", text: "A drop of light that says with its color what goes on, and turns into a cursor when it acts.")
+        Lights(c: c)
         Group_(c: c, name: "Look")
         Row(c: c, name: "Place", why: "It rests beside your pointer, or at a fixed place on your screen") { Place(c: c) }
         Row(c: c, name: "Say what it is doing", why: "A short line beside the orb, such as “Scrolling down”") { Switch(c: c, name: "orb.captions", title: "Say what it is doing") }
@@ -668,14 +811,13 @@ private struct CheckupPage: View {
             ForEach(store.checks, id: \.self) { m in one(m["name"] ?? "", m["state"] ?? "", m["text"] ?? "", m["fix"] ?? "") }
         }.padding(.top, 14).onAppear { store.ask(["do": "checks"]) { ok, error in store.checks = ok as? [[String: String]] ?? []; note = error ?? "" } }
         Group_(c: c, name: "The settings file")
-        Text("Everything here is in \((store.file as NSString).abbreviatingWithTildeInPath). You can edit it yourself, and an open orb follows at once.").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true)
+        Text("Everything here is in \((store.file as NSString).abbreviatingWithTildeInPath). You can edit it yourself, and an open orb follows at once. A new file says at every line what it does.").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
             Button("Open the file") {
-                if !FileManager.default.fileExists(atPath: store.file) {
-                    try? FileManager.default.createDirectory(atPath: (store.file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                    FileManager.default.createFile(atPath: store.file, contents: nil)
+                store.ask(["do": "file"]) { ok, _ in
+                    guard let path = ok as? String else { return }
+                    NSWorkspace.shared.open([URL(filePath: path)], withApplicationAt: URL(filePath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
                 }
-                NSWorkspace.shared.open([URL(filePath: store.file)], withApplicationAt: URL(filePath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
             }.buttonStyle(Plain(c))
             Button(sure ? "Put every setting back?" : "Start over") {
                 if sure { store.ask(["do": "reset"], done: store.take) } else { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { sure = false } }

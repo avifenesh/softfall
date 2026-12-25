@@ -13,7 +13,7 @@ import urllib.parse
 import settings
 from hands import EDITABLE, SECRET
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
-from models import Trouble, connect
+from models import Trouble, connect, picked
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
 {"do":"open","app":"calculator"}            open or switch to an app
@@ -211,7 +211,7 @@ class Planner:
 
     def connect(self):
         """Have the next model process ready before it is needed."""
-        conf = self.brain.conf
+        conf = self.brain.conf = picked(self.brain.conf)  # with "auto" a model may have come since
         chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
             if getattr(self.model, "reads_only", False):
@@ -227,7 +227,7 @@ class Planner:
 
     def run(self, talk, left, look):
         """talk may still be growing. left(text) is the part of it that is ours."""
-        if self.model and not self.model.up():
+        if self.model and not self.model.up() or not self.model and self.brain.conf["planner"] == "auto":
             self.connect()
         if not self.model:
             raise self.trouble

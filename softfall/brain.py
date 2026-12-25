@@ -23,6 +23,7 @@ import gate
 import intent
 import models
 import settings
+import speech
 from hands import CLICKABLE, Stopped, Unsure
 from intent import (
     HANGING,
@@ -185,6 +186,9 @@ class Brain:
         self.hands.note = self.note
         self.planner = Planner(self.hands, self)
         self.decider = decide.Decider(self)
+        self.reader = None  # another speech model, which reads finished sentences again
+        self.ago = 0.0  # seconds that a sentence was already waiting for it
+        self.unread, self.later, self.misread = None, [], False  # the sentence it reads now, what was heard since, and whether its trouble was told
 
     # ---- settings
 
@@ -195,12 +199,12 @@ class Brain:
             # Plain commands still work. Nothing goes to a planner the user may not have chosen.
             self.conf = {**settings.DEFAULTS, "planner": ""}
             self.planner.trouble = Trouble(self.wrong)
-            threading.Thread(target=self.ears, args=(self.conf["voice"],), daemon=True).start()
+            threading.Thread(target=self.ears, args=(self.conf,), daemon=True).start()
 
     def configure(self):
         """Read the settings, now and whenever the file changes."""
         try:
-            conf, self.wrong = settings.load(), ""
+            conf, self.wrong = models.picked(settings.load()), ""
         except settings.Wrong as err:
             self.wrong = str(err)
             self.say(self.wrong)
@@ -212,12 +216,17 @@ class Brain:
         self.hands.pace = settings.PACES[conf["behavior"]["pace"]]
         self.hands.words = not conf["behavior"]["see"]
         name = conf["planner"]
-        if not old or (old["planner"], old[name]) != (name, conf[name]):
+        if not old or (old["planner"], old.get(name)) != (name, conf.get(name)):
             self.do(self.planner.connect, always=True)
         if not old or decide.chosen(old) != decide.chosen(conf):
             self.do(self.decider.connect, always=True)
+        if not old or old["speech"] != conf["speech"]:
+            last, self.reader = self.reader, speech.Reader(conf) if conf["speech"]["use"] != "here" else None
+            self.misread = False
+            threading.Thread(target=self.reading, args=(last,), daemon=True).start()
         # The ears take seconds to start, so only for what they use themselves.
-        if (not old or any(old["voice"][k] != conf["voice"][k] for k in HEARING)) and not self.muted:
+        keep = [c["speech"]["use"] != "here" for c in (old, conf) if c]
+        if (not old or keep[0] != keep[1] or any(old["voice"][k] != conf["voice"][k] for k in HEARING)) and not self.muted:
             self.listen()
 
     def listen(self, on=True):
@@ -227,7 +236,7 @@ class Brain:
             ear.terminate()
             self.drop()
         if on:
-            threading.Thread(target=self.ears, args=(self.conf["voice"],), daemon=True).start()
+            threading.Thread(target=self.ears, args=(self.conf,), daemon=True).start()
 
     def mute(self, on):
         """The orb stays, the microphone closes. Typing still works."""
@@ -245,6 +254,7 @@ class Brain:
         """Forget a sentence whose end will not be heard, and stop who waits for it."""
         if self.talk.planned:
             self.turn += 1
+        self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk = Intent(), "", "", Talk()
 
     def rested(self):
@@ -740,6 +750,7 @@ class Brain:
         self.turn += 1
         self.acted = self.took = -math.inf
         self.lost = ("", 0.0)
+        self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
         log("stop")
         self.light, self.shown, self.showing = None, "", False
@@ -749,8 +760,7 @@ class Brain:
     def ears(self, conf):
         try:
             proc = self.ear = subprocess.Popen(
-                [VOICE, here / "ears.py", json.dumps(
-                    {**conf, "model": str(settings.model("stt/" + conf["model"])), "speaker": str(settings.speaker), "people": str(settings.people)})], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+                [VOICE, here / "ears.py", json.dumps(settings.listener(conf))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
         except OSError:
             self.events.put({"t": "error", "text": "The voice part is not installed, so I can’t hear you. Run softfall setup, or click the orb to type."})
@@ -763,6 +773,67 @@ class Brain:
             told = '"t": "error"' in line
         if not told and proc is self.ear:
             self.events.put({"t": "error", "text": "I can’t hear you. Click the orb to type."})
+
+    # ---- another speech model
+
+    def reading(self, last=None):
+        """Have it ready before the first sentence. It takes seconds to start."""
+        if last:
+            last.close()
+        if reader := self.reader:
+            with contextlib.suppress(Trouble), reader.lock:
+                reader.ready()
+
+    def matters(self, text, who):
+        """Is it worth reading again? Plain orders, answers and stops are clear already, and talk that is not for Softfall stays here."""
+        raw = gate.named(text)
+        whole = f"{self.carry} {raw}".strip()
+        if not raw or who == "" or self.deaf or self.asked or self.holding or self.intent.done or self.talk.planned:
+            return False
+        if bare(raw) in NOW or bare(raw) in STOP or norm(raw) in CLOSE or self.whole(whole):
+            return False
+        return bool(self.carry or self.engaged() or gate.for_me(whole, self.conf["voice"]["attention"], False))
+
+    def reread(self, e, sound):
+        self.unread = mine = object()
+        reader, end = self.reader, time.monotonic() + self.conf["speech"]["wait"]
+        self.shell.send(t="state", state="thinking") if not self.busy else None
+
+        def alive():
+            if self.unread is not mine:
+                raise Trouble("Nobody waits for it any more.")
+            if time.monotonic() > end:
+                raise Trouble("The speech model took too long, so I went by what this computer heard.")
+
+        def job():
+            began, text, why = time.monotonic(), "", ""
+            try:
+                text = speech.sane(reader.read(sound, alive), e["text"])
+            except Trouble as err:
+                why = str(err)
+            except Exception:
+                why = "The speech model answered in a way I don’t know."
+                log("crash", error=traceback.format_exc())
+            log("reread", heard=e["text"], text=text, why=why, ms=round(1000 * (time.monotonic() - began)))
+            self.events.put({"t": "read", "mine": mine, "event": {**e, "text": text or e["text"]}, "why": why, "since": began})
+            with contextlib.suppress(Trouble), reader.lock:
+                if reader is self.reader:
+                    reader.ready()
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def was_read(self, e):
+        if e["mine"] is not self.unread:
+            return  # stopped meanwhile
+        later, self.unread, self.later = self.later, None, []
+        if e["why"] and not self.misread:
+            self.say(e["why"])
+        self.misread = bool(e["why"])
+        self.ago = time.monotonic() - e["since"]  # the pause after the sentence is partly over
+        self.take(e["event"])
+        self.ago = 0.0
+        for one in later:
+            self.take(one)
 
     def stdin(self):
         for line in sys.stdin:
@@ -812,7 +883,7 @@ class Brain:
         self.short, self.stray, self.awaits = short, not mine, mine == 2
         if mine == 2 and not self.busy:
             self.shell.send(t="state", state="thinking")  # Esc ends it from here on
-        wait = self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5)
+        wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
         self.carry, self.rest, self.whose, self.keep = text, self.rest + 1, who, time.monotonic() + 60
         self.since = time.monotonic()
         self.talk.update(text, False)  # the planner must not take the words before these for all of it
@@ -923,7 +994,8 @@ class Brain:
         for a in acts:
             self.do(lambda a=a: self.perform(a), talk)
         now = self.intent
-        if not acts and sure == 2 and not talk.broke and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
+        # With another speech model the planner waits for its words.
+        if not acts and sure == 2 and not talk.broke and not self.reader and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
             talk.planned = True
             talk.doubt = not talk.direct and not gate.certain(text, self.conf["voice"]["attention"])
             talk.intent = now
@@ -957,10 +1029,19 @@ class Brain:
             self.draw()
 
     def take(self, e):
-        kind = e["t"]
-        if kind not in ("level", "desk", "broke"):
+        kind, sound = e["t"], e.pop("sound", None)
+        if kind not in ("level", "desk", "broke", "read"):
             log("event", event=e)
-        if kind == "level":
+        if self.unread and kind in ("speech", "partial", "final", "again", "settle"):
+            if kind in ("partial", "final") and bare(gate.named(e["text"])) in NOW and e.get("who") != "":
+                self.stop()
+            else:
+                self.later.append(e | ({"sound": sound} if sound else {}))
+        elif kind == "read":
+            self.was_read(e)
+        elif kind == "final" and sound and self.reader and self.matters(e["text"], e.get("who")):
+            self.reread(e, sound)
+        elif kind == "level":
             self.shell.send(t="level", v=e["v"])
         elif kind == "desk":
             was = self.hands.desk["focus"]
@@ -1019,7 +1100,7 @@ class Brain:
             self.yielded = True
             # Typing the request is not a takeover either.
             self.opened, self.touched, self.deaf = time.monotonic() - 1.0, 0.0, False
-            if self.talk.text:
+            if self.talk.text or self.unread:
                 self.drop()  # half a sentence they said before
             self.fresh.clear()
             self.hear(e["text"], True, typed=True)
@@ -1029,7 +1110,7 @@ class Brain:
             # The click or shortcut that opened the orb is not a takeover.
             if time.monotonic() - self.opened > 1.5:
                 self.touched = time.monotonic()
-        elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text):
+        elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread):
             self.stop()
         elif kind == "error":
             self.hears = False

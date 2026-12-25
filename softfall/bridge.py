@@ -1,6 +1,7 @@
 """The Mac settings window talks to the settings, the models and the voice files through this: JSON lines in, JSON lines out."""
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -10,6 +11,7 @@ import decide
 import doctor
 import models
 import settings
+import speech
 from planner import attempt
 
 here = Path(__file__).resolve().parent
@@ -26,7 +28,8 @@ def load():
         conf, wrong = settings.load(), ""
     except settings.Wrong as err:
         conf, wrong = settings.DEFAULTS, str(err)
-    return {"conf": conf, "wrong": wrong, "voices": settings.speech(), "people": sorted(f.stem for f in settings.people.glob("*.npy")), "kept": settings.memories(),
+    return {"messages": [[name, url] for name, url in settings.MESSAGES.items()], "speeches": [[name, url, model] for name, (url, model) in settings.SPEECHES.items()],
+            "agents": [[name, command, bool(shutil.which(command[0]))] for name, command in settings.AGENTS.items()], "found": settings.found_keys(), "where": settings.WHERE, "heard": settings.HEARD, "conf": conf, "wrong": wrong, "voices": settings.speech(), "people": sorted(f.stem for f in settings.people.glob("*.npy")), "kept": settings.memories(),
             "efforts": settings.EFFORTS, "apis": [[name, url] for name, url in settings.APIS.items()], "missing": [k for k, there in doctor.installed().items() if not there], "file": str(settings.path)}
 
 
@@ -83,18 +86,29 @@ def move(name, url):
     return load()
 
 
+def keyed(name):
+    """The table whose key this is about."""
+    conf = settings.load()
+    return (decide.chosen(conf) or ("", {}))[1] if name == "decider" else conf[name]
+
+
+def heard(seq):
+    return speech.trial(settings.load(), lambda kind, value: send(id=seq, **{"done": value} if kind == "level" else {"now": kind, "text": value}))
+
+
 def answer(m):
     do, seq = m["do"], m["id"]
     try:
         if do == "save":
             table, _, key = m["name"].rpartition(".")
-            if key == "url" and table in ("openai", "local"):
+            if key == "url" and table in ("openai", "anthropic", "local", "speech"):
                 settings.move(table, m["value"])
             else:
                 settings.save(m["name"], m["value"])
         out = {
             "load": load, "save": load, "reset": reset, "level": lambda: level(seq), "checks": doctor.checks, "try": lambda: (decide.attempt if m.get("name") == "decider" else attempt)(settings.load()), "learn": lambda: learn(seq, m["name"]), "forget": lambda: forget(m["name"]), "drop": lambda: drop(m.get("line")),
-            "models": lambda: models.available(asked(m["name"])), "servers": models.servers, "move": lambda: move(m["name"], m["value"]), "key": lambda: settings.save_key(decide.chosen(settings.load())[1] if m["name"] == "decider" else settings.load()[m["name"]], m["value"]),
+            "models": lambda: speech.offered(settings.load()) if m["name"] == "speech" else models.available(asked(m["name"])), "servers": models.servers, "move": lambda: move(m["name"], m["value"]), "key": lambda: settings.save_key(keyed(m["name"]), m["value"]),
+            "about_key": lambda: settings.about_key(keyed(m["name"])), "drop_key": lambda: settings.drop_key(keyed(m["name"])), "heard": lambda: heard(seq), "inuse": lambda: doctor.inuse(settings.load()), "asleep": lambda: models.asleep(models.servers()), "file": lambda: str(settings.make()),
         }[do]()
         send(id=seq, ok=out)
     except Exception as err:

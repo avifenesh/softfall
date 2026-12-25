@@ -91,7 +91,8 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.choice(["claude"], [], []), (False, 0))
         self.assertEqual(self.choice([], [], []), (False, 0))
         self.assertEqual(self.choice(["claude", "codex"], ollama, ["9", "x", "3"]), ("local", 3))
-        self.assertEqual(self.choice(["codex"], [], [""]), ("codex", 1))
+        self.assertEqual(self.choice(["codex"], [], []), (False, 0))
+        self.assertEqual(self.choice(["codex", "pi"], [], [""]), ("codex", 1))
 
     def keys(self, desktop, name, before):
         """What a config holds after add(), and after remove()."""

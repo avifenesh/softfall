@@ -77,7 +77,8 @@ def go(app):
             if "spot" in one.get_css_classes() or "tile" in one.get_css_classes():
                 one.set_active(True)
                 settle(5)
-    for tile, name in zip([t for t in every(pages[0], Gtk.ToggleButton) if "tile" in t.get_css_classes()], settings.PLANNERS):
+    check("every way to a model has its tile", set(win.choices) == {"auto", *settings.PLANNERS}, set(win.choices))
+    for name, tile in win.choices.items():
         tile.set_active(True)
         settle(5)
         for one in list(every(win.details, Gtk.DropDown)):
@@ -86,6 +87,18 @@ def go(app):
             one.set_text("http://127.0.0.1:9/v1" if one.get_text().startswith("http") or one.get_placeholder_text() == "Found by itself" else "qwen --acp")
             one.emit("activate")
         check(f"{name} is chosen", settings.load()["planner"] == name)
+    check("every speech model has its tile", set(win.speakers) == set(settings.SPEAKERS), set(win.speakers))
+    for name, tile in win.speakers.items():
+        tile.set_active(True)
+        settle(5)
+        for one in list(every(win.speech, Gtk.Scale)):
+            one.set_value(one.get_adjustment().get_upper())
+        check(f"{name} writes down what is said", settings.load()["speech"]["use"] == name)
+        settle(350)
+    win.speakers["openai"].set_active(True)
+    service = next(d for d in every(win.speech, Gtk.DropDown) if d.get_model().get_n_items() == len(settings.SPEECHES) + 1)
+    service.set_selected(1)
+    check("a speech service brings its address", settings.load()["speech"]["url"] == settings.SPEECHES["Groq"][0])
     settle(400)
     values = settings.load()
     for name, (_, high) in settings.RANGES.items():

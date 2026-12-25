@@ -1,0 +1,196 @@
+# Softfall's settings. Every line shows a default: take the # away before a name and change the value.
+# An open orb follows at once. The settings window writes the same file and keeps your comments.
+
+# Who works out what plain commands do not cover: auto, claude, codex, opencode, pi, harness, openai, anthropic or local.
+# auto takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent.
+# planner = "auto"
+
+# Claude Code, with the login it has.
+[claude]
+#   Another way to start it, such as a script that points it at a compatible provider: ["my-claude"]
+# command = []
+#   haiku, sonnet, opus, or a full name. Empty means sonnet.
+# model = ""
+#   How long it thinks: low, medium, high, xhigh or max. More is slower.
+# effort = "low"
+
+# Codex, with your ChatGPT login.
+[codex]
+#   Empty means the quickest one your login offers.
+# model = ""
+#   none, minimal, low, medium, high or xhigh.
+# effort = "low"
+
+# OpenCode, with the login it has.
+[opencode]
+#   Empty means the one OpenCode is set to.
+# model = ""
+#   none, low, medium, high or max. Empty means its own.
+# effort = ""
+
+# Pi, with the login it has.
+[pi]
+#   Empty means the one Pi is set to.
+# model = ""
+#   off, minimal, low, medium, high, xhigh or max.
+# effort = "off"
+
+# Any other agent that speaks the Agent Client Protocol.
+[harness]
+#   What starts it: ["qwen", "--acp"], ["agy", "acp"], ["copilot", "--acp"], ["goose", "acp"] ...
+# command = []
+#   Empty means the one the agent is set to.
+# model = ""
+#   Empty means its own.
+# effort = ""
+
+# The OpenAI API, or any service that speaks it: OpenRouter, Gemini, Groq, Mistral, DeepSeek and more.
+[openai]
+#   The address, up to and without /chat/completions.
+# url = "https://api.openai.com/v1"
+#   A name from that service.
+# model = "gpt-6-luna"
+#   none, minimal, low, medium, high or xhigh. Empty leaves it out, for services that do not know it.
+# effort = ""
+#   Keys belong in the keyring: paste them in the settings window. Or name a variable that holds the key: "MY_KEY"
+# key_env = ""
+#   Or a command that prints it: ["pass", "show", "openrouter"]
+# key_cmd = []
+#   Sent along with every request: { temperature = 0 }
+# extra = {}
+
+# The Anthropic API, or any service that speaks it.
+[anthropic]
+#   The address, up to and without /messages.
+# url = "https://api.anthropic.com/v1"
+#   A name from that service.
+# model = "claude-haiku-5-5"
+#   low, medium, high, xhigh or max. Empty leaves it out.
+# effort = "low"
+#   A variable that holds the key, instead of the keyring.
+# key_env = ""
+#   Or a command that prints it.
+# key_cmd = []
+#   Sent along with every request.
+# extra = {}
+
+# A model server on this machine. With everything empty it is found by itself.
+[local]
+#   Empty means the one that runs: Ollama, LM Studio, llama-server, vLLM, SGLang, Jan, GPT4All, KoboldCpp, oMLX, LocalAI, Docker Model Runner, Lemonade ...
+# url = ""
+#   Empty means the one it has loaded.
+# model = ""
+#   none, low, medium or high, for models that take it.
+# effort = ""
+#   A variable that holds the key, for a server that wants one.
+# key_env = ""
+#   Or a command that prints it.
+# key_cmd = []
+#   Sent along with every request. This turns thinking off in most open models.
+# extra = {"temperature" = 0, "chat_template_kwargs" = {"enable_thinking" = false}}
+
+# The small model in front. It says pass or hold, so the planner is asked only when there is something to do.
+[decider]
+#   same: the cheapest model of the planner's account. off: always ask the planner. systemone: a decision model behind /v1/systemone.
+#   Or any planner: claude, codex, opencode, pi, harness, openai, anthropic, local.
+# use = "same"
+#   For claude or harness, what starts it.
+# command = []
+#   Empty means the address that planner has above.
+# url = ""
+#   Empty means its cheapest one. The smaller the better.
+# model = ""
+#   It answers with one word, so little is enough.
+# effort = ""
+#   A variable that holds the key, instead of the keyring.
+# key_env = ""
+#   Or a command that prints it.
+# key_cmd = []
+#   Sent along with every request.
+# extra = {}
+
+# Who turns your words into text. The model on this machine always hears first and drops what is not for Softfall.
+# Another one reads a finished sentence again, only when it is for Softfall, and never a stranger's once it knows your voice.
+[speech]
+#   here: nothing leaves this machine. codex: your ChatGPT login. gemini: your Google login in Antigravity.
+#   harness: another agent that takes sound. openai: any service or server that answers at /audio/transcriptions.
+# use = "here"
+#   For harness, what starts the agent.
+# command = []
+#   For openai: OpenAI, Groq, Mistral, Together, DeepInfra, OpenRouter, or your own server such as http://127.0.0.1:11434/v1
+# url = "https://api.openai.com/v1"
+#   Empty means a good one of that account or service.
+# model = ""
+#   Such as "en" or "de". Empty means it finds out.
+# language = ""
+#   Seconds to wait for it. After that the words heard on this machine count.
+#   From 1 to 30.
+# wait = 4.0
+#   A variable that holds the key, instead of the keyring.
+# key_env = ""
+#   Or a command that prints it.
+# key_cmd = []
+
+# How it listens.
+[voice]
+#   The speech model on this machine: a folder in ~/.local/share/softfall/models/stt
+# model = "phonon-2"
+#   Empty means the one the system uses.
+# microphone = ""
+#   Seconds of silence that end a sentence.
+#   From 0.1 to 5.
+# pause = 0.55
+#   Seconds to think while you dictate. Twice that in mid-sentence, half of it in other requests.
+#   From 0 to 60.
+# write_pause = 1.5
+#   Processor threads for speech recognition.
+#   From 1 to 256.
+# threads = 6
+#   What it answers to. smart: requests. name: only "Softfall ...". all: every word.
+# attention = "smart"
+#   Seconds after a request in which everything you say counts as said to Softfall. 0 turns it off.
+#   From 0 to 86400.
+# follow = 60.0
+#   How alike a voice must sound to one it knows, from 0 to 1. Higher keeps more strangers out and may miss you.
+#   From 0 to 1.
+# match = 0.25
+
+# How it acts.
+[behavior]
+#   Send the model a picture of the window you work in.
+# see = true
+#   Begin steps that are easy to undo while you still talk.
+# start_early = true
+#   Closing, quitting, deleting and buying need your yes.
+# ask = true
+#   Only this lets such a step go on. Two words are heard best. Empty means "yes" or "close it".
+# safe_word = ""
+#   More words on buttons that need your yes: ["merge", "deploy"]
+# ask_words = []
+#   Seconds to wait for your answer. None means no.
+#   From 2 to 600.
+# ask_for = 8.0
+#   Seconds to cancel a send or a publish. 0 sends at once.
+#   From 0 to 600.
+# hold = 3.0
+#   Seconds it stays back after you touch the mouse or the keyboard.
+#   From 0 to 600.
+# yield_for = 0.9
+#   More words on buttons that wait like a send: ["share", "reply"]
+# hold_words = []
+#   Let other agents ask Softfall for something, through softfall mcp.
+# accept_requests = false
+#   How fast it moves: deliberate, balanced or fast.
+# pace = "balanced"
+#   What the model should know with every request. Three quotes hold several lines.
+# instructions = ""
+#   Minutes to watch for something you asked it to wait for.
+#   From 0.1 to 10080.
+# watch_for = 60.0
+
+# The drop of light.
+[orb]
+#   pointer, or a fixed place: top, top-left, top-right, bottom, bottom-left, bottom-right.
+# position = "pointer"
+#   Say what it is doing in a short line beside it.
+# captions = true

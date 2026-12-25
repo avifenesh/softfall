@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -243,17 +244,19 @@ class Codex(Rpc):
     def models(self, alive=lambda: None):
         self.reply(self.hello, alive)
         self.write(method="initialized", params={})
-        found = self.reply(self.request("model/list"), alive)["data"]
-        return [m["model"] for m in sorted(found, key=lambda m: not m["isDefault"])]
+        self.listed = sorted(self.reply(self.request("model/list"), alive)["data"], key=lambda m: not m["isDefault"])
+        return [m["model"] for m in self.listed]
+
+    def pick(self, names):
+        return self.conf["model"] or next((n for n in names if SMALL.search(n)), names[0] if names else None)
 
     def ready(self, alive):
         if self.thread:
             return
-        names = self.models(alive)
-        small = next((n for n in names if SMALL.search(n)), names[0] if names else None)
+        model = self.pick(self.models(alive))
         servers = self.reply(self.request("config/read"), alive)["config"].get("mcp_servers") or {}
         self.thread = self.reply(self.request(
-            "thread/start", cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=self.conf["model"] or small,
+            "thread/start", cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=model,
             baseInstructions=self.system, config={f"mcp_servers.{s}.enabled": False for s in servers},
         ), alive)["thread"]["id"]
 
@@ -298,7 +301,7 @@ class Harness(Rpc):
         self.start([os.path.expanduser(x) for x in self.conf["command"]] + quiet)  # Qwen Code would keep every question on disk
 
     def open(self, alive=lambda: None):
-        self.reply(self.hello, alive)
+        self.can = (self.reply(self.hello, alive) or {}).get("agentCapabilities") or {}
         self.session = self.reply(self.request("session/new", cwd=str(home), mcpServers=[]), alive)
         return {o["id"]: o for o in self.session.get("configOptions") or []}
 
@@ -391,9 +394,9 @@ class Http(Model):
             raise Trouble("I only send a key over https.")
         return {"Content-Type": "application/json", **(self.auth(self.secret) if self.secret else {})}
 
-    def open(self, path, body=None):
-        data = json.dumps(body).encode() if body else None
-        req = urllib.request.Request(self.conf["url"].rstrip("/") + path, data, self.headers())
+    def open(self, path, body=None, **headers):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body else None
+        req = urllib.request.Request(self.conf["url"].rstrip("/") + path, data, self.headers() | headers)
         try:
             return (near if settings.account(self.conf) in settings.LOOP else direct).open(req, timeout=60)
         except urllib.error.HTTPError as err:
@@ -545,14 +548,19 @@ class OpenAI(Http):
 
 # ---- a server on this machine
 
-PORTS = {11434: "Ollama", 1234: "LM Studio", 8080: "llama.cpp", 8000: "vLLM", 30000: "SGLang", 1337: "Jan", 4891: "GPT4All", 5001: "KoboldCpp"}
+PORTS = {11434: "Ollama", 1234: "LM Studio", 9931: "llama.cpp", 8080: "llama.cpp", 8000: "vLLM", 30000: "SGLang", 1337: "Jan", 4891: "GPT4All", 5001: "KoboldCpp", 5000: "TextGen", 12434: "Docker Model Runner", 13305: "Lemonade"}
+PATHS = {12434: "/engines/v1"}
+# Programs that can serve a model here: the command, the Mac app, and how to start it.
+SERVES = {"Ollama": ("ollama", "Ollama", "ollama serve"), "LM Studio": ("lms", "LM Studio", "lms server start"), "llama.cpp": ("llama-server", "", "llama-server -m MODEL.gguf"), "Jan": ("jan", "Jan", "Open Jan and switch on its local API server"),
+          "Docker Model Runner": ("", "", ""), "Lemonade": ("lemonade-server", "", "lemonade-server serve"), "vLLM": ("vllm", "", "vllm serve MODEL")}
+HEARS = re.compile(r"whisper|transcri|\basr\b|-asr|voxtral|parakeet|canary", re.IGNORECASE)
 OWNERS = {"library": "Ollama", "organization_owner": "LM Studio", "llamacpp": "llama.cpp", "vllm": "vLLM", "sglang": "SGLang", "omlx": "oMLX"}
 
 
 def look(url, secret=""):
     """What serves models at this address: its name, their names, and the one to use. None when nothing does."""
     url = url.rstrip("/")
-    out = {"name": PORTS.get(urllib.parse.urlsplit(url).port, "A server"), "url": url, "models": [], "model": "", "locked": False}
+    out = {"name": PORTS.get(urllib.parse.urlsplit(url).port, "A server"), "url": url, "models": [], "model": "", "locked": False, "hears": []}
 
     def get(at):
         with near.open(urllib.request.Request(at, headers={"Authorization": "Bearer " + secret} if secret else {}), timeout=1.5) as res:
@@ -561,6 +569,7 @@ def look(url, secret=""):
     try:
         listed = get(url + "/models")["data"] or []  # Ollama without a model says null
         out["models"] = talkers(listed)
+        out["hears"] = [m["id"] for m in listed if isinstance(m["id"], str) and HEARS.search(m["id"])]
         if listed:
             out["name"] = "Flare" if "flare" in listed[0] else OWNERS.get(listed[0].get("owned_by"), out["name"])
     except urllib.error.HTTPError as err:
@@ -583,7 +592,14 @@ def look(url, secret=""):
 def servers():
     """Every model server that answers on this machine."""
     with concurrent.futures.ThreadPoolExecutor(len(PORTS)) as pool:
-        return [s for s in pool.map(lambda port: look(f"http://127.0.0.1:{port}/v1"), PORTS) if s]
+        return [s for s in pool.map(lambda port: look(f"http://127.0.0.1:{port}{PATHS.get(port, '/v1')}"), PORTS) if s]
+
+
+def asleep(there):
+    """Programs that could serve a model here and do not run: their name and how to start them."""
+    up = {s["name"] for s in there}
+    return [{"name": name, "start": start} for name, (command, app, start) in SERVES.items()
+            if name not in up and (command and shutil.which(command) or settings.MAC and app and any((at / f"{app}.app").exists() for at in (Path("/Applications"), Path.home() / "Applications")))]
 
 
 def has(server, want):
@@ -649,7 +665,8 @@ class Anthropic(Http):
         return claude_content(message, picture)
 
     def auth(self, secret):
-        return {"x-api-key": secret, "anthropic-version": "2023-06-01"}
+        mine = {"Authorization": "Bearer " + secret} if settings.account(self.conf) == "openrouter.ai" else {"x-api-key": secret}
+        return {**mine, "anthropic-version": "2023-06-01"}
 
     def body(self, messages):
         more = {"output_config": {"effort": self.conf["effort"]}} if self.conf["effort"] else {}
@@ -670,8 +687,37 @@ class Anthropic(Http):
 KINDS = {"claude": Claude, "codex": Codex, "opencode": OpenCode, "pi": Pi, "harness": Harness, "openai": OpenAI, "anthropic": Anthropic, "local": Local, "systemone": SystemOne}
 
 
+# The agents that Softfall knows by name, and the program each one is.
+LOGINS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi"}
+NONE = "There is no model on this computer yet. Install Claude Code, Codex, OpenCode or Pi, start Ollama or LM Studio, or add an API key in settings."
+
+
+def agents():
+    """Other agents on this computer that speak the Agent Client Protocol, by name, with what starts them."""
+    return {name: command for name, command in settings.AGENTS.items() if shutil.which(command[0])}
+
+
+def picked(conf):
+    """The settings with "auto" replaced by the first model that is here. It stays "auto" when there is none.
+
+    An API key that lies around is never used without being chosen, because it costs money.
+    """
+    if conf["planner"] != "auto":
+        return conf
+    if name := next((n for n, program in LOGINS.items() if shutil.which(program)), None):
+        return {**conf, "planner": name}
+    if any(s["model"] for s in servers()):
+        return {**conf, "planner": "local"}
+    if other := next(iter(agents().values()), None):
+        return {**conf, "planner": "harness", "harness": {**conf["harness"], "command": other}}
+    return conf
+
+
 def make(conf, system):
+    conf = picked(conf)
     name = conf["planner"]
+    if name == "auto":
+        raise Trouble(NONE)
     return KINDS[name](name, conf[name], system)
 
 
@@ -683,6 +729,7 @@ def connect(conf, system):
 
 def available(conf):
     """The models this account offers, for the settings window."""
+    conf = picked(conf)
     if conf["planner"] == "claude":
         return ["haiku", "sonnet", "opus", "fable"]
     if conf["planner"] == "pi":

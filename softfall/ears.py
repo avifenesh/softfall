@@ -1,6 +1,7 @@
 """Hear on this machine: speech in, words out while they are still being said.
 
-Runs in the voice environment. Nothing is written to disk and nothing leaves the computer.
+Runs in the voice environment. Nothing is written to disk and nothing leaves the computer from here.
+With "keep" each finished sentence comes with its sound, so the brain can have another model read it again.
 """
 
 import json
@@ -17,6 +18,7 @@ import onnxruntime
 import sherpa_onnx as sherpa
 
 import settings
+import speech as reader
 from people import People
 from sound import RATE, frames
 from turn import Turn
@@ -47,7 +49,7 @@ def recorder(microphone):
     return out()
 
 
-def main(model, microphone, pause, threads, match, speaker, people, **_):
+def main(model, microphone, pause, threads, match, speaker, people, keep=False, **_):
     if not Path(model).is_dir():
         emit("error", text=f"There is no voice model {Path(model).name} on this machine. Click the orb to type.")
         return
@@ -115,8 +117,9 @@ def main(model, microphone, pause, threads, match, speaker, people, **_):
             if name == "" and speech:
                 name = people.who(np.concatenate(speech[1:]))
             over = turn.done(np.concatenate(speech)) if speech and text else None
+            more = {"sound": reader.sound(np.concatenate(speech))} if keep and speech and text and name != "" else {}  # a stranger's stays here
             talking, speech = False, []
-            emit("final", text=text, who=name, over=over)
+            emit("final", text=text, who=name, over=over, **more)
 
 
 if __name__ == "__main__":

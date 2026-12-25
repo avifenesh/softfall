@@ -22,15 +22,21 @@ import doctor
 import drop
 import models
 import settings
+import speech
 from planner import attempt
 
 here = Path(__file__).resolve().parent
 VOICE = Path.home() / ".local/share/softfall/voice/bin/python"
 PLANNERS = {
-    "claude": ("Claude", "your Claude Code login"), "codex": ("ChatGPT", "your Codex login"), "opencode": ("OpenCode", "its own login"),
-    "pi": ("Pi", "its own login"), "harness": ("Another agent", "any ACP command"), "openai": ("OpenAI API", "or a compatible one"),
-    "anthropic": ("Anthropic API", "or a compatible one"), "local": ("This machine", "a local server"),
+    "auto": ("Automatic", "the first one that is here"), "claude": ("Claude", "your Claude Code login"), "codex": ("ChatGPT", "your Codex login"), "opencode": ("OpenCode", "its own login"),
+    "pi": ("Pi", "its own login"), "local": ("Local model", "a server on this computer"), "harness": ("Another agent", "any that speaks ACP"),
+    "openai": ("OpenAI API", f"or {len(settings.APIS) - 1} services like it"), "anthropic": ("Anthropic API", f"or {len(settings.MESSAGES) - 1} services like it"),
 }
+SPEAKERS = {
+    "here": ("This computer", "nothing leaves it"), "codex": ("ChatGPT", "your Codex login"), "gemini": ("Google", "your Antigravity login"),
+    "openai": ("A speech service", "with a key, or your own server"), "harness": ("Another agent", "one that takes sound"),
+}
+ICONS = {"planner": "starred", "voice": "audio-input-microphone", "acting": "input-mouse", "you": "avatar-default", "orb": "display-brightness", "checkup": "object-select"}
 EFFORTS = {"": "Its default", "none": "Off", "off": "Off", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"}
 READ = "“The lake was calm this morning, and a thin mist lay over the water. Two boats drifted near the old pier, and somebody was whistling a song I half remembered.”"
 CSS = """
@@ -77,6 +83,12 @@ progressbar trough { background: @line@; border-radius: 9px; min-height: 5px; } 
 .spot:hover > box { background: @quiet@; } .spot:checked > box { background: @accent@; min-width: 14px; min-height: 14px; }
 .more { background: none; border: none; box-shadow: none; padding: 8px 0; margin-top: 18px; color: @quiet@; font-weight: 550; font-size: 13px; } .more:hover { color: @ink@; }
 .dot { border-radius: 99px; min-width: 9px; min-height: 9px; } .dot.good { background: @accent@; } .dot.bad { background: @warn@; } .dot.note { background: @quiet@; }
+.panel { background: @lift@; border-radius: 20px; padding: 20px 22px; margin-top: 20px; }
+.now { font-size: 20px; font-weight: 650; letter-spacing: -0.4px; }
+.tile.away .name { color: @quiet@; } .tile .dot { margin-top: 5px; }
+.link { background: none; border: none; box-shadow: none; padding: 4px 0; min-height: 0; color: @accent@; font-weight: 550; font-size: 13px; } .link:hover { text-decoration: underline; }
+.tab image { color: inherit; -gtk-icon-size: 16px; }
+.state { font-size: 12.5px; color: @quiet@; }
 .fix { background: @lift@; border-radius: 9px; padding: 7px 11px; font-size: 13px; }
 """
 DARK = {"ground": "#14151b", "rail": "#0f1015", "ink": "#eef0f5", "quiet": "#9399a8", "lift": "#1f212a", "line": "#2b2e39", "pop": "#1b1d25",
@@ -115,7 +127,7 @@ def background(work, done):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Softfall Settings", default_width=940, default_height=800)
+        super().__init__(application=app, title="Softfall Settings", default_width=1000, default_height=840)
         self.css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
         style = Adw.StyleManager.get_default()
@@ -136,9 +148,12 @@ class Window(Adw.ApplicationWindow):
         first = None
         for key, name, build in (("planner", "Model", self.planner), ("voice", "Listening", self.voice), ("acting", "Acting", self.acting), ("you", "You", self.you), ("orb", "Orb", self.look), ("checkup", "Checkup", self.checkup)):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["page"])
-            self.stack.add_named(Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True), key)
+            self.stack.add_named(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=780, tightening_threshold=700), hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True), key)
             build(page)
-            tab = Gtk.ToggleButton(child=Gtk.Label(label=name, xalign=0), css_classes=["tab"], group=first)
+            inside = Gtk.Box(spacing=11)
+            inside.append(Gtk.Image(icon_name=ICONS[key] + "-symbolic"))
+            inside.append(Gtk.Label(label=name, xalign=0))
+            tab = Gtk.ToggleButton(child=inside, css_classes=["tab"], group=first)
             first = first or tab
             tab.update_property([Gtk.AccessibleProperty.LABEL], [name])
             tab.connect("toggled", lambda t, key=key: t.get_active() and self.turn(key))
@@ -293,32 +308,106 @@ class Window(Adw.ApplicationWindow):
 
     # ---- pages
 
+    def tiles(self, page, options, now, chosen, here=lambda key: True, about=None, away=()):
+        """Choices as tiles, two in a row. here(key) says whether it can be used right away, away holds what is not installed."""
+        grid, first, out = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True, margin_top=12), None, {}
+        for i, (key, (name, line)) in enumerate(options.items()):
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
+            words.append(label(name, "name"))
+            line = label((about or {}).get(key) or line, "quiet")
+            line.set_ellipsize(3)
+            words.append(line)
+            both = Gtk.Box(spacing=10)
+            both.append(words)
+            dot = Gtk.Box(css_classes=["dot", "good"], valign=Gtk.Align.START, visible=here(key), tooltip_text="Ready to use")
+            both.append(dot)
+            tile = Gtk.ToggleButton(child=both, css_classes=["tile"] + ["away"] * (key in away), active=key == now)
+            if first:
+                tile.set_group(first)
+            first = first or tile
+            tile.key, tile.line, tile.dot = key, line, dot
+            tile.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            tile.connect("toggled", lambda t: t.get_active() and chosen(t.key))
+            grid.attach(tile, i % 2, i // 2, 1, 1)
+            out[key] = tile
+        page.append(grid)
+        return out
+
     def planner(self, page):
         page.append(label("Model", "title"))
         page.append(label("Plain commands never need one. Everything longer goes to the model you pick here.", "quiet", wrap=True))
-        grid = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True, margin_top=20)
+        self.card = Gtk.Box(spacing=18, css_classes=["panel"])
+        page.append(self.card)
+        here, others = doctor.installed(), list(models.agents())
+        keys = settings.found_keys()
+        about = {k: "not installed" for k, there in here.items() if not there} | ({"harness": f"{', '.join(others[:2])}{f' and {len(others) - 2} more' if len(others) > 2 else ''}"} if others else {})
+        about |= {table: f"your {next(v for _, t, v in keys if t == table)} is here" for table in ("openai", "anthropic") if any(t == table for _, t, _ in keys)}
+        ready = {**here, "auto": True, "harness": bool(others), "local": False, "openai": False, "anthropic": False}
+        near = {k: v for k, v in PLANNERS.items() if k not in ("openai", "anthropic")}
+        near = dict(sorted(near.items(), key=lambda x: x[0] in here and not here[x[0]]))  # what is not installed comes last
+        page.append(label("On this computer", "group"))
+        self.choices = self.tiles(page, near, self.conf["planner"], self.took, ready.get, about, [k for k, there in here.items() if not there])
+        page.append(label("With an API key", "group"))
+        far = self.tiles(page, {k: PLANNERS[k] for k in ("openai", "anthropic")}, self.conf["planner"], self.took, ready.get, about)
+        for tile in far.values():
+            tile.set_group(self.choices["auto"])
+        self.choices |= far
+        self.choices[self.conf["planner"]].set_active(True)
         self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        first, here_ = None, doctor.installed()
-        for i, (key, (name, about)) in enumerate(PLANNERS.items()):
-            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-            words.append(label(name, "name"))
-            words.append(label(about if here_.get(key, True) else "not installed here", "quiet"))
-            tile = Gtk.ToggleButton(child=words, css_classes=["tile"], group=first, active=key == self.conf["planner"])
-            first = first or tile
-            tile.update_property([Gtk.AccessibleProperty.LABEL], [name])
-            tile.connect("toggled", lambda t, key=key: t.get_active() and (self.save("planner", key), self.detail(key)))
-            grid.attach(tile, i % 2, i // 2, 1, 1)
-        page.append(grid)
         page.append(self.details)
         self.detail(self.conf["planner"])
+        self.inuse()
+        background(models.servers, self.servers_found)
         page.append(label("The small model in front", "group"))
         page.append(label("It reads your words first and says whether there is anything to do. Only then is the model above asked, which costs far more.", "quiet", wrap=True))
-        use = self.choice("decider.use", [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model"), *((k, n) for k, (n, _) in PLANNERS.items())])
+        use = self.choice("decider.use", [("same", "The cheapest there"), ("off", "None, always ask"), ("systemone", "A decision model"), *((k, n) for k, (n, _) in PLANNERS.items() if k != "auto")])
         self.row(page, "Which one", "The cheapest model of the same account, unless you choose another", use)
         self.gate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         page.append(self.gate)
         use.connect("notify::selected", lambda *_: self.gatekeeper())
         self.gatekeeper()
+
+    def took(self, key):
+        if key != self.conf["planner"]:
+            self.save("planner", key)
+        self.detail(key)
+        self.inuse()
+
+    def servers_found(self, found):
+        """Say on the tile what runs here, once that is known."""
+        self.servers = found if isinstance(found, list) else []
+        tile, best = self.choices["local"], next((s for s in self.servers if s["model"]), None)
+        if best:
+            tile.line.set_label(f"{best['name']}, {best['model']}")
+            tile.dot.set_visible(True)
+        elif asleep := models.asleep(self.servers):
+            tile.line.set_label(f"{asleep[0]['name']} is here, but not running")
+
+    def inuse(self):
+        """The model that answers now, and whether it can."""
+        box, conf = self.card, self.conf
+        self.asked_for = mine = object()
+
+        def show(out):
+            if mine is not self.asked_for:
+                return  # another one was chosen meanwhile
+            while child := box.get_first_child():
+                box.remove(child)
+            bad = isinstance(out, Exception) or not out["well"]
+            face = Gtk.DrawingArea(content_width=56, content_height=56, valign=Gtk.Align.CENTER)
+            face.set_draw_func(lambda _, cr, w, h: drop.paint(cr, w / 2, h / 2, 15, drop.colors("hold" if bad else "done")))
+            box.append(face)
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=Gtk.Align.CENTER)
+            words.append(label("Model" if isinstance(out, Exception) else out["name"], "now", wrap=True))
+            said = label(str(out) if isinstance(out, Exception) else out["text"], "warn" if bad else "quiet", wrap=True)
+            words.append(said)
+            box.append(words)
+            if not bad:
+                test = Gtk.Button(label="Try it", css_classes=["plain", "main"], valign=Gtk.Align.CENTER)
+                test.connect("clicked", lambda _: self.tried(test, said, "Asking it to open the calculator…", lambda: attempt(self.conf)))
+                box.append(test)
+
+        background(lambda: doctor.inuse(conf), show)
 
     def gatekeeper(self):
         box, use = self.gate, self.conf["decider"]["use"]
@@ -344,59 +433,88 @@ class Window(Adw.ApplicationWindow):
         return {"planner": name, name: mine}
 
     def detail(self, key):
+        """What there is to set about the chosen one."""
         box = self.details
         while child := box.get_first_child():
             box.remove(child)
+        if key == "auto":
+            return
         box.append(label(PLANNERS[key][0], "group"))
-        box.append(label(settings.WHERE[key], "quiet", wrap=True))
-        conf = self.conf[key]
+        if key in doctor.AGENTS and not doctor.installed()[key]:
+            get = Gtk.LinkButton(uri=doctor.AGENTS[key][2], label=f"Get {doctor.AGENTS[key][1]}", css_classes=["link"], halign=Gtk.Align.START)
+            box.append(get)
         if key == "harness":
-            self.row(box, "Command", "What starts the agent in ACP mode", self.entry(f"{key}.command", "qwen --acp", shlex.split, shlex.join))
+            self.agents(box, "harness.command", lambda: self.took("harness"))
         if key == "local":
             tiles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14)
             box.append(tiles)
             self.find(tiles)
-        if "url" in conf:
-            urls = [*settings.APIS.values()]
-            service = Gtk.DropDown.new_from_strings([*settings.APIS, "Another address"])
-
-            def shown():
-                now = self.conf[key]
-                service.set_selected(urls.index(now["url"]) if now["url"] in urls else len(urls))
-                address.set_text(now["url"])
-                fields[0].set_text(now["model"])
-                if key == "local":
-                    self.find(tiles)
-
-            def chosen(d, _):
-                if d.get_selected() == len(urls):
-                    address.grab_focus()
-                else:
-                    self.move(key, urls[d.get_selected()])
-                    shown()
-
-            def typed(name, url):
-                if key == "anthropic":
-                    self.save(name, url)
-                elif self.move(key, url):
-                    service.handler_block(watch)
-                    shown()
-                    service.handler_unblock(watch)
-
-            address = self.entry(f"{key}.url", "Found by itself" if key == "local" else "https://", write=typed)
-            if key == "openai":
-                service.set_size_request(210, -1)
-                self.row(box, "Service", "Each has its own key and its own models", service)
-            service.set_selected(urls.index(conf["url"]) if conf["url"] in urls else len(urls))
-            watch = service.connect("notify::selected", chosen)
-            self.row(box, "Address", "Empty means the server that runs here" if key == "local" else "", address)
-            self.secret(box, lambda: self.conf[key])
-        hint = "The one it has loaded" if key == "local" else "Choose one" if "url" in conf else "Its own quick model"
+        hint = "The one it has loaded" if key == "local" else "Choose one" if "url" in self.conf[key] else "Its own quick model"
         model = self.pick(f"{key}.model", hint, lambda: {**self.conf, "planner": key})
-        fields = list(model)
+        if "url" in self.conf[key]:
+            self.service(box, key, {"openai": settings.APIS, "anthropic": settings.MESSAGES}.get(key, {}), list(model)[0], (lambda: self.find(tiles)) if key == "local" else self.inuse)
         self.row(box, "Model", "Small models answer faster", model)
         self.row(box, "Thinking", "More is slower", self.effort(f"{key}.effort", key))
-        self.trial(box, "Asking it to open the calculator…", lambda: attempt(self.conf))
+
+    def agents(self, box, name, then):
+        """The agents that are here, one click each, and a field for any other command."""
+        there = models.agents()
+        entry = self.entry(name, "qwen --acp", shlex.split, shlex.join, write=lambda n, v: (self.save(n, v), then()))
+        if there:
+            now = next((n for n, c in there.items() if c == self.value(name)), None)
+
+            def chosen(key):
+                if there[key] != self.value(name):
+                    self.save(name, there[key])
+                    entry.set_text(shlex.join(there[key]))
+                    self.inuse()
+
+            tiles = self.tiles(box, {n: (n, shlex.join(c)) for n, c in there.items()}, now, chosen)
+            if not now and not self.value(name):
+                next(iter(tiles.values())).set_active(True)
+        self.row(box, "Command", "What starts the agent in ACP mode", entry)
+
+    def service(self, box, key, known, field, then=lambda: None):
+        """Which service, at which address, with which key. field holds the model, which belongs to the service."""
+        urls = [*known.values()]
+        service = Gtk.DropDown.new_from_strings([*known, "Another address"])
+        aside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+        def shown():
+            now = self.conf[key]
+            service.set_selected(urls.index(now["url"]) if now["url"] in urls else len(urls))
+            address.set_text(now["url"])
+            field.set_text(now["model"])
+            keys()
+            then()
+
+        def chosen(d, _):
+            if d.get_selected() == len(urls):
+                address.grab_focus()
+            else:
+                self.move(key, urls[d.get_selected()])
+                shown()
+
+        def typed(_, url):
+            if self.move(key, url):
+                service.handler_block(watch)
+                shown()
+                service.handler_unblock(watch)
+
+        def keys():
+            while child := aside.get_first_child():
+                aside.remove(child)
+            self.secret(aside, lambda: self.conf[key], then)
+
+        address = self.entry(f"{key}.url", "Found by itself" if key == "local" else "https://", write=typed)
+        if known:
+            service.set_size_request(210, -1)
+            self.row(box, "Service", "Each has its own key and its own models", service)
+        service.set_selected(urls.index(self.conf[key]["url"]) if self.conf[key]["url"] in urls else len(urls))
+        watch = service.connect("notify::selected", chosen)
+        self.row(box, "Address", "Empty means the server that runs here" if key == "local" else "", address)
+        box.append(aside)
+        keys()
 
     def move(self, key, url):
         """Another server. True when it could be saved."""
@@ -430,12 +548,12 @@ class Window(Adw.ApplicationWindow):
                 tile = Gtk.ToggleButton(child=words, css_classes=["tile"], group=first, active=url == now)
                 first = first or tile
                 tile.update_property([Gtk.AccessibleProperty.LABEL], [name])
-                tile.connect("toggled", lambda t, url=url: t.get_active() and self.move("local", url) and GLib.idle_add(self.detail, "local") and None)
+                tile.connect("toggled", lambda t, url=url: t.get_active() and self.move("local", url) and GLib.idle_add(self.took, "local") and None)
                 grid.attach(tile, i % 2, i // 2, 1, 1)
             if self.servers:
                 box.append(grid)
             else:
-                box.append(label("No model server runs on this machine. Start Ollama, LM Studio, llama-server, vLLM or SGLang, then look again.", "warn", wrap=True))
+                box.append(label(f"{asleep[0]['name']} is installed but does not run. Start it: {asleep[0]['start']}" if (asleep := models.asleep([])) else "No model server runs on this computer. Start Ollama, LM Studio, llama-server, vLLM or SGLang, then look again.", "warn", wrap=True))
             more = Gtk.Button(label="Look again", css_classes=["plain"], halign=Gtk.Align.START)
             more.connect("clicked", lambda _: self.find(box, True))
             box.append(more)
@@ -450,59 +568,81 @@ class Window(Adw.ApplicationWindow):
     def effort(self, name, kind):
         return self.choice(name, [("", EFFORTS[""]), *((e, EFFORTS[e]) for e in settings.EFFORTS[kind])])
 
-    def secret(self, box, conf):
-        """A key for the address in conf(), which is read when the key is saved."""
-        secret = Gtk.PasswordEntry(placeholder_text="Paste it here", width_request=212, show_peek_icon=True)
+    def secret(self, box, conf, then=lambda: None):
+        """The key for the address in conf(): whether there is one, where to get one, and a field for it. The key itself is never shown."""
+        secret = Gtk.PasswordEntry(placeholder_text="Paste it here", width_request=190, show_peek_icon=True)
         keep = Gtk.Button(label="Save", css_classes=["plain"])
+        gone = Gtk.Button(label="Remove", css_classes=["plain"], visible=False)
         both = Gtk.Box(spacing=8)
-        both.append(secret)
-        both.append(keep)
-        self.row(box, "Key", "Goes into your keyring, never into the settings file. A local server needs none.", both)
+        for part in (secret, keep, gone):
+            both.append(part)
+        row = self.row(box, "Key", "Looking for one …", both)
+        words = row.get_first_child()
+        said = words.get_last_child()
+        get = Gtk.LinkButton(uri="https://", label="Get a key", css_classes=["link"], halign=Gtk.Align.START, visible=False)
+        words.append(get)
+
+        def show(now):
+            if isinstance(now, Exception):
+                said.set_label(str(now))
+                return
+            there, where = now["there"], now["where"]
+            said.set_css_classes(["good" if there else "quiet"])
+            said.set_label(("✓  One is in your keyring" if where == "keyring" else f"✓  From {'your command' if where == 'key_cmd' else where}") if there else "Goes into your keyring, never into the settings file." + ("" if now["page"] else " A local server needs none."))
+            gone.set_visible(there and where == "keyring")
+            get.set_visible(bool(now["page"]) and not there)
+            get.set_uri(now["page"] or "https://")
+
+        def again(ok=True):
+            keep.set_label("Save" if ok is True else "Not saved")
+            background(lambda: settings.about_key(conf()), show)
+            then()
 
         def store(*_):
             text = secret.get_text().strip()
             if text:
                 secret.set_text("")
-                background(lambda: settings.save_key(conf(), text), lambda ok: keep.set_label("Saved" if ok is True else "Not saved"))
+                background(lambda: settings.save_key(conf(), text), again)
 
         keep.connect("clicked", store)
         secret.connect("activate", store)
+        gone.connect("clicked", lambda _: background(lambda: settings.drop_key(conf()), again))
+        background(lambda: settings.about_key(conf()), show)
 
     def trial(self, box, asking, attempt):
-        test = Gtk.Button(label="Try it", css_classes=["plain", "main"], halign=Gtk.Align.START)
+        test = Gtk.Button(label="Try it", css_classes=["plain"], halign=Gtk.Align.START)
         said = label("", "quiet", wrap=True)
         line = Gtk.Box(spacing=16, margin_top=20)
         line.append(test)
         line.append(said)
         box.append(line)
+        test.connect("clicked", lambda _: self.tried(test, said, asking, attempt))
 
-        def go(_):
-            test.set_sensitive(False)
-            said.set_css_classes(["quiet"])
-            said.set_label(asking)
+    def tried(self, test, said, asking, attempt):
+        test.set_sensitive(False)
+        said.set_css_classes(["quiet"])
+        said.set_label(asking)
 
-            def show(out):
-                bad = isinstance(out, Exception)
-                said.set_css_classes(["warn" if bad else "good"])
-                said.set_label(str(out) if bad else f"✓  {out}")
-                test.set_sensitive(True)
+        def show(out):
+            bad = isinstance(out, Exception)
+            said.set_css_classes(["warn" if bad else "good"])
+            said.set_label(str(out) if bad else f"✓  {out}")
+            test.set_sensitive(True)
 
-            background(attempt, show)
+        background(attempt, show)
 
-        test.connect("clicked", go)
-
-    def pick(self, name, hint, conf):
+    def pick(self, name, hint, conf, names=models.available):
         """A field for a model, and the list to pick it from. conf() has the account it belongs to as its planner."""
         entry = self.entry(name, hint, width=250)
         button = Gtk.MenuButton(label="Browse")
         button.get_first_child().add_css_class("plain")
-        button.set_popover(self.browse(name, entry, conf))
+        button.set_popover(self.browse(name, entry, conf, names))
         both = Gtk.Box(spacing=8)
         both.append(entry)
         both.append(button)
         return both
 
-    def browse(self, name, entry, conf):
+    def browse(self, name, entry, conf, names=models.available):
         found = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         search = Gtk.SearchEntry(placeholder_text="Search")
         note = label("Loading…", "quiet")
@@ -532,7 +672,7 @@ class Window(Adw.ApplicationWindow):
                 found.remove(row)
             note.set_label("Loading…")
             note.set_visible(True)
-            background(lambda: models.available(conf()), show)
+            background(lambda: names(conf()), show)
 
         found.connect("row-activated", chosen)
         pop.connect("map", load)
@@ -540,56 +680,89 @@ class Window(Adw.ApplicationWindow):
 
     def voice(self, page):
         page.append(label("Listening", "title"))
-        page.append(label("Speech is always recognized on this machine. The microphone is on only while the orb is open.", "quiet", wrap=True))
+        page.append(label("The microphone is on only while the orb is open, and a model on this computer always hears first.", "quiet", wrap=True))
+        page.append(label("Who writes down what you say", "group"))
+        able = {"here": True, "codex": bool(shutil.which("codex")), "gemini": bool(shutil.which("agy")), "openai": False, "harness": False}
+        about = {k: "not installed" for k in ("codex", "gemini") if not able[k]}
+        self.speakers = self.tiles(page, SPEAKERS, self.conf["speech"]["use"], self.speaks, able.get, about, about)
+        self.speech = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.append(self.speech)
+        self.hear(page)
+        self.speaker(self.conf["speech"]["use"])
+        self.row(page, "Microphone", "", self.choice("voice.microphone", [("", "System default"), *doctor.microphones()]))
         page.append(label("Who and when", "group"))
         self.row(page, "Answer to", "Softfall drops everything else before a model sees it, except right after a request", self.choice("voice.attention", [("smart", "Requests"), ("name", "“Softfall …” only"), ("all", "Every word")]))
         self.people = Gtk.Box(spacing=8)
-        self.row(page, "Voices it knows", "Once it knows one, it ignores strangers. Voice prints stay on this machine.", self.people)
+        self.row(page, "Voices it knows", "Once it knows one, it ignores strangers. Voice prints stay on this computer.", self.people)
         self.lesson = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False, margin_top=14, margin_bottom=14)
         page.append(self.lesson)
         self.show_people()
-        page.append(label("Recognition", "group"))
-        self.row(page, "Microphone", "", self.choice("voice.microphone", [("", "System default"), *doctor.microphones()]))
-        self.hear(page)
-        self.row(page, "Speech model", "", self.choice("voice.model", [(n, n) for n in settings.speech()]))
         page.append(label("Timing", "group"))
         self.row(page, "Stay with you after a request", "Until then everything you say goes straight to the model, as if you had said “Softfall”", self.scale("voice.follow", 0, 300, 10, "s", "Off"))
         self.row(page, "Pause that ends a sentence", "Shorter answers sooner, longer lets you think", self.scale("voice.pause", 0.2, 1.5, 0.05, "s"))
         self.row(page, "Pause while I dictate", "Time to think in a long text. Twice that in mid-sentence, half of it in other requests", self.scale("voice.write_pause", 0, 5, 0.1, "s"))
         fine = self.fold(page)
         self.row(fine, "How alike a voice must sound", "From 0 to 1. Higher keeps more strangers out and may miss you", self.scale("voice.match", 0.1, 0.6, 0.01))
-        self.row(fine, "Processor threads", "For speech recognition", self.scale("voice.threads", 1, 16, 1))
+        self.row(fine, "Processor threads", "For speech recognition on this computer", self.scale("voice.threads", 1, 16, 1))
+
+    def speaks(self, key):
+        if key != self.conf["speech"]["use"]:
+            self.save("speech.use", key)
+            if self.value("speech.model"):
+                self.save("speech.model", "")  # it was a name of the other one
+        self.speaker(key)
+
+    def speaker(self, key):
+        box = self.speech
+        while child := box.get_first_child():
+            box.remove(child)
+        box.append(label(settings.HEARD[key], "quiet", wrap=True))
+        box.get_first_child().set_margin_top(12)
+        self.row(box, "Model on this computer", "It shows your words while you talk", self.choice("voice.model", [(n, n) for n in settings.speech()]))
+        if key == "here":
+            return
+        if key == "harness":
+            self.agents(box, "speech.command", lambda: None)
+        model = self.pick("speech.model", "A good one of that account" if key != "openai" else speech.model({**self.conf["speech"], "model": ""}) or "Choose one", lambda: self.conf, speech.offered)
+        if key == "openai":
+            self.service(box, "speech", {n: url for n, (url, _) in settings.SPEECHES.items()}, list(model)[0])
+        self.row(box, "Its model", "", model)
+        self.row(box, "Language", "Such as en or de. Empty means it finds out", self.entry("speech.language", "any", width=120))
+        self.row(box, "Wait for it", "After that the words this computer heard count", self.scale("speech.wait", 1, 30, 0.5, "s"))
 
     def hear(self, page):
-        """A moment of the microphone, to see that it is the right one."""
+        """One sentence through the microphone, and what each model made of it."""
         bar = Gtk.ProgressBar(width_request=190, valign=Gtk.Align.CENTER)
-        button = Gtk.Button(label="Test", css_classes=["plain"])
+        button = Gtk.Button(label="Test", css_classes=["plain", "main"])
         both = Gtk.Box(spacing=14)
         both.append(bar)
         both.append(button)
-        row = self.row(page, "Is it hearing me?", "Press Test and say something. Nothing is kept", both)
+        first = "Press Test and say a sentence. Nothing is kept"
+        row = self.row(page, "Is it hearing me?", first, both)
         said = row.get_first_child().get_last_child()
 
-        def listen():
-            most = 0
-            with subprocess.Popen([VOICE, here / "sound.py", self.conf["voice"]["microphone"]], stdout=subprocess.PIPE, text=True) as run:
-                for step in run.stdout:
-                    now = json.loads(step)["done"]
-                    most = max(most, now)
-                    GLib.idle_add(bar.set_fraction, now)
-            if run.returncode:
-                raise models.Trouble("It gives no sound. Choose another one, or see Checkup.")
-            return most
+        def follow(kind, value):
+            if kind == "level":
+                GLib.idle_add(bar.set_fraction, value)
+            else:
+                text = {"ready": "Say something …", "partial": f"“{value}”", "asking": f"“{value}”\nAsking the other one …"}[kind]
+                GLib.idle_add(said.set_label, text)
 
-        def done(most):
+        def done(out):
             bar.set_fraction(0)
             button.set_sensitive(True)
-            said.set_label(str(most) if isinstance(most, Exception) else "It hears you." if most > 0.45 else "That was very quiet. Is it the right microphone?")
+            if isinstance(out, Exception):
+                said.set_label(str(out))
+            elif self.conf["speech"]["use"] == "here":
+                said.set_label(f"“{out['here']}”")
+            else:
+                there = f"“{out['there']}”, after {out['took']:.1f} s" if out["there"] else out["why"] or "It heard nothing."
+                said.set_label(f"This computer: “{out['here']}”\n{SPEAKERS[self.conf['speech']['use']][0]}: {there}")
 
         def go(_):
             button.set_sensitive(False)
-            said.set_label("Say something …")
-            background(listen, done)
+            said.set_label("One moment …")
+            background(lambda: speech.trial(settings.load(), follow), done)
 
         button.connect("clicked", go)
 
@@ -739,7 +912,7 @@ class Window(Adw.ApplicationWindow):
         self.found = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=14)
         page.append(self.found)
         page.append(label("The settings file", "group"))
-        page.append(label(f"Everything here is in {str(settings.path).replace(str(Path.home()), '~')}. You can edit it yourself, and an open orb follows at once.", "quiet", wrap=True))
+        page.append(label(f"Everything here is in {str(settings.path).replace(str(Path.home()), '~')}. You can edit it yourself, and an open orb follows at once. A new file says at every line what it does.", "quiet", wrap=True))
         edit = Gtk.Button(label="Open the file", css_classes=["plain"])
         again = Gtk.Button(label="Start over", css_classes=["plain"])
         line = Gtk.Box(spacing=8, margin_top=14)
@@ -750,9 +923,7 @@ class Window(Adw.ApplicationWindow):
         page.get_last_child().set_margin_top(26)
 
         def show(_):
-            settings.path.parent.mkdir(parents=True, exist_ok=True)
-            settings.path.touch()
-            Gtk.FileLauncher.new(Gio.File.new_for_path(str(settings.path))).launch(self, None, None)
+            Gtk.FileLauncher.new(Gio.File.new_for_path(str(settings.make()))).launch(self, None, None)
 
         def reset(b):
             if b.get_label() == "Start over":
@@ -794,9 +965,29 @@ class Window(Adw.ApplicationWindow):
             self.found.append(label("Looking …", "quiet"))
         background(doctor.checks, show)
 
+    def lights(self):
+        """Its colors as they move on screen, with what each one says."""
+        line = Gtk.Box(css_classes=["panel"], homogeneous=True)
+        moves = Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        for state, name, more in (("listening", "Listening", {}), ("listening", "Hearing you", {"loud": 1}), ("thinking", "Thinking", {}), ("listening", "Acting", {"sharp": 1.0}), ("done", "Done", {}), ("hold", "Waits for you", {})):
+            def draw(_, cr, w, h, state=state, more=more):
+                t = time.monotonic() % 1000 if moves else 0
+                loud = 0.35 + 0.3 * math.sin(t * 5) * math.sin(t * 1.3) if "loud" in more else 0
+                drop.paint(cr, w / 2 - 7 * more.get("sharp", 0), h / 2 - 10 * more.get("sharp", 0), 13, drop.colors(state), level=loud, sharp=more.get("sharp", 0.0), t=t)
+
+            face = Gtk.DrawingArea(content_width=70, content_height=64)
+            face.set_draw_func(draw)
+            face.add_tick_callback(lambda w, _: w.queue_draw() or GLib.SOURCE_CONTINUE)
+            one = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            one.append(face)
+            one.append(Gtk.Label(label=name, css_classes=["state"]))
+            line.append(one)
+        return line
+
     def look(self, page):
         page.append(label("Orb", "title"))
-        page.append(label("Where it sits and what it shows.", "quiet"))
+        page.append(label("A drop of light that says with its color what goes on, and turns into a cursor when it acts.", "quiet", wrap=True))
+        page.append(self.lights())
         page.append(label("Look", "group"))
         follows = "GNOME" in os.getenv("XDG_CURRENT_DESKTOP", "") or os.getenv("XDG_SESSION_TYPE") == "x11"
         self.row(page, "Place", "It rests beside your pointer, or at a fixed place on your screen" if follows else "This desktop does not tell where the pointer is. Beside the pointer means the top here", self.place())

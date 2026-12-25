@@ -7,6 +7,7 @@ import http.client
 import os
 import platform
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -327,8 +328,8 @@ def choose():
     found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there]
     if server := next((s for s in models.servers() if s["model"]), None):
         found.append(("local", f"{server['model']} in {server['name']}, on this machine"))
-    if not found or [name for name, _ in found] == ["claude"]:
-        return  # the checkup says what to do without one
+    if len(found) < 2:
+        return  # it takes the one that is here, and the checkup says what to do without any
     say("Which model works out your requests? Softfall settings can change it later.\n")
     for i, (name, title) in enumerate(found, 1):
         say(f"  {i}  {title}. {'Nothing leaves this machine.' if name == 'local' else settings.WHERE[name]}")
@@ -395,6 +396,18 @@ def window(args):
     os.execv("/usr/bin/python3", ["/usr/bin/python3", str(live() / "softfall/window.py")])
 
 
+def config(args):
+    """Print the settings file with everything explained, or open one's own in the editor."""
+    if not args.edit:
+        print(settings.template(), end="")
+        return 0
+    editor = os.getenv("VISUAL") or os.getenv("EDITOR")
+    if not editor:
+        print(settings.make())
+        return 0
+    return subprocess.run([*shlex.split(editor), str(settings.make())], check=False).returncode
+
+
 def serve(args):
     os.execv(sys.executable, [sys.executable, str(here / "mcp.py")])
 
@@ -438,12 +451,14 @@ def main():
     top.add_argument("--version", action="version", version=f"softfall {settings.VERSION}")
     subs = top.add_subparsers(metavar="command")
     for name, run, about in (("open", start, "open or close the orb"), ("setup", setup, "download what Softfall needs, link it into the desktop, and check it"), ("settings", window, "open the settings"),
-                             ("doctor", lambda _: doctor.main(), "say what works and what to do about the rest"), ("mcp", serve, "let another agent ask Softfall, as an MCP server on stdio"),
+                             ("doctor", lambda _: doctor.main(), "say what works and what to do about the rest"), ("config", config, "print every setting with what it does and its default"), ("mcp", serve, "let another agent ask Softfall, as an MCP server on stdio"),
                              ("uninstall", uninstall, "remove what setup brought")):
         sub = subs.add_parser(name, help=about, description=about.capitalize() + ".")
         sub.set_defaults(run=run)
         if name == "setup" and settings.MAC:
             sub.add_argument("--no-app", action="store_true", help="only the speech programs and models")
+        if name == "config":
+            sub.add_argument("--edit", action="store_true", help="open your settings file in $EDITOR, or print where it is")
         if name == "uninstall":
             sub.add_argument("--all", action="store_true", help="also your settings, voices and what it remembers")
     args = top.parse_args()

@@ -1,8 +1,9 @@
 """Everything that can be changed, in one TOML file. The settings window writes the same file.
 
-Speech recognition always runs on this machine, so [voice] offers local models only.
+A model on this machine always hears first. [speech] can name another one that reads a finished sentence again.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -50,7 +51,7 @@ os.environ["PATH"] = ":".join(dict.fromkeys([f"{Path.home()}/.local/bin", *["/op
 
 # An empty model means a quick one of that account.
 DEFAULTS = {
-    "planner": "claude",
+    "planner": "auto",
     "claude": {"command": [], "model": "", "effort": "low"},
     "codex": {"model": "", "effort": "low"},
     "opencode": {"model": "", "effort": ""},
@@ -66,18 +67,61 @@ DEFAULTS = {
     # Says pass or hold before the planner is asked. "same" is the cheapest model of the planner's
     # account, "systemone" a decision model behind a /v1/systemone address. "off" asks the planner every time.
     "decider": {"use": "same", "command": [], "url": "", "model": "", "effort": "", "key_env": "", "key_cmd": [], "extra": {}},
+    # Reads a finished sentence once more, after the model on this machine heard it. "here" leaves it at that.
+    "speech": {"use": "here", "command": [], "url": "https://api.openai.com/v1", "model": "", "language": "", "wait": 4.0, "key_env": "", "key_cmd": []},
     "voice": {"model": next((v for v in heard if v.startswith("parakeet")), heard[0] if heard else "phonon-2"), "microphone": "", "pause": 0.55, "write_pause": 1.5, "threads": 6, "attention": "smart", "follow": 60.0, "match": 0.25},
     "behavior": {"see": True, "start_early": True, "ask": True, "safe_word": "", "ask_words": [], "ask_for": 8.0, "hold": 3.0, "yield_for": 0.9, "hold_words": [], "accept_requests": False, "pace": "balanced", "instructions": "", "watch_for": 60.0},
     "orb": {"position": "pointer", "captions": True},
 }
 PLANNERS = ("claude", "codex", "opencode", "pi", "harness", "openai", "anthropic", "local")
-# Services that speak the OpenAI API, for the settings windows. Any other address works too.
+# Services by the API they speak, for the settings windows. Any other address works too.
 APIS = {
     "OpenAI": "https://api.openai.com/v1", "OpenRouter": "https://openrouter.ai/api/v1", "Google Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "Groq": "https://api.groq.com/openai/v1", "Mistral": "https://api.mistral.ai/v1", "xAI": "https://api.x.ai/v1", "DeepSeek": "https://api.deepseek.com/v1",
     "Cerebras": "https://api.cerebras.ai/v1", "Together": "https://api.together.ai/v1", "Fireworks": "https://api.fireworks.ai/inference/v1",
+    "Z.ai": "https://api.z.ai/api/paas/v4", "Kimi": "https://api.moonshot.ai/v1", "Qwen": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "MiniMax": "https://api.minimax.io/v1",
+    "Hugging Face": "https://router.huggingface.co/v1", "NVIDIA": "https://integrate.api.nvidia.com/v1", "SambaNova": "https://api.sambanova.ai/v1",
+    "Nebius": "https://api.tokenfactory.nebius.com/v1", "Vercel": "https://ai-gateway.vercel.sh/v1", "Ollama Cloud": "https://ollama.com/v1",
+}
+MESSAGES = {  # the same for the Anthropic API
+    "Anthropic": "https://api.anthropic.com/v1", "Z.ai": "https://api.z.ai/api/anthropic/v1", "DeepSeek": "https://api.deepseek.com/anthropic/v1", "Kimi": "https://api.moonshot.ai/anthropic/v1",
+    "MiniMax": "https://api.minimax.io/anthropic/v1", "OpenRouter": "https://openrouter.ai/api/v1", "Qwen": "https://dashscope-intl.aliyuncs.com/apps/anthropic/v1",
+}
+SPEECHES = {  # and for speech, with a model to begin with
+    "OpenAI": ("https://api.openai.com/v1", "gpt-transcribe"), "Groq": ("https://api.groq.com/openai/v1", "whisper-large-v3-turbo"), "Mistral": ("https://api.mistral.ai/v1", "voxtral-mini-transcribe-3-1"),
+    "Together": ("https://api.together.ai/v1", "openai/whisper-large-v3"), "DeepInfra": ("https://api.deepinfra.com/v1/openai", "openai/whisper-large-v3"), "OpenRouter": ("https://openrouter.ai/api/v1", ""),
+}
+KEYS = {  # by host: the variable its own guide names, and the page that makes a key
+    "api.openai.com": ("OPENAI_API_KEY", "https://platform.openai.com/api-keys"), "openrouter.ai": ("OPENROUTER_API_KEY", "https://openrouter.ai/keys"),
+    "generativelanguage.googleapis.com": ("GEMINI_API_KEY", "https://aistudio.google.com/apikey"), "api.groq.com": ("GROQ_API_KEY", "https://console.groq.com/keys"),
+    "api.mistral.ai": ("MISTRAL_API_KEY", "https://console.mistral.ai/api-keys"), "api.x.ai": ("XAI_API_KEY", "https://console.x.ai/team/default/api-keys"),
+    "api.deepseek.com": ("DEEPSEEK_API_KEY", "https://platform.deepseek.com/api_keys"), "api.cerebras.ai": ("CEREBRAS_API_KEY", "https://cloud.cerebras.ai"),
+    "api.together.ai": ("TOGETHER_API_KEY", "https://api.together.ai/settings/projects/~current/api-keys"), "api.fireworks.ai": ("FIREWORKS_API_KEY", "https://app.fireworks.ai/settings/users/api-keys"),
+    "api.z.ai": ("ZAI_API_KEY", "https://z.ai/manage-apikey/apikey-list"), "api.moonshot.ai": ("MOONSHOT_API_KEY", "https://platform.kimi.ai/console/api-keys"),
+    "dashscope-intl.aliyuncs.com": ("DASHSCOPE_API_KEY", "https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key"),
+    "api.minimax.io": ("MINIMAX_API_KEY", "https://platform.minimax.io/user-center/basic-information/interface-key"), "router.huggingface.co": ("HF_TOKEN", "https://huggingface.co/settings/tokens"),
+    "integrate.api.nvidia.com": ("NVIDIA_API_KEY", "https://build.nvidia.com/settings"), "api.sambanova.ai": ("SAMBANOVA_API_KEY", "https://cloud.sambanova.ai/apis"),
+    "api.tokenfactory.nebius.com": ("NEBIUS_API_KEY", "https://tokenfactory.nebius.com/project/api-keys"), "ai-gateway.vercel.sh": ("AI_GATEWAY_API_KEY", "https://vercel.com/docs/ai-gateway"),
+    "ollama.com": ("OLLAMA_API_KEY", "https://ollama.com/settings/keys"), "api.anthropic.com": ("ANTHROPIC_API_KEY", "https://platform.claude.com/keys/api-keys"),
+    "api.deepinfra.com": ("DEEPINFRA_API_KEY", "https://deepinfra.com/dash/api_keys"),
+}
+# Agents that speak the Agent Client Protocol by themselves, and how each is started.
+AGENTS = {
+    "Antigravity": ["agy", "acp"], "Qwen Code": ["qwen", "--acp"], "GitHub Copilot": ["copilot", "--acp"], "Gemini CLI": ["gemini", "--acp"], "Kimi Code": ["kimi", "acp"], "Goose": ["goose", "acp"],
+    "Grok Build": ["grok", "agent", "stdio"], "Mistral Vibe": ["vibe-acp"], "Kiro": ["kiro-cli", "acp"], "Cline": ["cline", "--acp"], "Junie": ["junie", "--acp", "true"], "Auggie": ["auggie", "--acp"],
+    "Droid": ["droid", "exec", "--output-format", "acp"], "Crush": ["crush", "acp"], "Hermes": ["hermes", "acp"],
+}
+SPEAKERS = ("here", "codex", "gemini", "harness", "openai")  # who may turn a finished sentence into words
+STAYS = " The model on this computer still hears everything first. Only a finished sentence that is for Softfall is read again, never a plain order such as “scroll down”, and never a stranger’s once it knows your voice."
+HEARD = {  # and with each of those
+    "here": "The model on this computer hears you and that is all. Your voice never leaves it.",
+    "codex": "Goes to OpenAI through the login Codex already has. Takes about 2 to 3 seconds a sentence." + STAYS,
+    "gemini": "Goes to Google through the login Antigravity already has. The slowest of these, so give it more time below." + STAYS,
+    "openai": "Goes to the address below. That can be a server of your own." + STAYS,
+    "harness": "Goes to the agent you name, and to whoever it asks. It has to take sound." + STAYS,
 }
 WHERE = {  # what leaves this machine with each planner
+    "auto": "It takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent. An API key is never used without your choice.",
     "claude": "Requests and window pictures go to Anthropic.", "codex": "Requests and window pictures go to OpenAI.",
     "opencode": "Requests and window pictures go wherever this OpenCode model runs.", "pi": "Requests and window pictures go wherever this Pi model runs.",
     "harness": "Requests and window pictures go wherever this agent sends them.", "openai": "Requests and window pictures go to the address below.",
@@ -93,11 +137,11 @@ EFFORTS = {  # what each one takes. The others pass on whatever is written there
     "opencode": ("none", "low", "medium", "high", "max"), "harness": ("none", "low", "medium", "high", "max"),
 }
 PLACES = ("pointer", "top", "top-left", "top-right", "bottom", "bottom-left", "bottom-right")
-CHOICES = {"planner": PLANNERS, "decider.use": ("same", "systemone", "off", *PLANNERS), "voice.attention": ATTENTION, "behavior.pace": tuple(PACES), "orb.position": PLACES,
+CHOICES = {"planner": ("auto", *PLANNERS), "speech.use": SPEAKERS, "decider.use": ("same", "systemone", "off", *PLANNERS), "voice.attention": ATTENTION, "behavior.pace": tuple(PACES), "orb.position": PLACES,
            "claude.effort": ("", *EFFORTS["claude"]), "pi.effort": ("", *EFFORTS["pi"])}
 # The least and the most that make sense. The settings windows show a smaller part of it.
 RANGES = {
-    "voice.pause": (0.1, 5), "voice.write_pause": (0, 60), "voice.threads": (1, 256), "voice.follow": (0, 86400), "voice.match": (0, 1),
+    "speech.wait": (1, 30), "voice.pause": (0.1, 5), "voice.write_pause": (0, 60), "voice.threads": (1, 256), "voice.follow": (0, 86400), "voice.match": (0, 1),
     "behavior.ask_for": (2, 600), "behavior.hold": (0, 600), "behavior.yield_for": (0, 600), "behavior.watch_for": (0.1, 10080),
 }
 
@@ -176,7 +220,10 @@ def save(name, value):
     else:
         end = next((i for i in range(start, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
         at = next((i for i in range(start, end) if re.match(rf"\s*{key}\s*=", lines[i])), None)
-        if at is None:
+        told = next((i for i in range(start, end) if re.match(rf"#\s*{key}\s*=", lines[i])), None)
+        if at is None and told is not None:
+            lines.insert(told + 1, line)  # below the line that shows its default
+        elif at is None:
             while end > start and not lines[end - 1].strip():
                 end -= 1
             lines.insert(end, line)
@@ -195,13 +242,13 @@ def save(name, value):
 
 
 def move(name, url):
-    """Another address for "openai" or "local". The model, the key and the extras of the old one do not go there."""
+    """Another address for a service. The model, the key and the extras of the old one do not go there."""
     now, first = load()[name], DEFAULTS[name]
     if url == now["url"]:
         return
     save(f"{name}.url", url)
     for key, value in {**first, "model": first["model"] if url == first["url"] else ""}.items():
-        if key != "url" and now[key] != value:
+        if key in ("model", "effort", "key_env", "key_cmd", "extra") and now[key] != value:
             save(f"{name}.{key}", value)
 
 
@@ -226,6 +273,120 @@ def reset():
         path.replace(path.with_suffix(".toml.old"))
 
 
+# ---- the same file with everything explained
+
+NOTES = {
+    "planner": "Who works out what plain commands do not cover: auto, claude, codex, opencode, pi, harness, openai, anthropic or local.\nauto takes the first that is here: Claude Code, Codex, OpenCode, Pi, a model server, then another agent.",
+    "claude": "Claude Code, with the login it has.",
+    "claude.command": "Another way to start it, such as a script that points it at a compatible provider: [\"my-claude\"]",
+    "claude.model": "haiku, sonnet, opus, or a full name. Empty means sonnet.",
+    "claude.effort": "How long it thinks: low, medium, high, xhigh or max. More is slower.",
+    "codex": "Codex, with your ChatGPT login.",
+    "codex.model": "Empty means the quickest one your login offers.",
+    "codex.effort": "none, minimal, low, medium, high or xhigh.",
+    "opencode": "OpenCode, with the login it has.",
+    "opencode.model": "Empty means the one OpenCode is set to.",
+    "opencode.effort": "none, low, medium, high or max. Empty means its own.",
+    "pi": "Pi, with the login it has.",
+    "pi.model": "Empty means the one Pi is set to.",
+    "pi.effort": "off, minimal, low, medium, high, xhigh or max.",
+    "harness": "Any other agent that speaks the Agent Client Protocol.",
+    "harness.command": "What starts it: [\"qwen\", \"--acp\"], [\"agy\", \"acp\"], [\"copilot\", \"--acp\"], [\"goose\", \"acp\"] ...",
+    "harness.model": "Empty means the one the agent is set to.",
+    "harness.effort": "Empty means its own.",
+    "openai": "The OpenAI API, or any service that speaks it: OpenRouter, Gemini, Groq, Mistral, DeepSeek and more.",
+    "openai.url": "The address, up to and without /chat/completions.",
+    "openai.model": "A name from that service.",
+    "openai.effort": "none, minimal, low, medium, high or xhigh. Empty leaves it out, for services that do not know it.",
+    "openai.key_env": "Keys belong in the keyring: paste them in the settings window. Or name a variable that holds the key: \"MY_KEY\"",
+    "openai.key_cmd": "Or a command that prints it: [\"pass\", \"show\", \"openrouter\"]",
+    "openai.extra": "Sent along with every request: { temperature = 0 }",
+    "anthropic": "The Anthropic API, or any service that speaks it.",
+    "anthropic.url": "The address, up to and without /messages.",
+    "anthropic.model": "A name from that service.",
+    "anthropic.effort": "low, medium, high, xhigh or max. Empty leaves it out.",
+    "anthropic.key_env": "A variable that holds the key, instead of the keyring.",
+    "anthropic.key_cmd": "Or a command that prints it.",
+    "anthropic.extra": "Sent along with every request.",
+    "local": "A model server on this machine. With everything empty it is found by itself.",
+    "local.url": "Empty means the one that runs: Ollama, LM Studio, llama-server, vLLM, SGLang, Jan, GPT4All, KoboldCpp, oMLX, LocalAI, Docker Model Runner, Lemonade ...",
+    "local.model": "Empty means the one it has loaded.",
+    "local.effort": "none, low, medium or high, for models that take it.",
+    "local.key_env": "A variable that holds the key, for a server that wants one.",
+    "local.key_cmd": "Or a command that prints it.",
+    "local.extra": "Sent along with every request. This turns thinking off in most open models.",
+    "decider": "The small model in front. It says pass or hold, so the planner is asked only when there is something to do.",
+    "decider.use": "same: the cheapest model of the planner's account. off: always ask the planner. systemone: a decision model behind /v1/systemone.\nOr any planner: claude, codex, opencode, pi, harness, openai, anthropic, local.",
+    "decider.command": "For claude or harness, what starts it.",
+    "decider.url": "Empty means the address that planner has above.",
+    "decider.model": "Empty means its cheapest one. The smaller the better.",
+    "decider.effort": "It answers with one word, so little is enough.",
+    "decider.key_env": "A variable that holds the key, instead of the keyring.",
+    "decider.key_cmd": "Or a command that prints it.",
+    "decider.extra": "Sent along with every request.",
+    "speech": "Who turns your words into text. The model on this machine always hears first and drops what is not for Softfall.\nAnother one reads a finished sentence again, only when it is for Softfall, and never a stranger's once it knows your voice.",
+    "speech.use": "here: nothing leaves this machine. codex: your ChatGPT login. gemini: your Google login in Antigravity.\nharness: another agent that takes sound. openai: any service or server that answers at /audio/transcriptions.",
+    "speech.command": "For harness, what starts the agent.",
+    "speech.url": "For openai: OpenAI, Groq, Mistral, Together, DeepInfra, OpenRouter, or your own server such as http://127.0.0.1:11434/v1",
+    "speech.model": "Empty means a good one of that account or service.",
+    "speech.language": "Such as \"en\" or \"de\". Empty means it finds out.",
+    "speech.wait": "Seconds to wait for it. After that the words heard on this machine count.",
+    "speech.key_env": "A variable that holds the key, instead of the keyring.",
+    "speech.key_cmd": "Or a command that prints it.",
+    "voice": "How it listens.",
+    "voice.model": "The speech model on this machine: a folder in ~/.local/share/softfall/models/stt",
+    "voice.microphone": "Empty means the one the system uses.",
+    "voice.pause": "Seconds of silence that end a sentence.",
+    "voice.write_pause": "Seconds to think while you dictate. Twice that in mid-sentence, half of it in other requests.",
+    "voice.threads": "Processor threads for speech recognition.",
+    "voice.attention": "What it answers to. smart: requests. name: only \"Softfall ...\". all: every word.",
+    "voice.follow": "Seconds after a request in which everything you say counts as said to Softfall. 0 turns it off.",
+    "voice.match": "How alike a voice must sound to one it knows, from 0 to 1. Higher keeps more strangers out and may miss you.",
+    "behavior": "How it acts.",
+    "behavior.see": "Send the model a picture of the window you work in.",
+    "behavior.start_early": "Begin steps that are easy to undo while you still talk.",
+    "behavior.ask": "Closing, quitting, deleting and buying need your yes.",
+    "behavior.safe_word": "Only this lets such a step go on. Two words are heard best. Empty means \"yes\" or \"close it\".",
+    "behavior.ask_words": "More words on buttons that need your yes: [\"merge\", \"deploy\"]",
+    "behavior.ask_for": "Seconds to wait for your answer. None means no.",
+    "behavior.hold": "Seconds to cancel a send or a publish. 0 sends at once.",
+    "behavior.yield_for": "Seconds it stays back after you touch the mouse or the keyboard.",
+    "behavior.hold_words": "More words on buttons that wait like a send: [\"share\", \"reply\"]",
+    "behavior.accept_requests": "Let other agents ask Softfall for something, through softfall mcp.",
+    "behavior.pace": "How fast it moves: deliberate, balanced or fast.",
+    "behavior.instructions": "What the model should know with every request. Three quotes hold several lines.",
+    "behavior.watch_for": "Minutes to watch for something you asked it to wait for.",
+    "orb": "The drop of light.",
+    "orb.position": "pointer, or a fixed place: top, top-left, top-right, bottom, bottom-left, bottom-right.",
+    "orb.captions": "Say what it is doing in a short line beside it.",
+}
+
+
+def template():
+    """Every setting with what it does and its default, ready to edit. Nothing in it is switched on."""
+    def told(name, sep="# "):
+        return [sep + x for x in NOTES[name].split("\n")]
+
+    out = ["# Softfall's settings. Every line shows a default: take the # away before a name and change the value.", "# An open orb follows at once. The settings window writes the same file and keeps your comments.", ""]
+    for name, default in DEFAULTS.items():
+        if not isinstance(default, dict):
+            out += [*told(name), f"# {name} = {toml(default)}", ""]
+            continue
+        out += [*told(name), f"[{name}]"]
+        for key, value in default.items():
+            low, high = RANGES.get(f"{name}.{key}", (None, None))
+            out += [*told(f"{name}.{key}", "#   "), *([f"#   From {low} to {high}."] if high else []), f"# {key} = {toml('phonon-2' if (name, key) == ('voice', 'model') else value)}"]
+        out.append("")
+    return "\n".join(out)
+
+
+def make():
+    """The file, for somebody who wants to edit it. A new one explains itself."""
+    if not path.exists() or not path.read_text().strip():
+        write(template())
+    return path
+
+
 # ---- what it remembers
 
 def memories():
@@ -241,6 +402,12 @@ def remember(lines):
     new.replace(memory)
 
 
+def listener(conf):
+    """What ears.py needs to know. With another speech model it hands over the sound of each sentence too."""
+    voice = conf["voice"]
+    return {**voice, "model": str(model("stt/" + voice["model"])), "speaker": str(speaker), "people": str(people), "keep": conf["speech"]["use"] != "here"}
+
+
 # ---- API keys stay in the keyring, one per host, and never in the file
 
 def account(conf):
@@ -248,14 +415,41 @@ def account(conf):
 
 
 def key(conf):
+    return found_key(conf)[0]
+
+
+def found_key(conf):
+    """The key for this address and where it came from: the settings, the keyring, or the variable that service's own guide names."""
     if conf["key_env"]:
-        return os.getenv(conf["key_env"], "")
-    mine = ["security", "find-generic-password", "-s", "softfall", "-a", account(conf), "-w"] if MAC else ["secret-tool", "lookup", "service", "softfall", "account", account(conf)]
-    cmd = conf["key_cmd"] or mine
-    try:
-        return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=20).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+        return os.getenv(conf["key_env"], ""), conf["key_env"]
+    host = account(conf)
+    mine = ["security", "find-generic-password", "-s", "softfall", "-a", host, "-w"] if MAC else ["secret-tool", "lookup", "service", "softfall", "account", host]
+    got = ""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        got = subprocess.run(conf["key_cmd"] or mine, check=False, capture_output=True, text=True, timeout=20).stdout.strip()
+    if got or conf["key_cmd"]:
+        return got, "key_cmd" if conf["key_cmd"] else "keyring"
+    name = KEYS.get(host, ("",))[0]
+    return (os.environ[name], name) if name and os.getenv(name) else ("", "")
+
+
+def found_keys():
+    """Services whose key is in the environment: their name, the API they speak, and the variable."""
+    return [[name, table, KEYS[host][0]] for table, known in (("openai", APIS), ("anthropic", MESSAGES)) for name, url in known.items()
+            if (host := urllib.parse.urlsplit(url).hostname) in KEYS and os.getenv(KEYS[host][0])]
+
+
+def about_key(conf):
+    """Whether there is a key for this address, for the settings windows. Never the key."""
+    host = account(conf)
+    got, where = found_key(conf) if host else ("", "")
+    return {"host": host, "there": bool(got), "where": where, "page": KEYS.get(host, ("", ""))[1]}
+
+
+def drop_key(conf):
+    host = account(conf)
+    cmd = ["security", "delete-generic-password", "-s", "softfall", "-a", host] if MAC else ["secret-tool", "clear", "service", "softfall", "account", host]
+    return bool(host) and subprocess.run(cmd, check=False, capture_output=True, timeout=60).returncode == 0
 
 
 def save_key(conf, secret):

@@ -81,19 +81,19 @@ private struct DropSample: NSViewRepresentable {
 /// Tests only: "Softfall --pictures FOLDER" draws every window, dark and light, without showing one.
 enum Pictures {
     static func take(_ folder: String) {
-        let sizes = ["Permissions": CGSize(width: 520, height: 470), "Model": CGSize(width: 940, height: 1240), "Listening": CGSize(width: 940, height: 900), "Checkup": CGSize(width: 940, height: 900)]
+        let sizes = ["Permissions": CGSize(width: 520, height: 470), "Model": CGSize(width: 1000, height: 1240), "Listening": CGSize(width: 1000, height: 1300), "Checkup": CGSize(width: 1000, height: 960)]
         var left: [() -> Void] = []
         for (scheme, look) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             for page in ["Model", "Listening", "Acting", "You", "Orb", "Checkup", "Permissions", "Marks"] {
                 left.append {
-                    let size = sizes[page] ?? CGSize(width: 940, height: 760)
+                    let size = sizes[page] ?? CGSize(width: 1000, height: 840)
                     let view = page == "Marks" ? AnyView(VStack { MarksSample(); DropSample().frame(width: 940, height: 300) }.background(.white)) : page == "Permissions" ? AnyView(PermissionsView(start: {})) : AnyView(SettingsView(changedKey: {}, page: page))
                     let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme == "dark" ? .dark : .light)), w = NSWindow(contentRect: CGRect(origin: CGPoint(x: -20000, y: -20000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
                     w.appearance = NSAppearance(named: look)
                     w.isReleasedWhenClosed = false
                     w.contentView = host
                     host.frame = CGRect(origin: .zero, size: size)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (page == "Checkup" ? 6 : 1.5)) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (page == "Checkup" ? 6 : page == "Model" ? 4 : 1.5)) {
                         host.layoutSubtreeIfNeeded()
                         if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                             host.cacheDisplay(in: host.bounds, to: rep)

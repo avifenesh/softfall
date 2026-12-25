@@ -333,7 +333,7 @@ final class Softfall: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         windows[name]!.makeKeyAndOrderFront(nil)
     }
 
-    @objc func settings() { show("settings", "Softfall Settings", CGSize(width: 940, height: 760), SettingsView(changedKey: { [weak self] in self?.setKey() })) }
+    @objc func settings() { show("settings", "Softfall Settings", CGSize(width: 1000, height: 840), SettingsView(changedKey: { [weak self] in self?.setKey() })) }
     @objc func permissions() {
         show("permissions", "Softfall", CGSize(width: 520, height: 470), PermissionsView(start: { [weak self] in self?.windows["permissions"]?.close(); self?.open() }))
     }
