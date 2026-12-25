@@ -216,7 +216,7 @@ class Motion:
         self.r = toward(self.r, size, 12)
         aim = colors("done" if ticking else self.state)
         self.tint = tuple(tuple(toward(a, b, 12) for a, b in zip(c, d)) for c, d in zip(self.tint, aim))
-        return bool(not self.resting() or self.away or self.chasing or ticking or self.trail or self.over is not None and not self.armed or abs(self.level - self.shown) >= 0.02
+        return bool(not self.resting() or self.away or self.chasing and not self.fixed or ticking or self.trail or self.over is not None and not self.armed or abs(self.level - self.shown) >= 0.02
                     or abs(self.r - size) > 0.1 or abs(self.sharp) > 0.02 or abs(self.lean) > 0.02 or any(abs(a - b) > 0.01 for c, d in zip(self.tint, aim) for a, b in zip(c, d)))
 
     def short(self):

@@ -14,6 +14,7 @@ CLICKABLE = {
     "button", "push button", "toggle button", "check box", "link", "menu item", "radio button", "check menu item",
     "radio menu item", "page tab", "tab", "list item", "tree item", "combo box", "menu", "switch", "menu button", "table cell",
 }
+SECRET = re.compile(r"\bpass(?:word|phrase|code|wort)|\bpin\b|\bcontraseñ|\bmot de passe|\bsenha\b|\bпарол|סיסמ|密码|パスワード", re.IGNORECASE)  # names of fields that nobody else should read
 EDITABLE = {"text", "entry", "text box", "paragraph", "document web", "terminal", "editbar", "search box"}
 
 

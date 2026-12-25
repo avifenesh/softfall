@@ -148,7 +148,7 @@ if not only or "menu" in only:
         xdo("click", "3")
         time.sleep(0.8)
         picture("menu")
-        xdo("mousemove_relative", "50", "24", "click", "1")
+        xdo("mousemove_relative", "50", "8", "click", "1")
         check(until(lambda: not ears(), 5), "Mute in the menu mutes")
 check(not [e for e in events() if e["t"] == "crash"], "nothing crashed", str([e.get("error") for e in events() if e["t"] == "crash"])[:900])
 settings.path.unlink(missing_ok=True)

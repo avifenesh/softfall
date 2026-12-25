@@ -175,7 +175,7 @@ class Speech(unittest.TestCase):
         """What becomes of a finished sentence, that many seconds after the last request."""
         out = brain.Brain.__new__(brain.Brain)
         jobs = []
-        out.__dict__.update(watches=[], glancing=False, yielded=False, turn=0, deaf=False, carry="", keep=0, heard="", whose=None, asked=asked, wanted="", short=False, clear_now=False, stray=False, awaits=False, hears=True, shell=SimpleNamespace(send=lambda **_: None), spoke=0.0, shown="", hush=0.0, took=-1e9, lost=("", 0.0), busy=False, holding=False, jobs=queue.Queue(), intent=Intent(), talk=Talk(), muted=False)
+        out.__dict__.update(watches=[], glancing=False, yielded=False, turn=0, deaf=False, carry="", keep=0, heard="", whose=None, asked=asked, wanted="", short=False, clear_now=False, stray=False, awaits=False, hears=True, shell=SimpleNamespace(send=lambda **_: None), spoke=0.0, shown="", showing=False, hush=0.0, took=-1e9, lost=("", 0.0), busy=False, holding=False, jobs=queue.Queue(), intent=Intent(), talk=Talk(), muted=False)
         out.conf, out.acted = conf(), time.monotonic() - ago
         out.unfinished, out.do, out.note = (lambda *_: False), (lambda job, talk: jobs.append(talk)), (lambda *_: None)
         out.hear(text, True, who)

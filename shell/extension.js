@@ -172,7 +172,6 @@ export default class Softfall extends Extension {
     // ---- what you see
 
     _build() {
-        // What it writes lies in a group of its own, which stays out of the picture that the model gets.
         this._over = new St.Widget();
         this._notes = new St.Widget();
         this._glow = new St.DrawingArea({opacity: 0, visible: false});
@@ -546,8 +545,6 @@ export default class Softfall extends Extension {
         if (this._glowing !== (state === 'hold')) {
             this._glowing = state === 'hold';
             this._glow.queue_repaint();
-            if (!this._glowing)
-                this._say('');  // the question is answered
         }
         if (RESTING.includes(state)) {
             this._shine(null);
@@ -605,7 +602,7 @@ export default class Softfall extends Extension {
     // Light around the window it works in. A window that fills the screen shows it inside its edge.
     _shine(box, read = false) {
         const glow = this._glow, drop = this._drop;
-        if (!box) {
+        if (!box || drop.resting) {
             if (this._light)
                 glow.ease({opacity: 0, duration: 500, onComplete: () => glow.hide()});
             this._light = drop.light = null;
@@ -642,6 +639,8 @@ export default class Softfall extends Extension {
     _drawPlan(items) {
         this._plan.forEach(a => a.destroy());
         this._plan = [];
+        if (this._drop.resting)
+            return;
         const lay = (actor, x, y) => {
             this._plan.push(actor);
             this._notes.insert_child_below(actor, this._caption);
@@ -756,10 +755,12 @@ export default class Softfall extends Extension {
                 }
                 box = all.intersect(box)[1];
             }
-            this._notes.opacity = 0;  // what Softfall writes over the window is no part of it
+            // What Softfall shows over the window is no part of it. The drop moves all the time, so with it no two pictures were the same.
+            const mine = [this._over, this._notes, this._orb, this._cursor];
+            mine.forEach(a => a.set_opacity(0));
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content().finally(() => {
                 if (this._brain === brain)
-                    this._notes.opacity = 255;
+                    mine.forEach(a => a.set_opacity(255));
             });
             if (this._brain !== brain)
                 return;

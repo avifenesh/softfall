@@ -291,6 +291,9 @@ private final class Pill: NSView {
     required init?(coder _: NSCoder) { nil }
 }
 
+/// What the last picture showed. With Reduce Motion a change is over in one step, so only this tells that there is something new to draw.
+private struct Pose: Equatable { var state: String, home: CGPoint, at: CGPoint, away: Bool, clicks: Bool }
+
 /// Everything you see: the drop, the words beside it, the text field, and the light over the window it works in.
 final class Stage: NSObject, NSTextFieldDelegate {
     let drop = Motion(), hit = HitView(frame: CGRect(x: 0, y: 0, width: ORB, height: ORB))
@@ -298,9 +301,10 @@ final class Stage: NSObject, NSTextFieldDelegate {
     var asked: (String) -> Void = { _ in }, pointer: () -> CGPoint = { NSEvent.mouseLocation }
     var windows: [Floating] { [sheet, orb, traveller, caption, button] }
     private(set) var marks: [Mark] = []
-    private let home = DropView(frame: CGRect(x: 0, y: 0, width: FIELD, height: FIELD)), gone = DropView(frame: CGRect(x: 0, y: 0, width: TRAVEL, height: TRAVEL)), over = SheetView(frame: .zero)
+    let home = DropView(frame: CGRect(x: 0, y: 0, width: FIELD, height: FIELD))
+    private let gone = DropView(frame: CGRect(x: 0, y: 0, width: TRAVEL, height: TRAVEL)), over = SheetView(frame: .zero)
     private let orb: Floating, traveller: Floating, button: Floating, sheet: Floating, caption: Floating, words = NSTextField(wrappingLabelWithString: "")
-    private var entry: Floating?, field: NSTextField?, low = false, menu = false, hush: DispatchWorkItem?, link: CADisplayLink?, pictured = 0.0, seen = CGPoint(x: -1, y: -1)
+    private var entry: Floating?, field: NSTextField?, low = false, menu = false, hush: DispatchWorkItem?, link: CADisplayLink?, pictured = 0.0, pose: Pose?, seen = CGPoint(x: -1, y: -1)
     private var goal: CGRect?, holdEnd = 0.0, holdTime = 1.0  // the control in hand, and the countdown
     private var drawn: [[String: Any]] = [], sheets: [Floating] = [], spot = "pointer"
 
@@ -387,8 +391,10 @@ final class Stage: NSObject, NSTextFieldDelegate {
         if !drop.fixed { follow(now) }
         let moves = drop.step(now), here = drop.away ? drop.at : drop.home
         // At rest the drop only breathes, which needs few pictures, and none when it is muted.
-        if !moves, still && pictured > 0 || drop.state == "muted" && pictured > 0 || now - pictured < 0.066 { return }
-        pictured = now
+        let clicks = menu || drop.armed && (drop.fixed || !drop.away)  // the menu hangs on the button
+        let new = Pose(state: drop.state, home: drop.home, at: drop.at, away: drop.away, clicks: clicks)
+        if !moves, new == pose, pictured > 0, still || drop.state == "muted" || now - pictured < 0.066 { return }
+        (pictured, pose) = (now, new)
         let left = drop.state == "hold" && goal == nil ? CGFloat(max(0, (holdEnd - now) / holdTime)) : nil
         center(orb, drop.home)
         home.look = drop.fixed || !drop.away ? drop.look(now, away: false, left: left) : nil
@@ -400,7 +406,6 @@ final class Stage: NSObject, NSTextFieldDelegate {
             traveller.orderOut(nil)
             goal = nil
         }
-        let clicks = drop.armed && (drop.fixed || !drop.away)
         if clicks { center(button, drop.home) }
         if clicks != button.isVisible { clicks ? button.orderFrontRegardless() : button.orderOut(nil) }
         if goal == nil, caption.isVisible, here != was || leaned != drop.lean { settle() }
@@ -468,7 +473,6 @@ final class Stage: NSObject, NSTextFieldDelegate {
     }
 
     func state(_ name: String) {
-        if drop.state == "hold", name != "hold" { say("", 0) }  // the question is answered
         drop.set(name, CACurrentMediaTime())
         over.asks(name == "hold")
         if resting.contains(name) { shine(nil); ahead([]) }
@@ -491,11 +495,13 @@ final class Stage: NSObject, NSTextFieldDelegate {
     }
 
     func shine(_ r: CGRect?, read: Bool = false) {
+        let r = resting.contains(drop.state) ? nil : r
         if let r { cover(CGPoint(x: r.midX, y: r.midY)); drop.light = CGPoint(x: r.midX, y: r.midY) } else { drop.light = nil }
         over.shine(r, read: read)
     }
 
     func ahead(_ items: [(at: CGRect, n: Int?, text: String?)]) {
+        let items = resting.contains(drop.state) ? [] : items
         if let first = items.first { cover(CGPoint(x: first.at.midX, y: first.at.midY)) }
         over.ahead(items)
     }

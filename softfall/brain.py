@@ -23,7 +23,7 @@ import gate
 import intent
 import models
 import settings
-from hands import Stopped, Unsure
+from hands import CLICKABLE, Stopped, Unsure
 from intent import (
     HANGING,
     CLOSE,
@@ -150,11 +150,12 @@ class Brain:
         self.jobs = queue.Queue()
         self.turn = 0  # raised by every stop, so work from an earlier turn ends
         self.mine = threading.local()
+        self.tabbed = False  # keys moved the focus since the last look
         self.touched = 0.0
         self.opened = time.monotonic()
         self.holding = False
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
-        self.busy = False
+        self.busy, self.told = False, False  # doing something, and whether it said something in words meanwhile
         self.fresh = threading.Event()
         self.intent = Intent()
         self.carry = ""
@@ -173,7 +174,7 @@ class Brain:
         self.steps = deque(maxlen=20)  # what was done lately: (when, what, in which window). Kept in memory only
         self.report = None  # what was done, while another agent waits for it
         self.marks = []  # what it drew on the screen
-        self.light, self.shown, self.hush = None, "", 0.0  # the window with light around it, the words beside the orb, and until when other lines go first
+        self.light, self.shown, self.showing, self.hush = None, "", False, 0.0  # the window with light around it, your words so far, whether they stand beside the orb now, and until when other lines go first
         self.watches = []  # what it waits for: Watch
         self.muted = False
         self.hinting = None
@@ -331,11 +332,14 @@ class Brain:
             turn = self.turn if turn is None else turn
             self.mine.turn, self.mine.talk = turn, talk
             if turn != self.turn:
+                if self.jobs.empty():
+                    self.rested()
                 continue
-            self.busy, before = True, self.steps and self.steps[-1]
+            self.busy, self.told, before = True, False, self.steps and self.steps[-1]
             try:
                 job()
-                if self.steps and self.steps[-1] is not before and self.jobs.empty() and turn == self.turn and not self.heard:
+                # An answer in words, or why it gave up, needs no tick.
+                if self.steps and self.steps[-1] is not before and not self.told and self.jobs.empty() and turn == self.turn and not self.heard:
                     self.shell.send(t="tick")
             except Stopped:
                 log("stopped")
@@ -459,18 +463,20 @@ class Brain:
     def echo(self, text, final=False):
         """Your words beside the orb while you speak. Those that no longer change come out clear, the rest faint."""
         safe = norm(self.conf["behavior"]["safe_word"])
-        if not self.conf["orb"]["captions"] or self.asked or time.monotonic() < self.hush or safe and safe in norm(text):
+        if not self.conf["orb"]["captions"] or self.holding or self.asked or time.monotonic() < self.hush or safe and safe in norm(text):
             return
         words, before = text.split(), self.shown.split()
         same = len(words) if final else next((i for i, w in enumerate(words) if i >= len(before) or w != before[i]), len(words))
-        self.shown = text
+        self.shown, self.showing = text, True
         start = next((i for i in range(len(words)) if len(" ".join(words[i:])) <= 52), 0)
         sure = " ".join(words[start:same])
         self.shell.send(t="heard", sure=("… " if start else "") + sure, maybe=" ".join(words[max(same, start):]))
 
     def unheard(self):
-        if self.shown:
-            self.shown = ""
+        """Take your words away. Any other line stays, above all one that waits for your yes."""
+        self.shown = ""
+        if self.showing:
+            self.showing = False
             self.shell.send(t="heard", sure="", maybe="")
 
     def act(self, kind, step, what="", unsure=False, at=lambda: None):
@@ -486,6 +492,13 @@ class Brain:
             raise Trouble("You switched to another window.")
         app = focus.get("app") or "this app"
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
+        # Enter on a button is a click on it, whatever the key is called.
+        if kind == "key" and not need and what.split("+")[-1] in ("Return", "space") and (on := self.focused()):
+            name = on.get("name") or ""
+            need = danger("click", name, app, talk.text)
+            if need:
+                kind, what, line, look = "click", name, caption("click", name), self.hands.look_now
+                at = lambda: self.hands.place(on, look)
         if need and not focus:
             raise Trouble("No window is in front.")
         spot = need and at() or None
@@ -511,11 +524,19 @@ class Brain:
         self.moved = self.moved or self.mine.talk.own
         self.steps.append((time.monotonic(), line or f"Typing {what}", where))
         self.hands.look_now.stale = True
+        self.tabbed = kind == "key" and what.split("+")[-1] in ("Tab", "Up", "Down", "Left", "Right")
         if kind in ("scroll", "url", "open", "window"):
             self.clear(only_placed=True)
         log("done", kind=kind, what=what)
         if kind != "point":
             self.fresh.clear()
+
+    def focused(self):
+        """The button that the keys are on, if it is one."""
+        if self.tabbed:
+            self.hands.pause(0.06)
+            self.hands.look()
+        return next((n for n in self.hands.look_now.nodes if "focused" in n.get("states", []) and n.get("role") in CLICKABLE), None)
 
     def engage(self):
         """It just did or answered something, so the next words of this person are likely for it too."""
@@ -535,10 +556,11 @@ class Brain:
 
     def pause(self, seconds, line, over=lambda: False, spot=None):
         """Show a line while time runs out around the control, or on the orb. Esc, "no" and your own hands end the whole request."""
+        self.holding, self.showing = True, False  # from here on no other line takes its place
         self.shell.send(t="hold", ms=int(seconds * 1000), **(spot or {}))
         self.shell.send(t="say", text=line, ms=int(seconds * 1000))
         log("hold", what=line)
-        began, self.holding = time.monotonic(), True
+        began = time.monotonic()
         try:
             # Somebody who is in the middle of answering may finish.
             while not over() and (time.monotonic() - began < seconds or self.asked and self.heard and time.monotonic() - began < seconds + 3):
@@ -546,6 +568,7 @@ class Brain:
                 if self.touched > began:
                     self.say("Cancelled.")
                     raise Stopped
+            self.shell.send(t="say", text="")
         finally:
             self.holding = False
 
@@ -686,8 +709,8 @@ class Brain:
         """What is happening right now, beside the orb. short is all that is shown when the rest is on screen anyway."""
         if self.report is not None and text:
             self.report.append(text)
-        if self.conf["orb"]["captions"]:
-            self.hush = time.monotonic() + 1
+        if self.conf["orb"]["captions"] and not self.holding:
+            self.hush, self.showing = time.monotonic() + 1, False
             log("note", text=text)
             self.shell.send(t="say", text=short or (text if len(text) < 90 else text[:88] + "…"), ms=ms)
 
@@ -695,7 +718,7 @@ class Brain:
         if self.report is not None:
             self.report.append(f"Told the user: {text}")
         log("say", text=text)
-        self.hush = time.monotonic() + 1
+        self.hush, self.showing, self.told = time.monotonic() + 1, False, True
         self.shell.send(t="say", text=text, ms=max(2200, 60 * len(text)))
 
     def stop(self):
@@ -708,7 +731,7 @@ class Brain:
         self.lost = ("", 0.0)
         self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
         log("stop")
-        self.light, self.shown = None, ""
+        self.light, self.shown, self.showing = None, "", False
         self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if self.watches else "listening")
         self.shell.send(t="say", text="")
 

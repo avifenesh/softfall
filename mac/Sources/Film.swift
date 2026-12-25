@@ -111,8 +111,9 @@ enum Pictures {
 
 /// Tests only: "Softfall --rehearse FOLDER" plays one request on windows that are never shown, checks where things are, and draws what would be seen.
 enum Rehearsal {
-    static func run(_ folder: String) {
+    static func run(_ folder: String, still: Bool) {
         Floating.rehearsal = true
+        stiff = still
         let stage = Stage(), top = NSScreen.screens[0].frame.maxY, page = CGRect(x: 100, y: 100, width: 900, height: 600), view = CGRect(x: 60, y: 60, width: 1000, height: 700)
         var mouse = CGPoint(x: 200, y: 300), bad: Int32 = 0
         stage.pointer = { CGPoint(x: mouse.x, y: top - mouse.y) }
@@ -143,6 +144,18 @@ enum Rehearsal {
         wait(1)
         check(far(stage.drop.home, CGPoint(x: 225, y: 327)) < 1, "it rests beside the pointer")
         picture("1-rest")
+        mouse = CGPoint(x: 700, y: 500)
+        wait(1.5)
+        let orb = stage.windows[1].frame
+        check(far(CGPoint(x: orb.midX, y: top - orb.midY), CGPoint(x: 725, y: 527)) < 1.5, "it follows the pointer")
+        mouse = CGPoint(x: 200, y: 300)
+        wait(1.5)
+        stage.state("muted")
+        wait(0.6)
+        check(stage.home.look?.slash == true, "it shows that the microphone is off")
+        stage.state("listening")
+        wait(0.6)
+        check(stage.home.look?.slash == false, "and that it is on again")
         mouse = CGPoint(x: 219, y: 320)
         wait(0.1)
         check(!stage.windows[4].isVisible, "a quick click goes through it")

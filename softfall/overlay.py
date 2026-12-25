@@ -246,9 +246,9 @@ class Orb(Gtk.Application):
             self.home.floor.put(w, 0, 0)
         self.fades = [Fade(w) for w in (self.caption, self.target, self.glow)]
         self.words, self.box, self.shine = self.fades
+        self.following, self.clicks = 0, False  # whether it looks where the pointer is, and whether the drop takes clicks
         self.put("pointer")
         self.wake()
-        GLib.timeout_add(40, self.follow)
         self.changing = 0
         display.get_monitors().connect("items-changed", self.screens)
         self.begin()
@@ -313,13 +313,15 @@ class Orb(Gtk.Application):
             self.drop.pointer, self.drop.armed = None, False
             self.follow()
             self.drop.home = self.drop.want
+            self.following = self.following or GLib.timeout_add(40, self.follow)
         self.wake()
         GLib.timeout_add(50, self.reach)  # once it has a size
 
     def follow(self):
         """Look where the pointer is. The drop rests below it, on the side with room."""
-        if self.drop.fixed or not self.home.x11:
-            return GLib.SOURCE_CONTINUE
+        if self.drop.fixed:
+            self.following = 0
+            return GLib.SOURCE_REMOVE
         x, y = self.home.x11.pointer()
         if (x, y) != self.drop.pointer:
             box = self.stage_at(x, y).box
@@ -330,10 +332,11 @@ class Orb(Gtk.Application):
         return GLib.SOURCE_CONTINUE
 
     def reach(self):
-        x, y = self.drop.home
+        (x, y), d = self.drop.home, self.drop
+        self.clicks = d.armed and (d.fixed or not d.away)
         for s in self.stages:
             here = s is self.on[self.orb]
-            s.reach(*(w for w in (self.entry, self.menu) if w and self.on[w] is s), spot=(x - s.box.x, y - s.box.y, ORB // 2 if self.drop.fixed else 18) if here and self.drop.armed else None)
+            s.reach(*(w for w in (self.entry, self.menu) if w and self.on[w] is s), spot=(x - s.box.x, y - s.box.y, ORB // 2 if d.fixed else 18) if here and self.clicks else None)
         self.wake()  # without a compositor the window is cut again, now to the real size
 
     def beside(self, widget):
@@ -362,7 +365,7 @@ class Orb(Gtk.Application):
 
     def frame(self, *_):
         now = time.monotonic()
-        d, armed, leaned, was = self.drop, self.drop.armed, self.drop.lean, (self.drop.at if self.drop.away else self.drop.home)
+        d, leaned, was = self.drop, self.drop.lean, (self.drop.at if self.drop.away else self.drop.home)
         moves = d.step(now)
         here = d.at if d.away else d.home
         self.orb.set_visible(d.fixed or not d.away)
@@ -382,7 +385,8 @@ class Orb(Gtk.Application):
         self.orb.queue_draw()
         if (here != was or d.lean != leaned) and self.caption.get_visible() and not self.goal:
             self.beside(self.caption)
-        if armed != d.armed or not d.fixed and here != was and d.armed:
+        clicks = d.armed and (d.fixed or not d.away)
+        if clicks != self.clicks or clicks and not d.fixed and here != was:
             self.reach()
         if self.tapped or self.ring.get_visible():
             self.ring.queue_draw()
@@ -476,8 +480,6 @@ class Orb(Gtk.Application):
             cr.stroke()
 
     def set_state(self, state):
-        if self.drop.state == "hold" != state:
-            self.words.hide()  # the question is answered
         self.drop.set_state(state, time.monotonic())
         if state == "hold":
             self.glow.add_css_class("hold")
@@ -517,7 +519,7 @@ class Orb(Gtk.Application):
         self.move(self.ring, x - 25, y - 25, 25)
 
     def shine_on(self, box, read):
-        if self.solid or not box or not box[2]:
+        if self.solid or not box or not box[2] or self.drop.resting():
             self.light = self.drop.light = None
             self.shine.hide(200)
             return
@@ -541,7 +543,7 @@ class Orb(Gtk.Application):
         for w in self.plan:
             self.on.pop(w).floor.remove(w)
         self.plan = []
-        if self.solid:
+        if self.solid or self.drop.resting():
             return
         for m in items:
             if m.get("text"):
@@ -559,8 +561,8 @@ class Orb(Gtk.Application):
         self.move(widget, round(x), round(y))
 
     def veil(self, on):
-        """Out of the picture that the model gets of the window."""
-        for w in (self.caption, self.target, *self.plan):
+        """Out of the picture that the model gets of the window. The drop moves all the time, so with it no two pictures were the same."""
+        for w in (self.caption, self.target, self.glow, self.sweep, self.ring, self.orb, self.cursor, *self.plan):
             (w.remove_css_class if on else w.add_css_class)("veiled")
 
     # ---- your clicks and words

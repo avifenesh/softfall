@@ -11,7 +11,9 @@ func shade(_ state: String) -> Tint { tints[state] ?? tints["listening"]! }
 func rgb(_ c: [CGFloat], _ alpha: CGFloat = 1) -> CGColor { CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: alpha) }
 func far(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
 let resting: Set = ["listening", "watching", "muted"]
-var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+/// Reduce Motion is on, or a rehearsal acts as if.
+var still: Bool { stiff || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+nonisolated(unsafe) var stiff = false
 
 private let points = 48
 /// The cursor, as places at even distances on its edge.
@@ -166,7 +168,7 @@ final class Motion {
         r = toward(r, size, 12)
         let aim = shade(ticking ? "done" : state)
         tint_ = zip(tint_, aim).map { zip($0, $1).map { toward($0, $1, 12) } }
-        return !resting.contains(state) || away || chasing || ticking || !trail.isEmpty || over != nil && !armed || abs(level - shown) >= 0.02 || abs(r - size) > 0.1
+        return !resting.contains(state) || away || chasing && !fixed || ticking || !trail.isEmpty || over != nil && !armed || abs(level - shown) >= 0.02 || abs(r - size) > 0.1
             || abs(sharp) > 0.02 || abs(lean) > 0.02 || zip(tint_, aim).contains { zip($0, $1).contains { abs($0 - $1) > 0.01 } }
     }
 

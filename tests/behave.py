@@ -74,6 +74,22 @@ check("it is sent after the hold", began and began["at"] - at >= 3)
 time.sleep(0.6)
 check("once", sent() == 1)
 
+def on_send():
+    return any(n.get("name") == "Send" and "focused" in n.get("states", []) for n in letter())
+
+
+for _ in range(10):
+    if on_send():
+        break
+    at = tell("press tab")
+    wait(lambda e, at=at: e["t"] == "done", 3, at)
+    time.sleep(0.2)
+at = tell("press enter")
+check("Enter on the button is held like a click", on_send() and wait(lambda e: e["t"] == "hold", 3, at))
+tap("Escape")
+time.sleep(3.2)
+check("and escape cancels it", sent() == 1)
+
 at = tell("type hunter two")
 refused = wait(lambda e: e["t"] == "say" and "passwords" in e["text"], 3, at)
 time.sleep(0.4)

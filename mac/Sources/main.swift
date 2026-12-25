@@ -12,7 +12,7 @@ if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--pictures" {
 }
 if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--rehearse" {
     app.setActivationPolicy(.prohibited)
-    DispatchQueue.main.async { Rehearsal.run(CommandLine.arguments[2]) }
+    DispatchQueue.main.async { Rehearsal.run(CommandLine.arguments[2], still: CommandLine.arguments.last == "still") }
     app.run()
 }
 let softfall = Softfall()

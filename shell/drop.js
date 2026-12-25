@@ -222,7 +222,7 @@ export class Motion {
         this.r = toward(this.r, size, 12);
         const aim = colors(ticking ? 'done' : this.state);
         this.tint = this.tint.map((c, i) => c.map((v, j) => toward(v, aim[i][j], 12)));
-        return !this.resting || this.away || this.chasing || ticking || this.trail.length > 0 || this.over !== null && !this.armed ||
+        return !this.resting || this.away || this.chasing && !this.fixed || ticking || this.trail.length > 0 || this.over !== null && !this.armed ||
             Math.abs(this.level - this.shown) >= 0.02 || Math.abs(this.r - size) > 0.1 || Math.abs(this.sharp) > 0.02 || Math.abs(this.lean) > 0.02 ||
             this.tint.some((c, i) => c.some((v, j) => Math.abs(v - aim[i][j]) > 0.01));
     }

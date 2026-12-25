@@ -176,6 +176,68 @@ class Words(unittest.TestCase):
         self.assertEqual(len(heard()), 3)  # a safe word and an answer stay off the screen
         self.b.asked = 0.0
 
+    def test_nothing_takes_the_place_of_a_line_that_waits(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.mine.turn = self.b.turn
+        for asks in (0.0, time.monotonic()):
+            self.b.echo("find the")  # words are on screen when the line comes
+            sent.clear()
+            hold = threading.Thread(target=lambda: (setattr(self.b.mine, "turn", self.b.turn), self.b.pause(0.3, "Clicking Send · Esc to cancel")))
+            self.b.asked = asks
+            hold.start()
+            self.until(lambda: any(m["t"] == "say" for m in sent))
+            self.b.hush = 0.0
+            self.b.echo("and then we could write to Dana")
+            self.b.unheard()
+            self.b.note("Not for me")
+            self.assertEqual([m["t"] for m in sent], ["hold", "say"])
+            hold.join()
+            self.assertEqual(sent[-1], {"t": "say", "text": ""})  # it goes when the time is over
+            self.b.asked, self.b.hush = 0.0, 0.0
+
+    def test_enter_on_a_button_counts_as_a_click(self):
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        held, did = [], []
+        self.b.pause = lambda _seconds, line, **_: held.append(line)
+        self.b.hands.place = lambda *_: None
+        nodes = [{"index": 1, "role": "button", "name": "Send message", "states": ["showing", "focused"]}]
+        self.b.hands.look_now.nodes = [{**nodes[0], "states": []}]
+        self.b.act("key", lambda: did.append(1), "Return")
+        self.assertEqual((held, did), ([], [1]))  # the button is there, but the keys are not on it
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, nodes, None))
+        self.b.act("key", lambda: did.append(2), "Tab")
+        self.b.act("key", lambda: did.append(3), "Return")
+        self.assertEqual((held, did), (["Clicking Send message · Esc to cancel"], [1, 2, 3]))
+        nodes[0]["name"] = "Search"
+        self.b.act("key", lambda: did.append(4), "Return")
+        self.assertEqual(len(held), 1)
+
+    def test_why_it_was_cancelled_stays_on_screen(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.mine.turn = self.b.turn
+        self.b.touched = time.monotonic() + 9
+        with self.assertRaises(brain.Stopped):
+            self.b.pause(0.3, "Clicking Send · Esc to cancel")
+        self.assertEqual(sent[-1]["text"], "Cancelled.")
+
+    def test_a_tick_only_for_work_that_was_done(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m["t"])
+        for told in (False, True):
+            sent.clear()
+            self.b.do(lambda told=told: (self.b.steps.append((0.0, "Pressing Enter", "")), told and self.b.say("I stopped. The same step keeps changing nothing.")))
+            self.until(lambda: "state" in sent)
+            self.assertEqual("tick" in sent, not told)
+
+    def test_the_light_goes_when_what_waited_is_dropped(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.jobs.put((self.b.turn - 1, lambda: None, brain.Talk()))
+        self.until(lambda: sent)
+        self.assertEqual(sent[-1], {"t": "state", "state": "listening"})
+
     def test_two_steps_on_one_line(self):
         self.answers = [['{"do":"key","keys":"ctrl+a"}{"do":"key","keys":"ctrl+c"}', '{"do":"done"}']]
         self.b.events.put({"t": "text", "text": "copy all of this for me"})

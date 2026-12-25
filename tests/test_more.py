@@ -61,7 +61,7 @@ class Steps(unittest.TestCase):
         shown = []
         self.brain.preview, self.planner.planned = shown.append, None
         page = look()
-        page.nodes.append({"index": 7, "role": "entry", "name": "", "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
+        page.nodes.append({"index": 7, "role": "entry", "name": "Message", "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
         page.nodes.append({"index": 8, "role": "password text", "name": "", "at": {"x": 120, "y": 120, "w": 60, "h": 20}})
         first = {"do": "type", "text": "hello", "n": 7}
         came = []
@@ -78,9 +78,22 @@ class Steps(unittest.TestCase):
         self.assertEqual([i["n"] for i in shown[-1] if "n" in i], [1, 2])  # typing goes where the click was, so it is no place to count
         self.planner.ahead({"do": "click", "x": 200, "y": 150, "what": "Send"}, page, 1)
         self.assertEqual({k: shown[-1][0][k] for k in "xywh"}, {"x": 484, "y": 336, "w": 32, "h": 28})  # around the place, so the number does not cover it
-        self.planner.model = SimpleNamespace()
-        self.planner.ahead({"do": "type", "text": "secret", "n": 8}, page, 1)
-        self.assertNotIn("text", shown[-1][0])
+        came[:] = ['{"do":"type","text":"hi"}', '{"do":"key","keys":"tab"}', '{"do":"type","text":"there"}', '{"do":"click","n":4,"what":"Trash"}']
+        with mock.patch.object(Look, "field", lambda *_: page.nodes[0]):  # where the caret was before
+            self.planner.ahead({"do": "click", "n": 7, "what": "Message"}, page, 1)
+            self.assertEqual([(i["x"], i.get("text")) for i in shown[-1]], [(120, None), (120, "hi"), (300, None)])  # after Tab nobody knows where
+            self.planner.stepped()
+            self.assertEqual([(i["x"], i.get("n")) for i in shown[-1]], [(120, None), (300, 2)])  # what is done goes, the rest stays
+
+    def test_the_preview_keeps_passwords_to_itself(self):
+        shown, page = [], look()
+        self.brain.preview, self.planner.planned = shown.append, None
+        for i, (role, name) in enumerate((("password text", "Key"), ("text", "Password"), ("text box", "Your PIN"), ("text", ""), ("entry", "סיסמה"), ("text box", "Shipping"))):
+            page.nodes.append({"index": 10 + i, "role": role, "name": name, "at": {"x": 10, "y": 90, "w": 60, "h": 20}})
+            self.planner.model = SimpleNamespace(peek=lambda: ['{"do":"type","text":"hunter2"}'])
+            for step in ({"do": "type", "text": "hunter2", "n": 10 + i}, {"do": "click", "n": 10 + i, "what": name}):
+                self.planner.ahead(step, page, 1)
+                self.assertEqual(any("text" in m for m in shown[-1]), name == "Shipping", (role, name, step["do"]))
 
     def test_words_already_there_are_not_drawn_over(self):
         page = look()

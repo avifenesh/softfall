@@ -11,7 +11,7 @@ import time
 import urllib.parse
 
 import settings
-from hands import EDITABLE
+from hands import EDITABLE, SECRET
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
 from models import Trouble, connect
 
@@ -51,6 +51,7 @@ Rules:
 - Before closing or quitting something, make sure the focused window is the one the person named. Never close or quit as a step the person did not ask for.
 - If you cannot do it, use one "say". You also hear what the person says to others soon after a request. When the words are not meant for you, send only "done".
 - You get a picture of the focused window. Trust it over the list, and never guess: if you cannot see what you need, scroll, "look", or say so. A small drop of light or a blue cursor, a dark caption beside it, and light, blue outlines, numbers and dark labels over the window are Softfall itself; ignore them.
+- To reach a link or a passage on a web page or in a long document that is neither in the list nor in the picture, search the page for its words at once: "key" "ctrl+f", "type" the words without "n", "look", then click what was found. Enter goes to the next match. Do not scroll or press arrows along the page to find it.
 - When the person asks where something is, how to do something, or to be shown, they want to do it themselves: mark the place with a short text and do not click. For more than one step, mark the first and "watch" until they have done it, with "then" to show the next one.
 - When they ask you to wait for something or to act once it happens, use "watch". Never sit in a loop of "look" for something that takes longer than a few seconds.
 - After steps whose result you cannot be sure of, end with "look" and check the picture before "done".
@@ -74,7 +75,7 @@ MEMORY = 600  # seconds that a step is worth mentioning
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 
 if MAC:
-    SYSTEM = SYSTEM.replace("a Linux desktop", "a Mac").replace("ctrl+s", "cmd+s")
+    SYSTEM = SYSTEM.replace("a Linux desktop", "a Mac").replace("ctrl+s", "cmd+s").replace("ctrl+f", "cmd+f")
 
 
 def describe(look, desk, limit=140):
@@ -285,6 +286,7 @@ class Planner:
                     look = brain.see()
                     look.picture = look.picture or picture
                 hands.words = read
+            hands.alive()
             if look.win:
                 brain.lit(look.win, read=True)
             now = describe(look, hands.desk)
@@ -358,6 +360,7 @@ class Planner:
                     break
                 finally:
                     hands.tick = lambda: None
+                self.stepped()
                 shows_from += placed(step)
                 self.took, self.waits = True, 0
                 spoke, blind = do == "say", blind or "x" in step
@@ -395,43 +398,61 @@ class Planner:
         came = [part for line in (peek() if peek else []) for part in apart(line)]
         if self.planned and self.planned[0] is step and self.planned[1] == len(came):
             return
-        steps, items, count = [step], [], 0
+        steps, items, count, own, aim = [step], [], 0, 0, None
         for line in came:
             with contextlib.suppress(ValueError):
                 steps.append(json.loads(line))
         for one in steps[:5]:
             if not isinstance(one, dict) or one.get("do") not in (*PLACED, "key"):
                 break  # after this the window looks different
-            if one["do"] != "key":
+            if one["do"] == "key":
+                aim = False
+            else:
                 try:
-                    at = self.spot(one, look)
+                    at, aim = self.spot(one, look, aim)
                 except (Trouble, KeyError, TypeError, ValueError, AttributeError):
                     break
                 if at and not at["w"]:
                     at = {"x": at["x"] - 16, "y": at["y"] - 14, "w": 32, "h": 28}  # the number stands beside the place, not on it
                 if at:
                     items.append({**at, "n": first + count} if placed(one) else at)
+                    own += one is step
                 count += placed(one)
         if first == 1 and count < 2:  # one place needs no number
             items = [{k: v for k, v in i.items() if k != "n"} for i in items]
         if items or self.planned and self.planned[2]:
             self.brain.preview(items)
-        self.planned = step, len(came), items
+        self.planned = step, len(came), items, own
 
-    def spot(self, step, look):
-        """Where a step lands, and the words that will stand there if the place is still empty."""
+    def stepped(self):
+        """The step is done, so its number and its words go. What comes after it stays."""
+        if self.planned and self.planned[3]:
+            rest = self.planned[2][self.planned[3]:]
+            self.brain.preview(rest)
+            self.planned = None, 0, rest, 0
+
+    def spot(self, step, look, aim=None):
+        """Where a step lands, the words that will stand there if the place is still empty, and where the caret is after it.
+        aim: the control clicked just before. False: the caret went somewhere unknown."""
         if step["do"] == "click" and "x" in step and step.get("n") is None:
             x, y = self.hands.on_screen(look, float(step["x"]), float(step["y"]))
-            return {"x": x, "y": y, "w": 0, "h": 0}
+            return {"x": x, "y": y, "w": 0, "h": 0}, False
         text = str(step.get("text", "")) if step["do"] == "type" else ""
         n = int(step["n"]) if step.get("n") is not None else None
-        node = look.by_index(meant({**step, "n": n}, look) if step["do"] == "click" else n) if n is not None else look.field(text) if text else None
+        if n is not None:
+            node = look.by_index(meant({**step, "n": n}, look) if step["do"] == "click" else n)
+        elif aim:
+            node = aim if aim.get("role") in EDITABLE or "editable" in aim.get("states", []) else None
+        else:
+            node = look.field(text) if text and aim is None else None
+        aim = node or False if step["do"] == "click" else aim
         at = node and self.hands.place(node, look)
         if not at:
-            return None
-        old = ((node.get("text") or {}).get("content") or "").strip()
-        secret = "password" in (node.get("role") or "")
-        return {**at, **({"text": text.split("\n")[0][:120]} if text and not secret and (not old or old == (node.get("name") or "").strip()) else {})}
+            return None, aim
+        old, name = ((node.get("text") or {}).get("content") or "").strip(), (node.get("name") or "").strip()
+        # GTK 4 calls a password field a plain text box, so one without a name shows nothing either.
+        secret = "password" in (node.get("role") or "") or not name or SECRET.search(name)
+        return {**at, **({"text": text.split("\n")[0][:120]} if text and not secret and old in ("", name) else {})}, aim
 
     def needed(self, text, final, passed, talk, did):
         """Whether these words need the planner now. A small model says so, because most half sentences and much other talk do not."""
