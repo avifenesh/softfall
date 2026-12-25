@@ -317,6 +317,9 @@ class Planner:
                     words = words or line
                     continue
                 answered = True
+                if look.replaced and ("n" in step or "from" in step):
+                    more = True  # its numbers belong to an older look
+                    break
                 if moved and (do not in BLIND or "n" in step or step.get("replace") or (hands.desk["focus"] or {}).get("id") != look.win["id"]):
                     more = True  # that needs to see the new window, or yet another one came to the front
                     break
@@ -445,7 +448,7 @@ class Planner:
             node = aim if aim.get("role") in EDITABLE or "editable" in aim.get("states", []) else None
         else:
             node = look.field(text) if text and aim is None else None
-        aim = node or False if step["do"] == "click" else aim
+        aim = node or False if step["do"] == "click" else node if n is not None else aim
         at = node and self.hands.place(node, look)
         if not at:
             return None, aim
@@ -539,7 +542,7 @@ class Planner:
         elif do == "click" and "x" in step:
             # A place has no name of its own, so an unnamed one is held like a risky one.
             what = str(step.get("what") or "")
-            brain.act(act, lambda: hands.click_at(look, float(step["x"]), float(step["y"]), times, button), what or "there", unsure=not what and act == "click", at=lambda: self.spot(step, look))
+            brain.act(act, lambda: hands.click_at(look, float(step["x"]), float(step["y"]), times, button), what or "there", unsure=not what and act == "click", at=lambda: self.spot(step, look)[0])
         elif do == "drag":
             ends = [tuple(map(float, e)) if isinstance(e, list) and len(e) == 2 else look.by_index(e) for e in (step.get("from"), step.get("to"))]
             what = " to ".join((e.get("name") or called(e)) if isinstance(e, dict) else "there" for e in ends)

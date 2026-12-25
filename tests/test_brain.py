@@ -191,9 +191,10 @@ class Words(unittest.TestCase):
             self.b.echo("and then we could write to Dana")
             self.b.unheard()
             self.b.note("Not for me")
+            self.b.say("I lost the microphone.")
             self.assertEqual([m["t"] for m in sent], ["hold", "say"])
             hold.join()
-            self.assertEqual(sent[-1], {"t": "say", "text": ""})  # it goes when the time is over
+            self.assertEqual([m["text"] for m in sent[2:]], ["", "I lost the microphone."])  # it goes when the time is over, and then the other line comes
             self.b.asked, self.b.hush = 0.0, 0.0
 
     def test_enter_on_a_button_counts_as_a_click(self):
@@ -212,6 +213,21 @@ class Words(unittest.TestCase):
         nodes[0]["name"] = "Search"
         self.b.act("key", lambda: did.append(4), "Return")
         self.assertEqual(len(held), 1)
+        asked = []
+        self.b.confirm = lambda line, *_: asked.append(line)
+        nodes[0]["name"] = "Delete"
+        self.b.act("type", lambda: did.append(5), "old notes")
+        self.b.act("key", lambda: did.append(6), "Return")
+        self.assertEqual(asked, [])  # the keys are in the field, whatever was focused before
+        self.b.act("click", lambda: did.append(7), "Options")
+        before = self.b.hands.look_now
+        self.b.act("key", lambda: did.append(8), "Return")
+        self.assertTrue(before.replaced)  # its numbers no longer count
+        self.b.hands.desk = {**self.b.hands.desk, "focus": CHAT}
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(CHAT, 2, 1, nodes, None))
+        self.b.act("click", lambda: did.append(9), "Options")
+        self.b.act("key", lambda: did.append(10), "Return")
+        self.assertEqual((asked, len(held)), (["Click Delete in Editor?", "Click Delete in Slack?"], 1))  # a yes, not just a moment, also in a chat
 
     def test_why_it_was_cancelled_stays_on_screen(self):
         sent = []

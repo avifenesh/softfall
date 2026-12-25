@@ -103,7 +103,8 @@ func paint(_ cg: CGContext, _ at: CGPoint, _ look: Look) {
 final class Motion {
     var state = "listening", level: CGFloat = 0, fixed = true, home = CGPoint.zero, want: CGPoint?, frozen = false, armed = false, light: CGPoint?, ticked = -9.0
     private(set) var away = false, at = CGPoint.zero, lean: CGFloat = 0, shown: CGFloat = 0
-    private var chasing = false, over: Double?, r: CGFloat = 6.2, tint_ = shade("listening"), way: CGFloat = 0, sharp: CGFloat = 0
+    private(set) var r: CGFloat = 6.2
+    private var chasing = false, over: Double?, tint_ = shade("listening"), way: CGFloat = 0, sharp: CGFloat = 0
     private var path: (from: CGPoint, to: CGPoint, begin: Double, long: Double, bend: CGFloat)?, leave = 0.0, trail: [CGPoint] = [], calm = 0.0, last = 0.0
 
     func set(_ new: String, _ now: Double) {

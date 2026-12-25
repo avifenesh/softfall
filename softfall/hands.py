@@ -14,7 +14,7 @@ CLICKABLE = {
     "button", "push button", "toggle button", "check box", "link", "menu item", "radio button", "check menu item",
     "radio menu item", "page tab", "tab", "list item", "tree item", "combo box", "menu", "switch", "menu button", "table cell",
 }
-SECRET = re.compile(r"\bpass(?:word|phrase|code|wort)|\bpin\b|\bcontraseñ|\bmot de passe|\bsenha\b|\bпарол|סיסמ|密码|パスワード", re.IGNORECASE)  # names of fields that nobody else should read
+SECRET = re.compile(r"\bpass(?:word|phrase|code|wort)(?![a-z])|\bpin\b|\bcontraseñ|\bmot de passe|\bsenha\b|\bпарол|סיסמ|密码|パスワード", re.IGNORECASE)  # names of fields that nobody else should read
 EDITABLE = {"text", "entry", "text box", "paragraph", "document web", "terminal", "editbar", "search box"}
 
 
@@ -51,6 +51,7 @@ class Look:
         self.win, self.wid, self.snapshot = win, wid, snapshot
         self.picture = None
         self.stale, self.at = False, time.monotonic()  # stale: something was done since
+        self.replaced = False  # a later one was taken in the middle of an answer, so its numbers no longer count
         self.typing = typing or {}  # which field takes text, as Computer Use sees it
         self.nodes = [n for n in nodes if "showing" in n.get("states", ["showing"])]
 

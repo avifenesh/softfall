@@ -292,7 +292,7 @@ private final class Pill: NSView {
 }
 
 /// What the last picture showed. With Reduce Motion a change is over in one step, so only this tells that there is something new to draw.
-private struct Pose: Equatable { var state: String, home: CGPoint, at: CGPoint, away: Bool, clicks: Bool }
+private struct Pose: Equatable { var state: String, home: CGPoint, at: CGPoint, away: Bool, clicks: Bool, r: CGFloat, ticking: Bool }
 
 /// Everything you see: the drop, the words beside it, the text field, and the light over the window it works in.
 final class Stage: NSObject, NSTextFieldDelegate {
@@ -392,7 +392,7 @@ final class Stage: NSObject, NSTextFieldDelegate {
         let moves = drop.step(now), here = drop.away ? drop.at : drop.home
         // At rest the drop only breathes, which needs few pictures, and none when it is muted.
         let clicks = menu || drop.armed && (drop.fixed || !drop.away)  // the menu hangs on the button
-        let new = Pose(state: drop.state, home: drop.home, at: drop.at, away: drop.away, clicks: clicks)
+        let new = Pose(state: drop.state, home: drop.home, at: drop.at, away: drop.away, clicks: clicks, r: drop.r, ticking: now - drop.ticked < 0.76)
         if !moves, new == pose, pictured > 0, still || drop.state == "muted" || now - pictured < 0.066 { return }
         (pictured, pose) = (now, new)
         let left = drop.state == "hold" && goal == nil ? CGFloat(max(0, (holdEnd - now) / holdTime)) : nil

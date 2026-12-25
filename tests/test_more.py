@@ -50,7 +50,7 @@ def look():
 class Steps(unittest.TestCase):
     def setUp(self):
         self.hands, self.did, self.marks = Fake(), [], []
-        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False, at=None: (self.did.append((kind, what, unsure)), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
+        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False, at=None: (self.did.append((kind, what, unsure)), self.assertIsInstance(at() if at else {}, dict), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
                                      say=lambda text: self.did.append(("say", text)), mine=SimpleNamespace(talk=Talk()), log=lambda *_, **__: None)
         self.planner = Planner(self.hands, self.brain)
 
@@ -97,8 +97,10 @@ class Steps(unittest.TestCase):
 
     def test_words_already_there_are_not_drawn_over(self):
         page = look()
-        page.nodes.append({"index": 7, "role": "entry", "name": "", "text": {"content": "Hi"}, "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
-        self.assertNotIn("text", self.planner.spot({"do": "type", "text": "hello", "n": 7}, page))
+        page.nodes.append({"index": 7, "role": "entry", "name": "Message", "text": {"content": "Hi"}, "at": {"x": 120, "y": 90, "w": 60, "h": 20}})
+        at, _ = self.planner.spot({"do": "type", "text": "hello", "n": 7}, page)
+        self.assertEqual(at["x"], 120)
+        self.assertNotIn("text", at)
 
     def test_right_click_and_double_click(self):
         self.step(do="click", n=3, button="right")

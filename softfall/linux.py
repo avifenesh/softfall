@@ -266,7 +266,7 @@ class Hands(Controls):
     def send_secret(self):
         """Is the caret in a password field?"""
         look = self.look() if self.look_now.stale else self.look_now
-        return any("focused" in n.get("states", []) and ("password" in (n.get("role") or "") or hands.SECRET.search(n.get("name") or "")) for n in look.nodes)
+        return any("focused" in n.get("states", []) and ("password" in (n.get("role") or "") or n.get("role") in hands.EDITABLE and hands.SECRET.search(n.get("name") or "")) for n in look.nodes)
 
     def send_type(self, text):
         for part in pieces(text):
