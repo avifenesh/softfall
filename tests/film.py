@@ -27,7 +27,7 @@ class Film:
         self.audio = [subprocess.Popen([p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for p in ("pipewire", "wireplumber")]
         time.sleep(2)
         session = call("/org/gnome/Mutter/ScreenCast", CAST, "CreateSession", GLib.Variant("(a{sv})", ({},))).unpack()[0]
-        stream = call(session, CAST + ".Session", "RecordMonitor", GLib.Variant("(sa{sv})", ("", {"cursor-mode": GLib.Variant("u", 0)}))).unpack()[0]
+        stream = call(session, CAST + ".Session", "RecordMonitor", GLib.Variant("(sa{sv})", ("", {"cursor-mode": GLib.Variant("u", 1)}))).unpack()[0]
         node, loop = [], GLib.MainLoop()
         bus.signal_subscribe(CAST, CAST + ".Stream", "PipeWireStreamAdded", stream, None, 0, lambda *a: (node.append(a[5].unpack()[0]), loop.quit()))
         call(session, CAST + ".Session", "Start")

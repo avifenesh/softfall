@@ -1,4 +1,4 @@
-"""Real Chrome on real pages, by voice, filmed.   usage: tests/desk.sh /usr/bin/python3 tests/browser.py [FOLDER]"""
+"""Real Chrome on real pages, by voice, filmed.   usage: ONLY="web-go web-form" tests/desk.sh /usr/bin/python3 tests/browser.py [FOLDER]"""
 
 import functools
 import http.server
@@ -54,7 +54,10 @@ TASKS = (
 bad = 0
 with Film(folder) as film:
     start(1.5)
-    for sample, words, want in TASKS:
+    for y in (400, 500):  # the first move of a new device counts only sideways
+        js(f"Main.extensionManager.lookup('softfall@avifenesh').stateObj._pointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), 700, {y})")
+        time.sleep(0.3)
+    for sample, words, want in [t for t in TASKS if t[0] in os.getenv("ONLY", t[0]).split()]:
         began, end = film.say(sample, words)
         time.sleep(max(0, end - time.monotonic()))
         limit = time.monotonic() + 40

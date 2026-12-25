@@ -5,14 +5,14 @@
 
 **Tell your computer what to do and watch it happen.**
 
-A small voice orb for Linux and Mac. It opens apps, clicks, types and scrolls with its own cursor, and it starts while you are still talking.
+A small voice orb for Linux and Mac. It rests beside your pointer, turns into a cursor of its own to click, type and scroll, and starts while you are still talking.
 
 [![CI](https://github.com/avifenesh/softfall/actions/workflows/ci.yml/badge.svg)](https://github.com/avifenesh/softfall/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/softfall)](https://www.npmjs.com/package/softfall)
 [![crates.io](https://img.shields.io/crates/v/softfall)](https://crates.io/crates/softfall)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<img src="https://raw.githubusercontent.com/avifenesh/softfall/main/docs/demo.webp" width="820" alt="Softfall searches Wikipedia, opens an article and scrolls, all by voice">
+<img src="https://raw.githubusercontent.com/avifenesh/softfall/main/docs/demo.webp" width="820" alt="Softfall fills in a form by voice: the drop listens beside the pointer, becomes a cursor, numbers the places it will click and counts down before it sends">
 </div>
 
 - **It starts early.** "Put the word banana in the window, and after that save it" is already typing at "after that".
@@ -78,13 +78,17 @@ You need macOS 15 or later on Apple silicon and [uv](https://docs.astral.sh/uv).
 | Teach it | "Remember that I use Thunderbird." The list is in settings under You, next to your own instructions. |
 | Ask it | "What can you do?" shows examples. It costs nothing. |
 | Mute | "Mute yourself", or right-click the orb. The microphone closes and the orb stays. |
-| Type instead | Click the orb. |
+| Type instead | Rest the pointer on the orb until it grows, then click it. |
 | Stop | Say "stop", press Esc, or click the orb while it works. |
 | Take over | Move the mouse or press a key. Softfall waits until you are done. |
 | Dictate | "Write to Dana that the meeting moved." It works out what the text should say and types while you talk. Pause to think: it hears from your voice whether you are done, and sends nothing before that. Line breaks never send the text. |
 | Follow up | "Again", "undo that", "the same in the other field". It remembers its last 20 steps for ten minutes while the orb is open, in memory only. |
 
-Closing, quitting, deleting and buying need your yes. Softfall names what it is about to do, such as "Quit kitty? Say “close it”", and leaves it alone if you say nothing for eight seconds. "Yes" works too. "Yeah" does not, because speech recognition also writes it for a cough or a mumbled "no". Set a safe word of your own in settings and nothing else lets it go on. The orb asks for it without showing it. To keep other people from giving commands at all, add your voice as well. Sending and publishing wait three seconds instead, with the time running out on the orb. Esc, "no" or a touch of the mouse cancels either. A browser tab you ask it to close just closes, because the browser can bring it back. Softfall does not type into password fields. On a web page, words go into the page, not the address bar.
+The orb is a drop of light. It ripples with your voice, and your words appear next to it: the ones it is sure of are clear, the ones that may still change are faint. While it thinks it turns violet and leans toward the window it reads, whose edge lights up. Then it becomes a cursor and goes to work. What comes next shows before it happens: faint words in the field they will fill, and numbers on the places it will click. A green tick, and it comes back to you. It never stands in the way of a click unless your pointer rests on it.
+
+Closing, quitting, deleting and buying need your yes. Softfall names what it is about to do, such as "Quit kitty? Say “close it”", and leaves it alone if you say nothing for eight seconds. "Yes" works too. "Yeah" does not, because speech recognition also writes it for a cough or a mumbled "no". Set a safe word of your own in settings and nothing else lets it go on. The orb asks for it without showing it. To keep other people from giving commands at all, add your voice as well. Sending and publishing wait three seconds instead, with the time running out in a ring where it will click. Esc, "no" or a touch of the mouse cancels either. A browser tab you ask it to close just closes, because the browser can bring it back. Softfall does not type into password fields. On a web page, words go into the page, not the address bar.
+
+Prefer it out of the way? Settings can keep it at the top or bottom of the screen instead. It also sits at the top on Wayland desktops other than GNOME, which do not tell where the pointer is, and on X11 without a compositor.
 
 Right-click the orb and choose Settings, right-click the icon in the Dock or dash, or open "Softfall Settings", to change anything: the model, the voice, how fast it moves, the safe word, what it asks about.
 
@@ -189,6 +193,7 @@ tests/desk.sh /usr/bin/python3 tests/sight.py        # a window only a picture c
 tests/desk.sh /usr/bin/python3 tests/aim.py          # words go to the page, "the same" means the last step
 SIZE=1280x800 tests/desk.sh /usr/bin/python3 tests/browser.py   # real Chrome on real pages, filmed
 tests/desk.sh /usr/bin/python3 tests/more.py         # right click, drag, marks, watching, memory, mute; DESKTOP=X11 or Hyprland too
+tests/desk.sh /usr/bin/python3 tests/drop.py         # every look of the drop, with pictures; DESKTOP=X11, KDE or Hyprland too
 tests/desk.sh /usr/bin/python3 tests/look.py         # pictures of the settings
 tests/speech.sh && tests/desk.sh /usr/bin/python3 tests/bench.py claude 3
 SOFTFALL_SETTINGS=~/.cache/softfall/hearing.toml tests/desk.sh /usr/bin/python3 tests/hearing.py   # whose voice, meant for it or not

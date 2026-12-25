@@ -73,6 +73,11 @@ class Steps(unittest.TestCase):
         came += ['{"do":"key","keys":"tab"}{"do":"click","n":3,"what":"Save"}', '{"do":"scroll","way":"down"}', '{"do":"click","n":4,"what":"Trash"}']
         self.planner.ahead(first, page, 1)
         self.assertEqual([(i["x"], i["n"]) for i in shown[-1]], [(120, 1), (200, 2)])  # after a scroll the places are others
+        came[:] = ['{"do":"type","text":"hi"}', '{"do":"click","n":4,"what":"Trash"}']
+        self.planner.ahead({"do": "click", "n": 3, "what": "Save"}, page, 1)
+        self.assertEqual([i["n"] for i in shown[-1] if "n" in i], [1, 2])  # typing goes where the click was, so it is no place to count
+        self.planner.ahead({"do": "click", "x": 200, "y": 150, "what": "Send"}, page, 1)
+        self.assertEqual({k: shown[-1][0][k] for k in "xywh"}, {"x": 484, "y": 336, "w": 32, "h": 28})  # around the place, so the number does not cover it
         self.planner.model = SimpleNamespace()
         self.planner.ahead({"do": "type", "text": "secret", "n": 8}, page, 1)
         self.assertNotIn("text", shown[-1][0])

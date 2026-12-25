@@ -798,7 +798,8 @@ class Window(Adw.ApplicationWindow):
         page.append(label("Orb", "title"))
         page.append(label("Where it sits and what it shows.", "quiet"))
         page.append(label("Look", "group"))
-        self.row(page, "Place", "Click where it should sit on your screen", self.place())
+        follows = "GNOME" in os.getenv("XDG_CURRENT_DESKTOP", "") or os.getenv("XDG_SESSION_TYPE") == "x11"
+        self.row(page, "Place", "It rests beside your pointer, or at a fixed place on your screen" if follows else "This desktop does not tell where the pointer is. Beside the pointer means the top here", self.place())
         self.row(page, "Say what it is doing", "A short line beside the orb, such as “Scrolling down”", self.switch("orb.captions"))
         if "GNOME" not in os.getenv("XDG_CURRENT_DESKTOP", ""):
             command = label(shutil.which("softfall") and "softfall" or str(here / "overlay.py"), "fix")

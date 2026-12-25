@@ -65,7 +65,7 @@ Rules:
 ORDERED = re.compile(r"\b(?:remember|forget|don't forget|from now on|keep in mind|always|never|note that)\b", re.IGNORECASE)
 FRAMES = ("window", "frame", "application", "generic", "group", "panel", "filler")
 WORDS = ("label", "static", "heading", "image", "paragraph")  # what nobody means to click when a control has the same name
-PLACED = ("click", "type")  # steps with a place of their own, which the preview shows
+PLACED = ("click", "type")  # steps that the preview shows
 BLIND = ("type", "key", "scroll", "say", "wait", "look", "done")  # what can follow in a window it has not seen
 ASKS = re.compile(r"\b(?:is|are)[.?\s]*$", re.IGNORECASE)  # "how much 12 times 5 is" ends like that and is whole
 TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|send|say|saying|note|let (?:\w+ ){1,3}know)\b", re.IGNORECASE)  # dictation without a word such as "write"
@@ -117,6 +117,11 @@ def recent(steps, now):
 def called(node):
     """What to call a control that has no name."""
     return "the text field" if node.get("role") in EDITABLE else f"the {node.get('role') or 'control'}"
+
+
+def placed(step):
+    """Whether it goes to a place of its own. Words typed after a click go where that was."""
+    return step.get("do") in PLACED and (step.get("n") is not None or "x" in step)
 
 
 def meant(step, look):
@@ -353,7 +358,7 @@ class Planner:
                     break
                 finally:
                     hands.tick = lambda: None
-                shows_from += do in PLACED
+                shows_from += placed(step)
                 self.took, self.waits = True, 0
                 spoke, blind = do == "say", blind or "x" in step
                 did.append(line)
@@ -390,7 +395,7 @@ class Planner:
         came = [part for line in (peek() if peek else []) for part in apart(line)]
         if self.planned and self.planned[0] is step and self.planned[1] == len(came):
             return
-        steps, items = [step], []
+        steps, items, count = [step], [], 0
         for line in came:
             with contextlib.suppress(ValueError):
                 steps.append(json.loads(line))
@@ -402,9 +407,13 @@ class Planner:
                     at = self.spot(one, look)
                 except (Trouble, KeyError, TypeError, ValueError, AttributeError):
                     break
-                items.append(at and {**at, "n": first + len(items)})
-        alone = first == 1 and len(items) < 2
-        items = [{k: v for k, v in i.items() if k != "n" or not alone} for i in items if i]
+                if at and not at["w"]:
+                    at = {"x": at["x"] - 16, "y": at["y"] - 14, "w": 32, "h": 28}  # the number stands beside the place, not on it
+                if at:
+                    items.append({**at, "n": first + count} if placed(one) else at)
+                count += placed(one)
+        if first == 1 and count < 2:  # one place needs no number
+            items = [{k: v for k, v in i.items() if k != "n"} for i in items]
         if items or self.planned and self.planned[2]:
             self.brain.preview(items)
         self.planned = step, len(came), items
