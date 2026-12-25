@@ -97,6 +97,11 @@ def question(kind, what, app):
     return f"{line} in {app}?", next((f"{w} it" for w in ("close", "delete") if w in norm(what).split()), "yes, do it")
 
 
+def refuses(text):
+    """Does it begin like a no?"""
+    return norm(text.replace("’", "'")).split()[:1] in (["no"], ["stop"], ["wait"], ["cancel"], ["don't"])
+
+
 class Shell:
     """The extension at the other end of stdin and stdout."""
 
@@ -194,6 +199,7 @@ class Brain:
         self.decider = decide.Decider(self)
         self.reader = None  # another speech model, which reads finished sentences again
         self.ago = 0.0  # seconds that a sentence was already waiting for it
+        self.vouched = 0, False  # what the words heard here said about that sentence: how surely it is for Softfall, and whether it names it
         self.unread, self.later, self.misread = None, [], False  # the sentence it reads now, what was heard since, and whether its trouble was told
 
     # ---- settings
@@ -258,10 +264,20 @@ class Brain:
 
     def drop(self):
         """Forget a sentence whose end will not be heard, and stop who waits for it."""
+        self.hurry()
         if self.talk.planned:
             self.turn += 1
         self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk = Intent(), "", "", Talk()
+
+    def hurry(self):
+        """A finished sentence that another speech model still reads goes on now, with the words heard here."""
+        if not self.unread:
+            return
+        self.later = [{k: v for k, v in e.items() if k != "sound"} for e in self.later]
+        self.was_read({"mine": self.unread, "event": self.unread, "why": "", "since": time.monotonic()})
+        if self.carry and not self.stray:
+            self.hear("", True, self.whose, settled=True)
 
     def rested(self):
         """What the orb shows when nothing is going on."""
@@ -796,12 +812,19 @@ class Brain:
         whole = f"{self.carry} {raw}".strip()
         if not raw or who == "" or self.deaf or self.asked or self.holding or self.intent.done or self.talk.planned:
             return False
-        if bare(raw) in NOW or bare(raw) in STOP or norm(raw) in CLOSE or self.whole(whole):
+        if bare(raw) in NOW or bare(raw) in STOP or norm(raw) in CLOSE or self.whole(raw) or self.whole(whole):
             return False
-        return bool(self.carry or self.engaged() or gate.for_me(whole, self.conf["voice"]["attention"], False))
+        return bool(self.sure_of(whole)[0])
+
+    def sure_of(self, whole):
+        """How surely these words are for Softfall, as heard here, and whether they name it. A pause in other talk does not make what follows a request."""
+        engaged = self.engaged()
+        level = max(int(engaged), gate.for_me(whole, self.conf["voice"]["attention"], engaged), 1 if self.carry and not self.stray or gate.NAME.match(whole.removeprefix(self.carry).strip()) else 0)
+        return level, engaged or bool(gate.NAME.search(whole))
 
     def reread(self, e, sound):
-        self.unread = mine = object()
+        # What was decided here stands, however the other model spells the name.
+        self.unread = mine = {**e, "vouched": self.sure_of(f"{self.carry} {gate.named(e['text'])}".strip())}
         reader, end = self.reader, time.monotonic() + self.conf["speech"]["wait"]
         self.shell.send(t="state", state="thinking") if not self.busy else None
 
@@ -835,11 +858,36 @@ class Brain:
         if e["why"] and not self.misread:
             self.say(e["why"])
         self.misread = bool(e["why"])
-        self.ago = time.monotonic() - e["since"]  # the pause after the sentence is partly over
-        self.take(e["event"])
-        self.ago = 0.0
+        self.ago, self.vouched = time.monotonic() - e["since"], e["mine"]["vouched"]  # the pause after the sentence is partly over
+        try:
+            self.take({k: v for k, v in e["event"].items() if k != "vouched"})
+        finally:
+            self.ago, self.vouched = 0.0, (0, False)
         for one in later:
             self.take(one)
+
+    def meanwhile(self, e, sound):
+        """While another model reads a sentence, what follows waits its turn. Only an answer to what is on screen cannot wait."""
+        kind, text, who = e["t"], gate.named(e.get("text", "")), e.get("who")
+        if kind == "speech":
+            self.spoke = e.get("at", time.monotonic())
+        if kind in ("partial", "final") and who != "" and (bare(text) in NOW or self.holding and refuses(text)):
+            self.stop()
+            return
+        if self.asked and self.spoke > self.asked and who != "":
+            if kind == "partial":
+                self.heard = text  # the question stays while somebody answers it
+            elif kind == "final" and self.agreed(text):
+                began = max((i for i, x in enumerate(self.later) if x["t"] == "speech"), default=len(self.later))
+                self.later = self.later[:began] + [x for x in self.later[began:] if x["t"] not in ("speech", "partial")]
+                self.hear(e["text"], True, who)
+                return
+        self.later.append(e | ({"sound": sound} if sound else {}))
+
+    def agreed(self, raw):
+        """Is this the yes that the question on screen asks for?"""
+        safe = norm(self.conf["behavior"]["safe_word"])
+        return bool(re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)) if safe else agrees(raw, self.wanted))
 
     def stdin(self):
         for line in sys.stdin:
@@ -882,7 +930,7 @@ class Brain:
             return False
         hangs = bool(HANGING.search(text)) or over is not None and over < 0.5
         writes = len(text.split()) >= 5 and WRITE.search(text) and not SEND.search(text)
-        short, mine = not hangs and not writes, gate.for_me(text, self.conf["voice"]["attention"], self.engaged())
+        short, mine = not hangs and not writes, max(self.talk.sure, gate.for_me(text, self.conf["voice"]["attention"], self.engaged()))
         if short and (self.conf["voice"]["write_pause"] <= 0 or not mine or self.whole(text)):
             return False
         self.clear_now = gate.clear(text)
@@ -900,6 +948,7 @@ class Brain:
 
     def hear(self, text, final, who=None, typed=False, settled=False, over=None):
         """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
+        (sure, direct), self.vouched = self.vouched, (0, False)
         if self.deaf:
             return
         if self.carry and time.monotonic() > self.keep and not self.heard:
@@ -915,6 +964,7 @@ class Brain:
         ):
             # Somebody else speaks, or a new order follows: the words before were all of it.
             self.hear("", True, self.whose, settled=True)
+        self.talk.sure, self.talk.direct = max(self.talk.sure, sure), self.talk.direct or direct
         if final and (bare(raw) in NOW or self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry)):
             if bare(raw) == "stop watching":
                 self.watches.clear()
@@ -931,7 +981,7 @@ class Brain:
         self.heard = "" if final else text
         working = self.busy and not self.glancing or not self.jobs.empty()
         # Before the sentence is over, "stop" may still become "stop the timer". While something runs it cannot wait for that.
-        if (working or self.holding) and bare(raw) in NOW or (self.holding and any(norm(x).split()[:1] in (["no"], ["stop"], ["wait"], ["cancel"], ["don't"]) for x in (raw, text))) or (
+        if (working or self.holding) and bare(raw) in NOW or (self.holding and (refuses(raw) or refuses(text))) or (
             working and re.search(r"[.,;!?]\s+(?:no,?\s+)?(?:stop|cancel|never ?mind)[.!]?$", text, re.IGNORECASE)
         ):
             self.stop()
@@ -939,7 +989,7 @@ class Brain:
         # A yes counts only as the whole sentence, begun after the question, from somebody it may listen to.
         # Any other single word, such as "yeah", settles nothing: the question stays.
         safe = norm(self.conf["behavior"]["safe_word"])
-        yes = (re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)) if safe else agrees(raw, self.wanted)) and who != "" and (typed or self.spoke > self.asked)
+        yes = self.agreed(raw) and who != "" and (typed or self.spoke > self.asked)
         if self.asked and final and (yes or len(norm(raw).split()) < 2 or safe and agrees(raw)):
             self.heard = ""
             if self.carry:
@@ -956,7 +1006,7 @@ class Brain:
         talk.direct = talk.direct or typed or engaged or bool(gate.NAME.search(text))
         talk.update(text, final)
         # Who is it, and is it for me? Both are settled here, before any planner hears about it.
-        sure = 2 if typed or self.intent.done or talk.planned else 0 if who == "" else max(int(engaged), gate.for_me(talk.text, self.conf["voice"]["attention"], engaged))
+        sure = 2 if typed or self.intent.done or talk.planned else 0 if who == "" else max(talk.sure, int(engaged), gate.for_me(talk.text, self.conf["voice"]["attention"], engaged))
         if sure:
             self.yielded = True
         if final:
@@ -1039,10 +1089,7 @@ class Brain:
         if kind not in ("level", "desk", "broke", "read"):
             log("event", event=e)
         if self.unread and kind in ("speech", "partial", "final", "again", "settle"):
-            if kind in ("partial", "final") and bare(gate.named(e["text"])) in NOW and e.get("who") != "":
-                self.stop()
-            else:
-                self.later.append(e | ({"sound": sound} if sound else {}))
+            self.meanwhile(e, sound)
         elif kind == "read":
             self.was_read(e)
         elif kind == "final" and sound and self.reader and self.matters(e["text"], e.get("who")):
@@ -1083,7 +1130,7 @@ class Brain:
             self.show_hint() if self.tour else None
         elif kind == "speech":
             self.talk.paused = False
-            self.deaf, self.spoke, self.rest = False, time.monotonic(), self.rest + 1
+            self.deaf, self.spoke, self.rest = False, e.get("at", time.monotonic()), self.rest + 1  # when it was said, which may be a while ago
             self.shell.send(t="state", state="hearing") if not self.busy else None
             if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1):
                 self.fresh.clear()

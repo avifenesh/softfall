@@ -112,7 +112,7 @@ AGENTS = {
     "Droid": ["droid", "exec", "--output-format", "acp"], "Crush": ["crush", "acp"], "Hermes": ["hermes", "acp"],
 }
 SPEAKERS = ("here", "codex", "gemini", "harness", "openai")  # who may turn a finished sentence into words
-STAYS = " The model on this computer still hears everything first. Only a finished sentence that is for Softfall is read again, never a plain order such as “scroll down”, and never a stranger’s once it knows your voice."
+STAYS = " The model on this computer still hears everything first. Only a finished sentence that is for Softfall is read again, never a plain order such as “scroll down”, and never a stranger’s once it knows your voice. For a while after a request everything you say counts as for Softfall. Longer requests start when your sentence ends, not while you still talk."
 HEARD = {  # and with each of those
     "here": "The model on this computer hears you and that is all. Your voice never leaves it.",
     "codex": "Goes to OpenAI through the login Codex already has. Takes about 2 to 3 seconds a sentence." + STAYS,
@@ -204,6 +204,32 @@ def address(url):
         return False
 
 
+def parses(text):
+    try:
+        tomllib.loads(text)
+        return True
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def parts(lines):
+    """The same lines, with a value that takes several of them in one piece. What is inside a long text is no setting."""
+    out, i = [], 0
+    while i < len(lines):
+        end = i + 1
+        if "=" in lines[i] and not re.match(r"\s*[#\[]", lines[i]):
+            end = next((j for j in range(i + 1, len(lines) + 1) if parses("\n".join(lines[i:j]))), end)
+        out.append("\n".join(lines[i:end]))
+        i = end
+    return out
+
+
+def remark(line):
+    """The comment behind a value. A # inside a text is none."""
+    at = next((i for i, ch in enumerate(line) if ch == "#" and parses(line[:i])), None)
+    return "" if at is None else "  " + line[at:]
+
+
 def save(name, value):
     """Change one setting ("planner" or "voice.pause") and leave the rest of the file, comments included, as it is.
 
@@ -213,7 +239,8 @@ def save(name, value):
     default = (DEFAULTS[table] if table else DEFAULTS)[key]
     check(name, default, value)
     line = f"{key} = {toml(value)}"
-    lines = path.read_text().splitlines() if path.exists() else []
+    lines = path.read_text().removesuffix("\n").split("\n") if path.exists() else []
+    lines = parts(lines) if any(lines) else []
     start = 0 if not table else next((i + 1 for i, x in enumerate(lines) if re.fullmatch(rf"\s*\[{table}\]\s*(#.*)?", x)), None)
     if start is None:
         lines += [""] * bool(lines) + [f"[{table}]", line]
@@ -230,7 +257,7 @@ def save(name, value):
             if not table and end + 1 < len(lines) and lines[end + 1].strip():
                 lines.insert(end + 1, "")
         else:
-            lines[at] = line
+            lines[at] = line + remark(lines[at])
     text = "\n".join(lines) + "\n"
     try:
         got = tomllib.loads(text)
@@ -257,14 +284,19 @@ def toml(value):
         return "{" + ", ".join(f"{json.dumps(k, ensure_ascii=False)} = {toml(v)}" for k, v in value.items()) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(map(toml, value)) + "]"
-    return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def write(text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_suffix(".new")
+    real = path.resolve()  # a link to a file elsewhere stays a link
+    new = real.with_suffix(".new")
+    new.unlink(missing_ok=True)
+    new.touch()
+    if real.exists():
+        new.chmod(real.stat().st_mode & 0o777)
     new.write_text(text)
-    new.replace(path)
+    new.replace(real)
 
 
 def reset():
@@ -324,7 +356,7 @@ NOTES = {
     "decider.key_env": "A variable that holds the key, instead of the keyring.",
     "decider.key_cmd": "Or a command that prints it.",
     "decider.extra": "Sent along with every request.",
-    "speech": "Who turns your words into text. The model on this machine always hears first and drops what is not for Softfall.\nAnother one reads a finished sentence again, only when it is for Softfall, and never a stranger's once it knows your voice.",
+    "speech": "Who turns your words into text. The model on this machine always hears first and drops what is not for Softfall.\nAnother one reads a finished sentence again, only when it is for Softfall, and never a stranger's once it knows your voice.\nFor \"follow\" seconds after a request everything you say counts as for Softfall. With another one, longer requests start when your sentence ends.",
     "speech.use": "here: nothing leaves this machine. codex: your ChatGPT login. gemini: your Google login in Antigravity.\nharness: another agent that takes sound. openai: any service or server that answers at /audio/transcriptions.",
     "speech.command": "For harness, what starts the agent.",
     "speech.url": "For openai: OpenAI, Groq, Mistral, Together, DeepInfra, OpenRouter, or your own server such as http://127.0.0.1:11434/v1",

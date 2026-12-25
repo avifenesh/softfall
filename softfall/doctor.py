@@ -229,6 +229,8 @@ def listener(conf):
         return []
     what, limit = "Speech model", f" It gets the sentences that are for Softfall, and {mine['wait']:g} seconds for each."
     if mine["use"] == "codex":
+        if shutil.which("codex") and not models.signed_in("codex"):
+            return [item(what, BAD, "Nobody is logged in to Codex.", "Run codex login, or choose another under Listening.")]
         return [item(what, GOOD, "Your ChatGPT login in Codex." + limit) if shutil.which("codex") else item(what, BAD, "Codex is not installed.", f"Get it at {AGENTS['codex'][2]} and log in, or choose another under Listening.")]
     if mine["use"] in ("gemini", "harness"):
         command = settings.AGENTS["Antigravity"] if mine["use"] == "gemini" else mine["command"]
@@ -254,6 +256,9 @@ def gate(conf):
     return account("Small model", *chosen)
 
 
+LOGIN = {"claude": ("claude", "auth", "login"), "codex": ("codex", "login")}
+
+
 def account(what, name, mine):
     """Is what this model needs here? Whether it answers is for "Try it", which costs a request."""
     if name in AGENTS or name == "harness":
@@ -266,6 +271,8 @@ def account(what, name, mine):
             if others:
                 return item(what, BAD, f"{title} is not installed ({command[0]}).", f"You have {' and '.join(others)}. Choose it under Model in softfall settings.")
             return item(what, BAD, f"{title} is not installed ({command[0]}).", f"Get it at {home} and log in, or choose another under Model." if home else "Install it, or change the command under Model.")
+        if not mine.get("command") and not models.signed_in(name):
+            return item(what, BAD, f"Nobody is logged in to {title}.", f"Run {' '.join(LOGIN[name])}, or choose another under Model.")
         return item(what, GOOD, f"{title}{', ' + mine['model'] if mine['model'] else ''}. “Try it” under Model shows whether it answers.")
     if name == "local":
         try:

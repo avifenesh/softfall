@@ -489,7 +489,14 @@ private struct InUse: View {
         }.padding(.horizontal, 22).padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
             .onAppear(perform: look).onChange(of: json(store.conf)) { said = ""; look() }
     }
-    private func look() { store.ask(["do": "inuse"]) { ok, error in now = ok as? J ?? ["name": "Model", "well": false, "text": error ?? ""] } }
+    /// A slow answer about an earlier choice must not take the place of the one for the newer.
+    private func look() {
+        let about = json(store.conf)
+        store.ask(["do": "inuse"]) { ok, error in
+            guard about == json(store.conf) else { return }
+            now = ok as? J ?? ["name": "Model", "well": false, "text": error ?? ""]
+        }
+    }
 }
 
 private struct ModelPage: View {
@@ -653,6 +660,10 @@ private struct ListeningPage: View {
     /// One sentence through the microphone, and what each model made of it.
     private func test(_ use: String) {
         (testing, heard) = (true, "One moment …")
+        NSApp.keyWindow?.makeFirstResponder(nil)  // saves what is still being typed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { hearing(use) }
+    }
+    private func hearing(_ use: String) {
         store.ask(["do": "heard"], progress: { loud = $0 }, now: { kind, text in heard = kind == "ready" ? "Say something …" : kind == "asking" ? "“\(text)”\nAsking the other one …" : "“\(text)”" }) { ok, error in
             (testing, loud) = (false, 0)
             guard let m = ok as? J else { heard = error ?? ""; return }

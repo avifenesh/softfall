@@ -111,6 +111,7 @@
 
 # Who turns your words into text. The model on this machine always hears first and drops what is not for Softfall.
 # Another one reads a finished sentence again, only when it is for Softfall, and never a stranger's once it knows your voice.
+# For "follow" seconds after a request everything you say counts as for Softfall. With another one, longer requests start when your sentence ends.
 [speech]
 #   here: nothing leaves this machine. codex: your ChatGPT login. gemini: your Google login in Antigravity.
 #   harness: another agent that takes sound. openai: any service or server that answers at /audio/transcriptions.

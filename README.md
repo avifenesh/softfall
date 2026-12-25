@@ -46,7 +46,7 @@ Recorded at real speed on the test desktop, with Claude Code as the model and a 
 
 ## Choose your model
 
-**You may not have to.** Softfall looks at what is on your computer and takes the first it finds: Claude Code, Codex, OpenCode, Pi, a model server that runs, then another agent. An API key costs money, so it is never used without your choice.
+**You may not have to.** Softfall looks at what is on your computer and takes the first it finds: Claude Code or Codex when you are logged in, OpenCode, Pi, a model server that runs, then another agent. An API key costs money, so it is never used without your choice.
 
 Settings show everything it found, with a dot. Pick another with one click and press **Try it**.
 
@@ -81,7 +81,7 @@ Agents run without their own tools. One that tries to use a tool is stopped. An 
 <summary><b>Local models</b></summary>
 <br>
 
-Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan, GPT4All, KoboldCpp, oMLX, TextGen, Docker Model Runner and Lemonade are found on their usual ports. Softfall takes the model that is loaded, or you pick one. If a server is installed but not running, settings say how to start it. With another address:
+Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan, GPT4All, KoboldCpp, oMLX, TextGen, Docker Model Runner and Lemonade are found on their usual ports. Softfall takes the model that is loaded, or you pick one. If Ollama, LM Studio, llama.cpp, vLLM, Jan or Lemonade is installed but not running, settings say how to start it. With another address:
 
 ```toml
 planner = "local"
@@ -143,7 +143,7 @@ Speech is recognized on your computer, and that is the default. If it misses nam
 | **A speech service** | a key for OpenAI, Groq, Mistral, Together, DeepInfra or OpenRouter, or your own server with `/audio/transcriptions` |
 | **Another agent** | an agent that takes sound |
 
-The model on your computer always hears first, shows your words while you talk, and decides what is for Softfall. The other one gets a finished sentence only when it is for Softfall, never a plain command such as "scroll down", and never a stranger's voice once it knows yours. If it does not answer within four seconds, the words heard here count.
+The model on your computer always hears first, shows your words while you talk, and decides what is for Softfall. The other one gets a finished sentence only when it is for Softfall, never a plain command such as "scroll down", and never a stranger's voice once it knows yours. If it does not answer within four seconds, the words heard here count. Longer requests then start when your sentence ends, not while you still talk.
 
 Claude is not in this list, because Claude Code's voice input is not open to other programs. You can still use ChatGPT to hear and Claude to act.
 
@@ -155,7 +155,7 @@ Claude is not in this list, because Claude Code's voice input is not open to oth
 |---|---|---|
 | Plain commands: open, scroll, click, press | nothing | everything, unless a page is opened |
 | Longer requests | your words as text, the text and a picture of the window in use, and the titles of the others, to **the model you chose** | your voice, your voice print, the settings and keys |
-| Another speech model, if you choose one | the sound of a finished sentence that is for Softfall | everything else you say |
+| Another speech model, if you choose one | the sound of finished sentences for Softfall. For a minute after a request that is everything you say | plain commands, other talk before and after that, strangers once it knows your voice |
 | A local model | nothing | everything |
 
 Mute Softfall before a private call: for a minute after a request, what you say goes straight to the model. Switch the pictures off under Acting. Softfall has no server and collects nothing.

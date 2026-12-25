@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 
+import brain
 import models
 import settings
 import speech
@@ -69,6 +70,9 @@ class Service(unittest.TestCase):
         self.assertEqual(speech.sane('"Search for Alan Turing."', "search for alan touring"), "Search for Alan Turing.")
         self.assertEqual(speech.sane("Alan Turing was a British mathematician who is seen as the father of computer science and much else, born in 1912.", "who was alan turing"), "")
         self.assertEqual(speech.sane("", "scroll down"), "")
+        for no in ("I'm sorry, but I can't transcribe this audio.", "There is no speech in the recording.", "I’m unable to process audio."):
+            self.assertEqual(speech.sane(no, "Reply to Omer."), "")
+        self.assertEqual(speech.sane("I can't open the audio settings.", "I can't open the audio settings"), "I can't open the audio settings.")
 
 
 class Login(unittest.TestCase):
@@ -159,6 +163,103 @@ class Reading(test_brain.Words):
         self.assertLess(said.index("the meeting is on Friday"), said.index("explain what this page"))
 
 
+    # ---- an answer to what is on screen does not wait, and an old yes answers nothing
+
+    def busy_with_a_reading(self):
+        self.hold.clear()
+        self.final("Softfall, write to Dana that the meeting is on Friday.")
+        self.until(lambda: self.sent)
+
+    def step(self, job):
+        """One step of a request, on a thread of its own, and how it ended."""
+        ended = []
+
+        def run():
+            self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+            try:
+                job()
+                ended.append("done")
+            except brain.Stopped:
+                ended.append("stopped")
+
+        threading.Thread(target=run, daemon=True).start()
+        self.until(lambda: self.b.holding)
+        return ended
+
+    def test_a_no_cancels_while_a_sentence_is_read(self):
+        for no in ("No.", "Wait.", "No, don't send it.", "Don't send it."):
+            self.sent.clear()
+            self.busy_with_a_reading()
+            ended = self.step(lambda: self.b.pause(0.6, "Clicking Send"))
+            self.final(no)
+            self.until(lambda ended=ended: ended)
+            self.assertEqual(ended, ["stopped"], no)
+            self.assertEqual(len(self.sent), 1)  # and the no itself went nowhere
+            self.hold.set()
+
+    def test_a_yes_from_before_the_question_answers_nothing(self):
+        self.b.conf = {**self.b.conf, "behavior": {**self.b.conf["behavior"], "ask_for": 2.0}}
+        self.busy_with_a_reading()
+        before = time.monotonic()
+        for e in ({"t": "speech", "at": before}, {"t": "final", "text": "Yes, do it.", "who": None, "over": 1.0, "sound": SOUND}):
+            self.b.events.put(e)
+        time.sleep(0.05)
+        ended = self.step(lambda: self.b.confirm("Click Delete in Editor?", "yes, do it"))
+        self.hold.set()
+        self.until(lambda: ended)
+        self.assertEqual(ended, ["stopped"])
+
+    def test_a_yes_to_the_question_does_not_wait(self):
+        self.busy_with_a_reading()
+        ended = self.step(lambda: self.b.confirm("Click Delete in Editor?", "yes, do it"))
+        self.final("Yes, do it.")
+        self.until(lambda: ended, 0.8)
+        self.assertEqual(ended, ["done"])
+        self.hold.set()
+
+    # ---- what stays on this computer
+
+    def test_other_talk_stays_after_a_pause_too(self):
+        self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "write_pause": 0.5}}
+        for attention in ("smart", "name"):
+            self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "attention": attention}}
+            self.final("So yesterday she told me that the")
+            self.final("doctor said it was nothing.")
+            self.quiet()
+            time.sleep(1)
+
+    def test_a_plain_order_after_a_request_stays(self):
+        self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "write_pause": 0.6}}
+        self.b.hands.scroll = lambda *a, **k: None
+        self.final("Softfall, explain what this page is about.")
+        self.until(lambda: self.sent)
+        time.sleep(0.05)
+        self.final("Scroll down.")
+        time.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+
+    # ---- no sentence gets lost
+
+    def test_the_name_spelled_another_way_is_still_the_name(self):
+        for attention in ("smart", "name"):
+            for pause in (0, 0.2):
+                self.asked.clear()
+                self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "attention": attention, "write_pause": pause}}
+                self.words = "Softball, write to Dana that the meeting is on Friday."
+                self.final("Softfall, write to Donna that the meeting is on Friday.")
+                self.until(lambda: self.asked)
+                self.assertIn("Dana", self.asked[0])
+
+    def test_typing_or_a_new_setting_does_not_lose_a_sentence(self):
+        for then in (lambda: self.b.events.put({"t": "text", "text": "Explain what this page is about."}), self.b.drop):
+            self.asked.clear()
+            self.sent.clear()
+            self.busy_with_a_reading()
+            then()
+            self.until(lambda: "Friday" in " ".join(self.asked))
+            self.hold.set()
+
+
 class Auto(unittest.TestCase):
     """Which model is taken when nobody chose one."""
 
@@ -174,6 +275,26 @@ class Auto(unittest.TestCase):
         self.assertEqual(self.pick(["qwen"], [server])[0], "local")
         self.assertEqual(self.pick(["qwen"], [{**server, "model": ""}]), ("harness", ["qwen", "--acp"]))
         self.assertEqual(self.pick([])[0], "auto")
+
+    def test_a_program_without_a_login_is_passed_over(self):
+        self.addCleanup(models.known.clear)
+        models.known.update(claude=(False, time.monotonic()), codex=(True, time.monotonic()))
+        self.assertEqual(self.pick(["claude", "codex"])[0], "codex")
+        self.assertEqual(self.pick(["claude", "pi"])[0], "pi")
+        self.assertEqual(self.pick(["claude"], [{"model": "qwen:8b", "name": "Ollama"}])[0], "local")
+        self.assertEqual(self.pick(["claude"])[0], "claude")  # which then says that nobody is logged in
+
+    def test_a_server_that_stopped_is_replaced(self):
+        with mock.patch("shutil.which", lambda name: name if name == "qwen" else None), mock.patch.object(models, "servers", lambda: list(here)):
+            here = [{"model": "qwen:8b", "name": "Ollama"}]
+            conf = models.picked(settings.DEFAULTS)
+            self.assertEqual((conf["planner"], models.again(conf)["planner"]), ("local", "local"))
+            here.clear()
+            self.assertEqual((models.again(conf)["planner"], models.again(conf)["harness"]["command"]), ("harness", ["qwen", "--acp"]))
+            here.append({"model": "qwen:8b", "name": "Ollama"})
+            self.assertEqual((models.again(models.again(conf))["planner"], models.again(conf)["harness"]["command"]), ("local", []))
+        chosen = {**settings.DEFAULTS, "planner": "codex"}
+        self.assertIs(models.again(chosen), chosen)
 
     def test_a_key_that_lies_around_is_only_offered(self):
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "not-a-real-key"}):

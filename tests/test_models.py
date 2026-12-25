@@ -151,6 +151,37 @@ class Apis(Base):
 
 
 class File(Base):
+    def test_a_comment_behind_a_value_stays(self):
+        settings.path.write_text('[voice]\npause = 0.8  # Dana needs longer\nmodel = "a # b"\n')
+        settings.save("voice.pause", 0.6)
+        self.assertIn("pause = 0.6  # Dana needs longer", settings.path.read_text())
+
+    def test_a_value_of_several_lines(self):
+        settings.path.write_text('[behavior]\ninstructions = """\nCall me Avi.\n[pace = 3]\n# not a comment\n"""  # mine\nhold_words = [\n  "merge",  # work\n]\npace = "fast"\n\n[orb]\ncaptions = false\n')
+        settings.save("behavior.pace", "balanced")
+        settings.save("behavior.hold", 5.0)
+        self.assertIn("[pace = 3]", settings.load()["behavior"]["instructions"])
+        settings.save("behavior.instructions", "Short answers.\n[please]")
+        settings.save("behavior.hold_words", ["deploy"])
+        got = settings.load()
+        self.assertEqual((got["behavior"]["instructions"], got["behavior"]["hold_words"], got["behavior"]["pace"], got["behavior"]["hold"], got["orb"]["captions"]), ("Short answers.\n[please]", ["deploy"], "balanced", 5.0, False))
+        self.assertIn("# mine", settings.path.read_text())
+
+    def test_odd_characters_do_not_block_the_next_save(self):
+        for odd in ("\u2028", "\x85", "\x7f", "\x0c", "\r"):
+            settings.save("behavior.instructions", f"one{odd}two")
+            settings.save("behavior.pace", "fast")
+            self.assertEqual(settings.load()["behavior"]["instructions"], f"one{odd}two")
+
+    def test_the_file_keeps_its_rights_and_its_place(self):
+        real = settings.path.with_name("elsewhere.toml")
+        real.write_text("")
+        real.chmod(0o600)
+        settings.path.symlink_to(real)
+        settings.save("behavior.pace", "fast")
+        self.assertTrue(settings.path.is_symlink())
+        self.assertEqual((real.stat().st_mode & 0o777, settings.load()["behavior"]["pace"]), (0o600, "fast"))
+
     def test_change_keeps_the_rest(self):
         settings.path.write_text('# mine\nplanner = "local"  # at home\n\n[local]\n# the big one\nmodel = "a"\n\n[voice]\npause = 0.4\n')
         settings.save("local.model", 'b "x"')

@@ -8,6 +8,7 @@ import concurrent.futures
 import contextlib
 import http.client
 import json
+import math
 import os
 import queue
 import re
@@ -697,6 +698,24 @@ def agents():
     return {name: command for name, command in settings.AGENTS.items() if shutil.which(command[0])}
 
 
+STATUS = {"claude": ("claude", "auth", "status"), "codex": ("codex", "login", "status")}  # they fail when nobody is logged in. The others have no quick way to tell
+known = {}  # the last answers, and when they came
+
+
+def signed_in(name):
+    """Is somebody logged in there? Yes when it cannot be told."""
+    if name not in STATUS:
+        return True
+    said, at = known.get(name, (True, -math.inf))
+    if time.monotonic() - at > (300 if said else 10):
+        try:
+            said = subprocess.run(STATUS[name], check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=5).returncode != 1
+        except (OSError, subprocess.TimeoutExpired):
+            said = True
+        known[name] = said, time.monotonic()
+    return said
+
+
 def picked(conf):
     """The settings with "auto" replaced by the first model that is here. It stays "auto" when there is none.
 
@@ -704,13 +723,20 @@ def picked(conf):
     """
     if conf["planner"] != "auto":
         return conf
-    if name := next((n for n, program in LOGINS.items() if shutil.which(program)), None):
+    conf = {**conf, "auto": conf["harness"]}  # so that again() can look once more
+    here = [n for n, program in LOGINS.items() if shutil.which(program)]
+    if name := next((n for n in here if conf[n].get("command") or signed_in(n)), None):
         return {**conf, "planner": name}
     if any(s["model"] for s in servers()):
         return {**conf, "planner": "local"}
     if other := next(iter(agents().values()), None):
         return {**conf, "planner": "harness", "harness": {**conf["harness"], "command": other}}
-    return conf
+    return {**conf, "planner": here[0]} if here else conf  # it will say that nobody is logged in
+
+
+def again(conf):
+    """The same choice made anew: a server may have stopped since, or somebody logged in."""
+    return picked({**{k: v for k, v in conf.items() if k != "auto"}, "planner": "auto", "harness": conf["auto"]} if "auto" in conf else conf)
 
 
 def make(conf, system):

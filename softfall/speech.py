@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -129,9 +130,14 @@ def offered(conf):
         reader.close()
 
 
+REFUSAL = re.compile(r"(?=.*\b(?:sorry|can(?:no|'|’)t|unable|could(?: not|n['’]t)|no|not|don['’]t|please)\b).*\b(?:audio|recording|transcri\w+|speech|sound file)\b", re.IGNORECASE)
+
+
 def sane(text, heard):
     """Its words, unless it answered the sentence instead of writing it down."""
     text = " ".join(text.split()).strip('"“”')
+    if REFUSAL.search(text) and not re.search(r"audio|record|transcri|speech|sound", heard, re.IGNORECASE):
+        return ""
     few, many = len(heard.split()), len(text.split())
     return text if text and many <= 2 * few + 6 and few <= 2 * many + 6 else ""
 

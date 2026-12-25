@@ -13,7 +13,7 @@ import urllib.parse
 import settings
 from hands import EDITABLE, SECRET
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
-from models import Trouble, connect, picked
+from models import Trouble, again, connect
 
 SYSTEM = """You operate a Linux desktop for a person who is speaking to you. Reply only with JSON objects, one per line, each a step:
 {"do":"open","app":"calculator"}            open or switch to an app
@@ -194,6 +194,7 @@ class Talk:
         self.doubt = False  # it may not be for Softfall at all, so the deciding model confirms it
         self.direct = False  # said to Softfall by name, or soon after a request, so nobody needs to confirm it
         self.paused = False  # silent for a moment, but not known to be finished
+        self.sure = 0  # how surely it is for Softfall, when another model has written the words since
 
     def update(self, text, final):
         if text and text != self.text:
@@ -211,7 +212,10 @@ class Planner:
 
     def connect(self):
         """Have the next model process ready before it is needed."""
-        conf = self.brain.conf = picked(self.brain.conf)  # with "auto" a model may have come since
+        was = self.brain.conf
+        conf = again(was)  # with "auto" a model may have come or gone since
+        if self.brain.conf is was:  # else the settings changed meanwhile, and another connect follows
+            self.brain.conf = conf
         chosen = conf["planner"], conf.get(conf["planner"])
         if self.model:
             if getattr(self.model, "reads_only", False):

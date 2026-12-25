@@ -723,9 +723,13 @@ class Window(Adw.ApplicationWindow):
             return
         if key == "harness":
             self.agents(box, "speech.command", lambda: None)
-        model = self.pick("speech.model", "A good one of that account" if key != "openai" else speech.model({**self.conf["speech"], "model": ""}) or "Choose one", lambda: self.conf, speech.offered)
+        def good():
+            return "A good one of that account" if key != "openai" else speech.model({**self.conf["speech"], "model": ""}) or "Choose one"
+
+        model = self.pick("speech.model", good(), lambda: self.conf, speech.offered)
         if key == "openai":
-            self.service(box, "speech", {n: url for n, (url, _) in settings.SPEECHES.items()}, list(model)[0])
+            field = list(model)[0]
+            self.service(box, "speech", {n: url for n, (url, _) in settings.SPEECHES.items()}, field, lambda: field.set_placeholder_text(good()))
         self.row(box, "Its model", "", model)
         self.row(box, "Language", "Such as en or de. Empty means it finds out", self.entry("speech.language", "any", width=120))
         self.row(box, "Wait for it", "After that the words this computer heard count", self.scale("speech.wait", 1, 30, 0.5, "s"))
