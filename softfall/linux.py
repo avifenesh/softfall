@@ -156,7 +156,9 @@ class Hands(Controls):
         for key in (w.get("app_id"), w.get("wm_class")):
             if key:
                 key = key.lower().removesuffix(".desktop")
-                return self.names.get(key) or self.names.get(key.rsplit(".", 1)[-1]) or key.rsplit(".", 1)[-1]
+                if name := self.names.get(key) or self.names.get(key.rsplit(".", 1)[-1]):
+                    return name
+                return key if "__" in key else key.rsplit(".", 1)[-1]  # a page opened as an app is called after its address
         return ""
 
     def windows(self, tell):

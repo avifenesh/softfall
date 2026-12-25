@@ -19,6 +19,7 @@ say web-link "Scroll back to the top, and click on the link that says Bletchley 
 say web-tab "Open a new tab and go to python dot org."
 say web-form "Go to localhost port 8765 slash form dot html, then write Dana as the name, put the meeting is on Friday in the message, and send it."
 say web-fill "Write Dana as the name, put the meeting is on Friday in the message, and send it."
+say mail "Write to Dana that the meeting moved to Friday at ten, and ask if she can bring the plans. Then send it."
 say aim-type "Type hello there."
 say remember "Remember that I drink green tea."
 say guide "I want to do it myself. Show me how to download the report."

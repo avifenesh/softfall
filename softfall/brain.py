@@ -77,14 +77,20 @@ def caption(kind, what):
     if kind == "scroll":
         return f"Scrolling {what.replace('to ', 'to the ')}"
     if kind == "key":
+        if closes(what.split("+")):
+            return "Quitting" if what.endswith("+q") else "Closing the window" if what.endswith("F4") else "Closing it"
         names = {"Control_L": "Ctrl", "Shift_L": "Shift", "Alt_L": "Alt", "Super_L": "Super", "Return": "Enter", **({"Super_L": "Cmd", "Alt_L": "Option"} if MAC else {})}
         return "Pressing " + "+".join(names.get(k, k.replace("_", " ").capitalize()) for k in what.split("+"))
     verb = {"open": "Opening", "url": "Opening", "click": "Clicking", "point": "Here is", "menu": "Right-clicking", "drag": "Dragging", "window": "Switching to"}[kind]
     return f"{verb} {re.sub(r'^https?://(?:www[.])?|[/?#].*$', '', what) if kind == 'url' else what}"
 
 
+WEB_APP = re.compile(r"(?:google-)?(?:chrome|chromium|msedge|brave|vivaldi)-.*(?:__|-default$|-profile)", re.I)  # what a browser calls the window of a page opened as an app
+
+
 def question(kind, what, app):
     """What to ask, and the words that answer it. Two words are heard far more reliably than a yes."""
+    app = "web app" if WEB_APP.match(app) else app
     if kind == "key" and closes(what.split("+")):
         return f"Quit {app}?" if what.endswith("+q") else f"Close this {app} window?" if what.endswith("F4") else f"Close this in {app}?", "close it"
     line = caption(kind, what).replace("Pressing", "Press").replace("Clicking", "Click")

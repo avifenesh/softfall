@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="theme-color" content="#e8ecf5"><title>New message</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 Inter,"Adwaita Sans",system-ui,sans-serif;color:#1d2433;background:#f3f5fa;display:grid;grid-template-columns:250px 1fr;height:100vh}
+aside{padding:26px 18px;background:#e8ecf5}h1{font-size:19px;letter-spacing:-.3px;margin:0 10px 20px}aside p{margin:0 0 4px;padding:9px 12px;border-radius:10px;color:#56607a}aside p.on{background:#fff;color:#1d2433;font-weight:600}
+main{padding:30px 40px;display:flex;flex-direction:column}form{background:#fff;border-radius:18px;padding:12px 28px 24px;flex:1;display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(40,60,110,.08)}
+.line{display:flex;align-items:center;border-bottom:1px solid #e6eaf2}label{width:80px;color:#77819a}input,textarea{font:inherit;color:inherit;border:0;outline:0;flex:1;padding:15px 0;background:none}
+textarea{resize:none;padding:20px 0;font-size:17px;line-height:1.6}.foot{display:flex;justify-content:flex-end}button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:12px 28px;background:#3557d6;color:#fff}
+.sent{margin:auto;text-align:center;color:#56607a}.sent b{display:block;font-size:26px;letter-spacing:-.4px;color:#1d2433}
+</style>
+<aside><h1>Mail</h1><p>Inbox</p><p class="on">New message</p><p>Sent</p><p>Archive</p></aside>
+<main><form onsubmit="document.title='Sent to '+to.value+': '+message.value.replace(/\n/g,' ');this.innerHTML='<div class=sent><b>Sent</b>Your message to '+to.value.replace(/[<&]/g,'')+' is on its way.</div>';return false">
+<div class="line"><label for="to">To</label><input id="to" autofocus></div><div class="line"><label for="subject">Subject</label><input id="subject"></div>
+<textarea id="message" aria-label="Message" placeholder="Write something"></textarea><div class="foot"><button>Send</button></div></form></main></html>

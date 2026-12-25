@@ -438,6 +438,10 @@ class Words(unittest.TestCase):
         time.sleep(1.2)
         self.assertEqual(self.asked, [])
 
+    def test_a_page_opened_as_an_app_has_no_name_to_read_out(self):
+        self.assertEqual(brain.question("key", "Alt_L+F4", "chrome-127.0.0.1__mail.html-Default")[0], "Close this web app window?")
+        self.assertEqual(brain.question("key", "Alt_L+F4", "Google Chrome")[0], "Close this Google Chrome window?")
+
     def test_a_waiting_sentence_survives_a_question(self):
         self.slow(1)
         self.answers = [lambda alive: time.sleep(0.3) or ['{"do":"key","keys":"alt+f4"}' if not brain.MAC else '{"do":"key","keys":"cmd+q"}']]

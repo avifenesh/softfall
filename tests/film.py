@@ -57,18 +57,19 @@ class Film:
     def cut(self, name):
         length = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", self.raw], text=True))
         zero = self.stop - length
-        inputs, sound, picture = ["-i", str(self.raw)], [], "[0:v]pad=iw:ih+56:0:0:0x111418"
+        inputs, sound, picture = ["-i", str(self.raw)], [], "[0:v]pad=iw:ih+64:0:0:0x14151b"
         for i, m in enumerate(self.marks, 1):
             at, end = m["at"] - zero, m["end"] - zero
             text = self.folder / f"words{i}.txt"
-            text.write_text(m["words"])
+            text.write_text(f"“{m['words']}”")
             inputs += ["-i", m["wav"]]
             sound.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=mono,adelay={int(at * 1000)}[a{i}]")
-            picture += f",drawtext=textfile={text}:fontcolor=white:fontsize=19:x=20:y=h-37:enable='between(t,{at:.2f},{end:.2f})'"
-        start = max(0, self.marks[0]["at"] - zero - 2)
+            picture += f",drawtext=textfile={text}:font=Inter:fontcolor=0xeef0f5:fontsize=22:x=(w-text_w)/2:y=h-43:enable='between(t,{at:.2f},{end + 1:.2f})'"
+        start = max(0, self.marks[0]["at"] - zero - 1.2)
         mix = "".join(f"[a{i}]" for i in range(1, len(sound) + 1)) + f"amix=inputs={len(sound)}:normalize=0,apad[a]"
         subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join([picture + "[v]", *sound, mix]), "-map", "[v]", "-map", "[a]", "-ss", f"{start:.2f}",
                         "-t", f"{length - start:.2f}", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", self.folder / name], check=True)
+        self.length = length - start
         for e in events():
             if e["t"] in ("start", "hold", "say", "ignored"):
                 print(f"{e['at'] - zero - start:6.2f}", e["t"], e.get("kind", ""), str(e.get("what", e.get("text", "")))[:90])
