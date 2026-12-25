@@ -197,7 +197,7 @@ def ears(conf):
 
 def planner(conf):
     """The model you chose, and what else is here to choose from."""
-    out, there = account("Model", conf["planner"], conf[conf["planner"]]), models.around(conf["planner"])
+    out, there = account("Model", conf["planner"], conf[conf["planner"]]), models.around(conf)
     if not there:
         return out
     if out["state"] == BAD:
@@ -308,7 +308,8 @@ def installed():
 
 def loggedout():
     """Agents that are installed but have nobody logged in, for the same tiles. Asking them takes a moment."""
-    return [name for name, there in installed().items() if there and not models.signed_in(name)]
+    conf = file()[0]
+    return [name for name, there in installed().items() if there and not models.ready(conf, name)]
 
 
 def checks():

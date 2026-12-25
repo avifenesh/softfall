@@ -93,6 +93,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.choice(["claude", "codex"], ollama, ["9", "x", "3"]), ("local", 3))
         self.assertEqual(self.choice(["codex"], [], [""]), ("codex", 1))  # it is here, and still yours to choose
         self.assertEqual(self.choice(["claude"], [], ["2"], {"Qwen Code": ["qwen", "--acp"]}), ("harness", 1))
+        self.assertEqual(self.choice(["codex", "pi"], [], [EOFError]), (False, 1))  # no answer is no choice
         self.assertEqual(self.choice(["codex", "pi"], [], [""]), ("codex", 1))
 
     def keys(self, desktop, name, before):

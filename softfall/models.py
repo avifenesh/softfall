@@ -719,9 +719,16 @@ def both(names):
     return " and ".join(x for x in (", ".join(names[:-1]), *names[-1:]) if x)
 
 
-def around(but=""):
+def ready(conf, name):
+    """Is this agent here, with somebody logged in? One started by a command of its own has its own way to log in."""
+    own = conf[name].get("command")
+    return bool(shutil.which(own[0] if own else LOGINS[name]) and (own or signed_in(name)))
+
+
+def around(conf):
     """What else could answer on this computer, by name. Nobody is switched to it: which model gets your words is your choice."""
-    there = [NAMES[n] for n, program in LOGINS.items() if n != but and shutil.which(program) and signed_in(n)]
+    but = conf["planner"]
+    there = [NAMES[n] for n in LOGINS if n != but and ready(conf, n)]
     there += [s["name"] for s in servers() if s["model"]] if but != "local" else []
     return there + (list(agents()) if but != "harness" else [])
 

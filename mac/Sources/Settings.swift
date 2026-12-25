@@ -130,9 +130,11 @@ final class Store: ObservableObject {
     func find() {
         servers = nil
         ask(["do": "servers"]) { [weak self] ok, _ in self?.servers = ok as? [J] ?? [] }
-        ask(["do": "loggedout"]) { [weak self] ok, _ in self?.loggedout = ok as? [String] ?? [] }
+        logins()
         ask(["do": "asleep"]) { [weak self] ok, _ in self?.asleep = ok as? [J] ?? [] }
     }
+
+    func logins() { ask(["do": "loggedout"]) { [weak self] ok, _ in self?.loggedout = ok as? [String] ?? [] } }
 
     func value(_ name: String) -> Any? {
         let p = name.split(separator: ".").map(String.init)
@@ -424,7 +426,7 @@ private struct Agents: View {
         if !store.agents.isEmpty {
             LazyVGrid(columns: two, spacing: 10) {
                 ForEach(store.agents, id: \.name) { a in Tile(c: c, name: a.name, about: a.command.joined(separator: " "), on: a.command == now, ready: true) { store.save(name, a.command) } }
-            }.padding(.top, 14).onAppear { if now.isEmpty, let first = store.agents.first { store.save(name, first.command) } }
+            }.padding(.top, 14)
         }
         Row(c: c, name: "Command", why: "What starts the agent in ACP mode") { Field(c: c, name: name, hint: "qwen --acp", list: true, words: true) }
     }
@@ -490,6 +492,7 @@ private struct InUse: View {
             }
         }.padding(.horizontal, 22).padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
             .onAppear(perform: look).onChange(of: json(store.conf)) { said = ""; look() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look(); store.logins() }  // they may have logged in meanwhile
     }
     /// A slow answer about an earlier choice must not take the place of the one for the newer.
     private func look() {

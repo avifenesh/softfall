@@ -161,6 +161,8 @@ def parse(text):
         mine = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
         raise Wrong(f"settings.toml: {err}") from None
+    if mine.get("planner") == "auto":  # 0.7.0 wrote this. A model nobody chose is no reason to refuse the rest
+        del mine["planner"]
     out = {}
     for name, default in DEFAULTS.items():
         got = mine.pop(name, default)

@@ -320,12 +320,12 @@ def person():
 def choose():
     """Which model works out the requests, when there is a choice and nobody made it yet."""
     try:
-        chosen = "planner" in tomllib.loads(settings.path.read_text()) if settings.path.exists() else False
+        chosen = settings.path.exists() and tomllib.loads(settings.path.read_text()).get("planner", "auto") != "auto"
     except (OSError, ValueError):
         return
     if chosen or not person():
         return
-    found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there and models.signed_in(name)]
+    found = [(name, f"{doctor.AGENTS[name][1]}, with the login it has") for name, there in doctor.installed().items() if there and models.ready(settings.DEFAULTS, name)]
     if server := next((s for s in models.servers() if s["model"]), None):
         found.append(("local", f"{server['model']} in {server['name']}, on this machine"))
     others = models.agents()
@@ -339,7 +339,8 @@ def choose():
         try:
             got = input(f"\nA number, or Enter for {found[0][1].split(',')[0]}: ").strip() or "1"
         except EOFError:
-            got = "1"
+            say("")
+            return  # no answer is no choice
         if got.isdecimal() and 0 < int(got) <= len(found):
             name, title = found[int(got) - 1]
             if name == "harness":

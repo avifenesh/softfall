@@ -1,6 +1,7 @@
 """Another speech model: what it gets, what it never gets, and what happens when it is slow, silent or wrong."""
 
 import base64
+import contextlib
 import sys
 import threading
 import time
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 
 import brain
+import doctor
 import models
 import planner
 import settings
@@ -290,41 +292,68 @@ class Reading(test_brain.Words):
 class Found(unittest.TestCase):
     """Softfall says which models are here. Which one gets your words is never its own choice."""
 
-    def around(self, programs, servers=(), but=""):
+    def setUp(self):
+        models.known.update(claude=(False, time.monotonic()), codex=(True, time.monotonic()))
+        self.addCleanup(models.known.clear)
+
+    @contextlib.contextmanager
+    def here(self, programs, servers=()):
         with mock.patch("shutil.which", lambda name: name if name in programs else None), mock.patch.object(models, "servers", lambda: list(servers)):
-            return models.around(but)
+            yield
+
+    def around(self, programs, servers=(), **conf):
+        with self.here(programs, servers):
+            return models.around({**settings.DEFAULTS, **conf})
 
     def test_it_names_what_can_answer(self):
-        self.addCleanup(models.known.clear)
-        models.known.update(claude=(False, time.monotonic()), codex=(True, time.monotonic()))
         server = {"model": "qwen:8b", "name": "Ollama"}
-        self.assertEqual(self.around(["claude", "codex", "pi", "qwen"], [server]), ["Codex", "Pi", "Ollama", "Qwen Code"])  # nobody is logged in to Claude Code
-        self.assertEqual(self.around(["codex"], [{**server, "model": ""}], "codex"), [])
-        self.assertEqual(models.both(["Codex", "Pi", "Ollama"]), "Codex, Pi and Ollama")
-        self.assertEqual((models.both(["Codex"]), models.both([])), ("Codex", ""))
+        self.assertEqual(self.around(["claude", "codex", "pi", "qwen"], [server], planner="local"), ["Codex", "Pi", "Qwen Code"])  # nobody is logged in to Claude Code
+        self.assertEqual(self.around(["codex", "claude"], [server], planner="codex"), ["Ollama"])
+        self.assertEqual(self.around(["codex"], [{**server, "model": ""}], planner="codex"), [])
+        self.assertEqual([models.both(x) for x in (["Codex", "Pi", "Ollama"], ["Codex"], [])], ["Codex, Pi and Ollama", "Codex", ""])
+
+    def test_a_command_of_its_own_has_its_own_login(self):
+        mine = {**settings.DEFAULTS, "claude": {**settings.DEFAULTS["claude"], "command": ["my-claude"]}}
+        with self.here(["claude", "codex", "my-claude"]), mock.patch.object(doctor, "file", lambda: (mine, None)):
+            self.assertEqual((doctor.loggedout(), models.around({**mine, "planner": "codex"})), ([], ["Claude Code"]))
+        with self.here(["claude", "codex"]), mock.patch.object(doctor, "file", lambda: (settings.DEFAULTS, None)):
+            self.assertEqual(doctor.loggedout(), ["claude"])
 
     def test_nothing_is_taken_in_place_of_your_choice(self):
-        """Claude Code is gone and three others are here: it says so, and none of them is asked."""
-        started = []
-        with mock.patch.object(models, "around", lambda but: ["Codex", "Ollama"]), mock.patch.object(planner, "around", lambda but: ["Codex", "Ollama"]):
-            brain = mock.Mock(conf={**settings.DEFAULTS, "planner": "claude"})
-            one = planner.Planner(mock.Mock(), brain)
+        """Your model cannot answer and another is here: it says so, and the other one is not asked."""
+        def silent(*_):
+            raise Trouble("Claude Code stopped.")
+            yield
 
-            def connect(conf, system):
+        gone, out = Trouble("Claude Code isn’t installed."), mock.Mock(blind=False, reads_only=False, ask=silent, up=lambda: True)
+        for came, says in ((gone, "isn’t installed. Codex and Ollama are here too. You can choose one in settings."), (out, "stopped. Codex and Ollama are here too.")):
+            started, one = [], planner.Planner(mock.Mock(), mock.Mock(conf=settings.DEFAULTS))
+
+            def connect(conf, _, came=came, started=started):
                 started.append(conf["planner"])
-                raise Trouble("Claude Code isn’t installed.")
+                if isinstance(came, Trouble):
+                    raise came
+                return came
 
-            with mock.patch.object(planner, "connect", connect):
+            with self.here(["claude", "codex"], [{"model": "qwen:8b", "name": "Ollama"}]), mock.patch.object(planner, "connect", connect), self.subTest(says):
                 one.connect()
-                with self.assertRaisesRegex(Trouble, "isn’t installed. Codex and Ollama are here. Choose one in settings."):
-                    one.run(None, None, None)
-        self.assertEqual((set(started), brain.conf["planner"]), ({"claude"}, "claude"))
-        self.assertNotIn("auto", settings.CHOICES["planner"])
+                with self.assertRaisesRegex(Trouble, says):
+                    if one.model:
+                        list(one.answer("open the calculator", None))
+                    else:
+                        one.run(None, None, None)
+                self.assertEqual(set(started), {"claude"})
 
     def test_a_key_that_lies_around_is_only_offered(self):
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "not-a-real-key"}):
             self.assertIn(["OpenAI", "openai", "OPENAI_API_KEY"], settings.found_keys())
             self.assertEqual(self.around([]), [])
+
+    def test_automatic_from_an_older_file_keeps_the_rest(self):
+        got = settings.parse('planner = "auto"\n[behavior]\nsafe_word = "marmalade"\n')
+        self.assertEqual((got["planner"], got["behavior"]["safe_word"]), ("claude", "marmalade"))
+        with self.assertRaises(settings.Wrong):
+            settings.check("planner", "claude", "auto")
 
 
 class Explained(unittest.TestCase):

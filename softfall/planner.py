@@ -224,15 +224,27 @@ class Planner:
             if chosen == self.reader:
                 self.model.blind = self.model.reads_only = True  # which it said last time
         except Trouble as err:
-            there = around(conf["planner"])
-            self.trouble = Trouble(f"{err} {both(there[:3])} {'is' if len(there) == 1 else 'are'} here. Choose one in settings.") if there else err
+            self.trouble = err
+
+    def told(self, err):
+        """What went wrong with the chosen model, and which others are here. None of them is asked in its place."""
+        conf = self.brain.conf
+        there = around(conf)[:3] if conf["planner"] else []
+        return Trouble(f"{err} {both(there)} {'is' if len(there) == 1 else 'are'} here too. You can choose one in settings.") if there else err
+
+    def answer(self, ask, picture):
+        """What the model says, line by line."""
+        try:
+            yield from self.model.ask(ask, self.hands.alive, picture)
+        except Trouble as err:
+            raise self.told(err) from None
 
     def run(self, talk, left, look):
         """talk may still be growing. left(text) is the part of it that is ours."""
         if self.model and not self.model.up() or not self.model and self.brain.conf["planner"]:  # it may be installed by now
             self.connect()
         if not self.model:
-            raise self.trouble
+            raise self.told(self.trouble)
         self.asked = self.took = False
         self.waits = 0  # times in a row that it had nothing to do yet
         try:
@@ -308,7 +320,7 @@ class Planner:
             base, trouble, more, answered, spoke, blind, looked, words = text, "", False, False, False, False, False, ""
             shows_from = 1  # the number that the next step has in the preview
             moved = there = False  # it went to another window in this turn, and has done nothing there yet
-            for line in (part for whole in self.model.ask(ask, hands.alive, seen and shows != last and seen.data) for part in apart(whole)):
+            for line in (part for whole in self.answer(ask, seen and shows != last and seen.data) for part in apart(whole)):
                 brain.log("answer", line=line)
                 try:
                     step = json.loads(line)
@@ -679,7 +691,7 @@ class Planner:
             self.snap(look)
         ask = describe(look, {"windows": []}) + f"\n\nThis is not a request. The person waits until this is so: {json.dumps(watch.what, ensure_ascii=False)}. Is it so in this window now? Send only " + '{"do":"yes"} or {"do":"no"}. If you cannot tell, send {"do":"no"}.'
         try:
-            for line in self.model.ask(ask, self.hands.alive, look.picture and look.picture.data):
+            for line in self.answer(ask, look.picture and look.picture.data):
                 if re.search(r'"do"\s*:\s*"(yes|no)"', line):
                     self.brain.log("watched", what=watch.what, line=line)
                     return '"yes"' in line

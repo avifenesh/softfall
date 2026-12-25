@@ -358,6 +358,7 @@ class Window(Adw.ApplicationWindow):
         self.detail(self.conf["planner"])
         self.inuse()
         background(models.servers, self.servers_found)
+        self.connect("notify::is-active", self.back)
         background(doctor.loggedout, self.loggedout)
         page.append(label("The small model in front", "group"))
         page.append(label("It reads your words first and says whether there is anything to do. Only then is the model above asked, which costs far more.", "quiet", wrap=True))
@@ -376,9 +377,16 @@ class Window(Adw.ApplicationWindow):
 
     def loggedout(self, names):
         """An agent without a login is here, but cannot answer yet."""
-        for name in names if isinstance(names, list) else []:
-            self.choices[name].line.set_label("nobody is logged in")
-            self.choices[name].dot.set_visible(False)
+        for name, there in doctor.installed().items() if isinstance(names, list) else []:
+            if there:
+                self.choices[name].line.set_label("nobody is logged in" if name in names else PLANNERS[name][1])
+                self.choices[name].dot.set_visible(name not in names)
+
+    def back(self, *_):
+        """They may have logged in somewhere meanwhile."""
+        if self.is_active():
+            background(doctor.loggedout, self.loggedout)
+            self.inuse()
 
     def servers_found(self, found):
         """Say on the tile what runs here, once that is known."""
@@ -474,9 +482,7 @@ class Window(Adw.ApplicationWindow):
                     entry.set_text(shlex.join(there[key]))
                     self.inuse()
 
-            tiles = self.tiles(box, {n: (n, shlex.join(c)) for n, c in there.items()}, now, chosen)
-            if not now and not self.value(name):
-                next(iter(tiles.values())).set_active(True)
+            self.tiles(box, {n: (n, shlex.join(c)) for n, c in there.items()}, now, chosen)
         self.row(box, "Command", "What starts the agent in ACP mode", entry)
 
     def service(self, box, key, known, field, then=lambda: None):

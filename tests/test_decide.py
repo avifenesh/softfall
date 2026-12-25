@@ -61,6 +61,17 @@ class Asking(unittest.TestCase):
         out.model = SimpleNamespace(ask=answer, up=lambda: True)
         return out, said
 
+    def test_a_missing_program_is_told_once_not_twice(self):
+        """With the planner's own program gone, the planner says it when it is needed. One chosen for this job says it here."""
+        def gone(*_):
+            raise Trouble("It isn’t installed.")
+
+        for use, count in (("same", 0), ("codex", 1)):
+            said = []
+            with mock.patch.object(decide, "connect", gone):
+                decide.Decider(SimpleNamespace(conf=conf(decider={"use": use}), log=lambda *_, **__: None, say=said.append)).connect()
+            self.assertEqual(len(said), count, use)
+
     def test_words(self):
         for word, want in (("pass", True), ("Hold.", False), ("I cannot say", True)):
             self.assertIs(self.decider(lambda *_, word=word: [word])[0].ask("x", lambda: None), want, word)

@@ -70,7 +70,8 @@ class Decider:
             try:
                 self.model = connect({"planner": pick[0], pick[0]: pick[1]}, SYSTEM)
             except Trouble as err:
-                self.failed(err)
+                # The same program as the planner's. When that is needed, it says itself what is wrong.
+                self.failed(err) if self.brain.conf["decider"]["use"] != "same" else self.brain.log("undecided", error=str(err))
 
     def failed(self, err):
         self.brain.log("undecided", error=str(err))
