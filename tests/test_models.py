@@ -310,11 +310,15 @@ class Early(unittest.TestCase):
         self.assertFalse(planner.settled(talk, str, "write bread"))
 
 
-    def planned(self, answers, focus="Calculator", conf=None, node=()):
+    def planned(self, answers, focus="Calculator", conf=None, role="text box", pops=None):
         """What the planner did, and what it was asked, when the model gives these answers in turn."""
         did, asked, answers = [], [], iter(answers)
         desk = {"windows": [], "focus": {"id": 1, "title": "Notes", "app": "Notes"}}
-        look = lambda: Look(desk["focus"], nodes=[{"index": 5, "role": "text box", "name": desk["focus"]["title"]}, *node])
+        
+        def look():
+            if pops and pops[0] == 1 and did:
+                pops[1](desk)  # while it reads the window that opened
+            return Look(desk["focus"], nodes=[{"index": 5, "role": role, "name": desk["focus"]["title"]}])
         brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}, **(conf or {})}, log=lambda *_, **__: None, see=look, fresh=threading.Event(), say=self.fail, steps=[])
         hands = SimpleNamespace(alive=lambda: None, apps={"calculator": "calc"}, desk=desk, pause=lambda _: None, desk_app=lambda w: {"Calculator": "calc"}.get(w.get("app")))
         planner = Planner(hands, brain)
@@ -323,6 +327,8 @@ class Early(unittest.TestCase):
             did.append(step["do"])
             if step["do"] == "open":
                 desk["focus"] = {"id": 2, "title": focus, "app": focus}
+            elif pops and step["do"] == "type":
+                pops[1](desk)
 
         planner.step, planner.model = step, SimpleNamespace(ask=lambda text, *_: asked.append(text) or next(answers))
         talk = Talk()
@@ -339,17 +345,34 @@ class Early(unittest.TestCase):
         self.assertEqual((did, len(asked)), (["open"], 2))
 
     def test_old_control_numbers_end_with_the_old_window(self):
-        for step in ('{"do":"type","text":"2*3","n":5}', '{"do":"click","n":5}', '{"do":"click","x":3,"y":4,"what":"Go"}'):
+        for step in ('{"do":"type","text":"2*3","n":5}', '{"do":"type","text":"2*3","replace":true}', '{"do":"click","n":5}', '{"do":"click","x":3,"y":4,"what":"Go"}'):
             did, asked = self.planned([['{"do":"open","app":"calculator"}', step], ['{"do":"done"}']])
             self.assertEqual((did, len(asked)), (["open"], 2))
+
+    def test_a_window_that_pops_up_gets_no_keys(self):
+        def popped(desk):
+            desk["focus"] = {"id": 3, "title": "Update found", "app": "Updater"}
+
+        steps = ['{"do":"open","app":"calculator"}', '{"do":"type","text":"2*3"}', '{"do":"key","keys":"enter"}']
+        for looks, want in ((1, ["open"]), (2, ["open", "type"])):
+            did, asked = self.planned([steps, ['{"do":"done"}']], pops=(looks, popped))
+            self.assertEqual((did, len(asked)), (want, 2))
+
+    def test_an_app_that_only_shows_its_frame_gets_no_keys(self):
+        did, asked = self.planned([['{"do":"open","app":"calculator"}', '{"do":"type","text":"2*3"}'], ['{"do":"done"}']], role="frame")
+        self.assertEqual((did, len(asked)), (["open"], 2))
+
+    def test_a_word_about_opening_does_not_end_the_request(self):
+        did, asked = self.planned([['{"do":"open","app":"calculator"}', '{"do":"say","text":"Opening it."}'], ['{"do":"click","n":5}', '{"do":"done"}']])
+        self.assertEqual((did, len(asked)), (["open", "say", "click"], 2))
 
     def test_an_app_that_opened_is_looked_at_when_nothing_follows(self):
         did, asked = self.planned([['{"do":"open","app":"calculator"}'], ['{"do":"done"}']])
         self.assertEqual(len(asked), 2)
 
     def test_it_thinks_only_when_the_settings_ask_for_it(self):
-        for effort, quick in (("low", True), ("", True), ("high", False)):
-            _, asked = self.planned([['{"do":"done"}']], conf={"planner": "claude", "claude": {"effort": effort}})
+        for effort, extra, quick in (("low", {}, True), ("", {}, True), ("high", {}, False), ("", {"chat_template_kwargs": {"enable_thinking": True}}, False)):
+            _, asked = self.planned([['{"do":"done"}']], conf={"planner": "openai", "openai": {"effort": effort, "extra": extra}})
             self.assertEqual("without thinking" in asked[0], quick)
 
     def test_a_pause_is_short_when_the_words_are_enough(self):
@@ -365,9 +388,10 @@ class Early(unittest.TestCase):
             self.assertEqual(len(enough), told)
 
     def test_a_click_goes_by_the_name_when_the_number_is_its_neighbour(self):
-        look = Look({"id": 1}, nodes=[{"index": i, "name": name} for i, name in ((34, "Preferences"), (35, "Download report"), (36, "Delete"), (37, "Delete"), (38, ""))])
-        for n, what, want in ((34, "Download report", 35), (35, "Download report", 35), (37, "Delete", 37), (34, "Delete", 34), (38, "the round button", 38), (34, None, 34)):
-            self.assertEqual(meant({"n": n, "what": what}, look), want)
+        rows = [(7, "link", "Dana Levi, 3 unread messages"), (8, "list item", ""), (9, "label", "Archive"), (12, "button", "Send message"), (34, "button", "Preferences"), (35, "button", "Download report"), (36, "button", "Delete"), (37, "button", "Delete"), (40, "link", "Dana Levi"), (41, "button", "Tom"), (60, "menu", "Send")]
+        look = Look({"id": 1}, nodes=[{"index": i, "role": role, "name": name, **({"text": {"content": "Tom"}} if i == 8 else {})} for i, role, name in rows])
+        for n, what, want in ((34, "Download report", 35), (35, "Download report", 35), (37, "Delete", 37), (34, "Delete", 34), (34, None, 34), (7, "Dana Levi", 7), (8, "Tom", 8), (12, "Send", 12), (35, "Tom", 35), (8, "Archive", 8)):
+            self.assertEqual(meant({"n": n, "what": what}, look), want, (n, what))
 
     def test_every_look_is_a_new_one(self):
         asked, looks = [], iter(range(1, 9))

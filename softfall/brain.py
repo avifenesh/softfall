@@ -707,15 +707,16 @@ class Brain:
         acts, rest = intent.feed(text, True, self.world() if self.fresh.is_set() else World(self.hands.apps))
         return bool(acts) and not rest and not intent.left(text)
 
-    def settle(self, wait):
+    def settle(self, wait, rest=None):
         """Come back to the waiting words after that time, unless there is new speech."""
-        threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest}]).start()
+        threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest if rest is None else rest}]).start()
 
     def enough(self, talk):
         """The pause sounded or read unfinished, but the planner can act on the words as they are, so it need not be twice as long."""
-        if talk is self.talk and self.carry:
+        rest = self.rest  # read first: speech that begins meanwhile makes it an old one
+        if talk is self.talk and self.carry and talk.paused:
             log("enough", text=self.carry)
-            self.settle(self.since + self.conf["voice"]["write_pause"] - time.monotonic())
+            self.settle(self.since + self.conf["voice"]["write_pause"] - time.monotonic(), rest)
 
     def engaged(self):
         """After a request the next words are likely for Softfall too, so for a while the planner itself hears them.
@@ -745,7 +746,9 @@ class Brain:
             self.shell.send(t="state", state="thinking")  # Esc ends it from here on
         wait = self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5)
         self.carry, self.rest, self.whose, self.keep = text, self.rest + 1, who, time.monotonic() + 60
-        self.talk.paused, self.since = True, time.monotonic()
+        self.since = time.monotonic()
+        self.talk.update(text, False)  # the planner must not take the words before these for all of it
+        self.talk.paused = True
         log("pause", text=text, over=over, wait=wait)
         self.settle(wait)
         return True
@@ -915,7 +918,8 @@ class Brain:
         elif kind == "hint":
             self.show_hint() if self.tour else None
         elif kind == "speech":
-            self.deaf, self.spoke, self.rest, self.talk.paused = False, time.monotonic(), self.rest + 1, False
+            self.talk.paused = False
+            self.deaf, self.spoke, self.rest = False, time.monotonic(), self.rest + 1
             self.shell.send(t="state", state="hearing") if not self.busy else None
             if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1):
                 self.fresh.clear()

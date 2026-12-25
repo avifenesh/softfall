@@ -192,6 +192,39 @@ class Words(unittest.TestCase):
         self.until(lambda: not self.b.busy and not self.b.carry)
         self.assertFalse(any("whole request" in x and "Friday" not in x for x in self.asked))
 
+    def paused(self, words, answer, last=None):
+        """Seconds until a sentence whose voice stayed up is taken as finished, when the planner answers like that."""
+        self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "write_pause": 0.5}}
+        self.answers, logged = [[answer]] * 9, []
+        with mock.patch("brain.log", lambda kind, **_: logged.append(kind)):
+            self.say(words, final=False)
+            self.until(lambda: self.asked)
+            self.b.events.put({"t": "final", "text": last or words, "who": None, "over": 0.0})
+            began = time.monotonic()
+            self.until(lambda: self.b.carry)
+            self.until(lambda: not self.b.carry)
+        return time.monotonic() - began, "enough" in logged
+
+    def test_a_pause_is_short_when_the_planner_can_act_on_the_words(self):
+        took, enough = self.paused("Softfall, please work out how much 12 times 5 is", '{"do":"key","keys":"enter"}')
+        self.assertTrue(enough)
+        self.assertLess(took, 0.8)
+
+    def test_a_pause_stays_long_when_more_must_follow(self):
+        for words, answer in (
+            ("Softfall, please work out how much 12 times 5 is and", '{"do":"key","keys":"enter"}'),
+            ("Softfall, tell Dana that I am running late today", '{"do":"type","text":"I am running late today"}'),
+            ("Softfall, please work out how much that would be", '{"do":"wait"}'),
+        ):
+            self.setUp()
+            took, enough = self.paused(words, answer)
+            self.assertFalse(enough, words)
+            self.assertGreater(took, 0.9, words)
+
+    def test_the_planner_hears_of_the_pause(self):
+        self.paused("Softfall, please work out how much that would be", '{"do":"wait"}')
+        self.assertTrue(any("paused and may go on" in text for text in self.asked))
+
     def test_a_plain_order_does_not_wait(self):
         self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "write_pause": 20}}
         self.say("Undo.")
