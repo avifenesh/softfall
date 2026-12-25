@@ -215,6 +215,7 @@ class Words(unittest.TestCase):
             ("Softfall, please work out how much 12 times 5 is and", '{"do":"key","keys":"enter"}'),
             ("Softfall, tell Dana that I am running late today", '{"do":"type","text":"I am running late today"}'),
             ("Softfall, tell Dana that I am running late today", '{"do":"click","n":5,"what":"Message"}'),
+            ("Softfall, let my wife know that I am running late today", '{"do":"click","n":5,"what":"Message"}'),
             ("Softfall, put it in there that we meet", '{"do":"type","text":"we meet"}'),
             ("Softfall, please work out how much that would be", '{"do":"wait"}'),
         ):
