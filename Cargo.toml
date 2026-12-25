@@ -1,6 +1,6 @@
 [package]
 name = "softfall"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.70"
 description = "Tell your computer what to do and watch it happen. A voice orb for Linux and Mac that works with any model."

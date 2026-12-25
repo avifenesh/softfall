@@ -13,7 +13,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 path = Path(os.getenv("SOFTFALL_SETTINGS") or Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "softfall/settings.toml")
 home = Path.home() / ".local/share/softfall"  # programs and models
 STORES = (home / "models", Path.home() / ".local/share/parlar/models")  # Parlar keeps the same kind of models

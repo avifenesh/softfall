@@ -66,6 +66,7 @@ FRAMES = ("window", "frame", "application", "generic", "group", "panel", "filler
 WORDS = ("label", "static", "heading", "image", "paragraph")  # what nobody means to click when a control has the same name
 BLIND = ("type", "key", "scroll", "say", "wait", "look", "done")  # what can follow in a window it has not seen
 ASKS = re.compile(r"\b(?:is|are)[.?\s]*$", re.IGNORECASE)  # "how much 12 times 5 is" ends like that and is whole
+TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|say|saying|note|let \w+ know)\b", re.IGNORECASE)  # dictation without a word such as "write"
 QUICK = "\nAnswer at once, without thinking first."
 MEMORY = 600  # seconds that a step is worth mentioning
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
@@ -121,8 +122,9 @@ def meant(step, look):
 
     Names get shortened too, so a control that fits the name at all is the one, and only a close one takes its place.
     """
-    n, what, own = step["n"], norm(str(step.get("what") or "")), look.by_index(step["n"])
-    if not what or own and any(what in it or it in what for it in (norm(own.get("name") or ""), norm((own.get("text") or {}).get("content") or "")) if it):
+    n, what = step["n"], norm(str(step.get("what") or ""))
+    own = next((node for node in look.nodes if node["index"] == n), None)
+    if not what or not isinstance(n, int) or own and any(what in it or it in what for it in (norm(own.get("name") or ""), norm((own.get("text") or {}).get("content") or "")) if it):
         return n
     named = [node["index"] for node in look.nodes if norm((node.get("name") or "")[:80]) == what and node.get("role") not in WORDS]
     return named[0] if len(named) == 1 and abs(named[0] - n) <= 3 else n
@@ -131,7 +133,8 @@ def meant(step, look):
 def quick(conf):
     """Low effort alone still lets some models think for seconds before a plain step. Whoever chose more thinking gets it."""
     chosen = conf.get(conf.get("planner"), {})
-    return chosen.get("effort", "") in ("", "low", "off", "none", "minimal") and not re.search("think|reason", json.dumps(chosen.get("extra") or {}))
+    more = re.search(r'(?:think|reason)[^,}]*: *(?:\{[^}]*)?(?:true|[1-9]|"(?:enabled|adaptive|auto|medium|high|xhigh|max))', json.dumps(chosen.get("extra") or {}))
+    return chosen.get("effort", "") in ("", "low", "off", "none", "minimal") and not more
 
 
 def visited(url, text):
@@ -297,11 +300,11 @@ class Planner:
                     words = words or line
                     continue
                 answered = True
-                if do == "click" and "n" in step:
-                    step["n"] = meant(step, look)
                 if moved and (do not in BLIND or "n" in step or step.get("replace") or (hands.desk["focus"] or {}).get("id") != look.win["id"]):
                     more = True  # that needs to see the new window, or yet another one came to the front
                     break
+                if do == "click" and "n" in step:
+                    step["n"] = meant(step, look)
                 if do == "look":
                     more = looked = True
                     break
@@ -309,7 +312,7 @@ class Planner:
                     # It needs the rest of the sentence. If nothing more comes, a held step runs right away.
                     ready = None if do in ("wait", "done") else lambda now, step=step, look=look: self.early(step, look, now, talk.paused)
                     # Words that are being dictated keep their full pause, with or without a word such as "write".
-                    dictated = self.tail or do == "type" and len(str(step.get("text", "")).split()) > 3
+                    dictated = self.tail or TELL.search(text) or do == "type" and len(str(step.get("text", "")).split()) > 1
                     end = self.settled(talk, left, base, ready, do == "wait" and not paused, do != "wait" and not dictated)
                     if not end:
                         more = True

@@ -345,7 +345,7 @@ class Early(unittest.TestCase):
         self.assertEqual((did, len(asked)), (["open"], 2))
 
     def test_old_control_numbers_end_with_the_old_window(self):
-        for step in ('{"do":"type","text":"2*3","n":5}', '{"do":"type","text":"2*3","replace":true}', '{"do":"click","n":5}', '{"do":"click","x":3,"y":4,"what":"Go"}'):
+        for step in ('{"do":"type","text":"2*3","n":5}', '{"do":"type","text":"2*3","replace":true}', '{"do":"click","n":5}', '{"do":"click","n":99,"what":"Go"}', '{"do":"click","x":3,"y":4,"what":"Go"}'):
             did, asked = self.planned([['{"do":"open","app":"calculator"}', step], ['{"do":"done"}']])
             self.assertEqual((did, len(asked)), (["open"], 2))
 
@@ -371,7 +371,8 @@ class Early(unittest.TestCase):
         self.assertEqual(len(asked), 2)
 
     def test_it_thinks_only_when_the_settings_ask_for_it(self):
-        for effort, extra, quick in (("low", {}, True), ("", {}, True), ("high", {}, False), ("", {"chat_template_kwargs": {"enable_thinking": True}}, False)):
+        for effort, extra, quick in (("low", {}, True), ("", {}, True), ("high", {}, False), ("", {"chat_template_kwargs": {"enable_thinking": True}}, False), ("", {"thinking": {"type": "enabled"}}, False), ("", {"reasoning_effort": "high"}, False),
+                                     ("", {"chat_template_kwargs": {"enable_thinking": False}}, True), ("", {"reasoning_effort": "none"}, True), ("", {"thinking": {"type": "disabled"}}, True)):
             _, asked = self.planned([['{"do":"done"}']], conf={"planner": "openai", "openai": {"effort": effort, "extra": extra}})
             self.assertEqual("without thinking" in asked[0], quick)
 
@@ -390,7 +391,7 @@ class Early(unittest.TestCase):
     def test_a_click_goes_by_the_name_when_the_number_is_its_neighbour(self):
         rows = [(7, "link", "Dana Levi, 3 unread messages"), (8, "list item", ""), (9, "label", "Archive"), (12, "button", "Send message"), (34, "button", "Preferences"), (35, "button", "Download report"), (36, "button", "Delete"), (37, "button", "Delete"), (40, "link", "Dana Levi"), (41, "button", "Tom"), (60, "menu", "Send")]
         look = Look({"id": 1}, nodes=[{"index": i, "role": role, "name": name, **({"text": {"content": "Tom"}} if i == 8 else {})} for i, role, name in rows])
-        for n, what, want in ((34, "Download report", 35), (35, "Download report", 35), (37, "Delete", 37), (34, "Delete", 34), (34, None, 34), (7, "Dana Levi", 7), (8, "Tom", 8), (12, "Send", 12), (35, "Tom", 35), (8, "Archive", 8)):
+        for n, what, want in ((34, "Download report", 35), (35, "Download report", 35), (37, "Delete", 37), (34, "Delete", 34), (34, None, 34), (7, "Dana Levi", 7), (8, "Tom", 8), (12, "Send", 12), (35, "Tom", 35), (8, "Archive", 8), (99, "Delete", 99), (99, "Preferences", 99), (None, "Preferences", None)):
             self.assertEqual(meant({"n": n, "what": what}, look), want, (n, what))
 
     def test_every_look_is_a_new_one(self):
