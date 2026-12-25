@@ -88,8 +88,12 @@ final class Softfall: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     func applicationDidFinishLaunching(_: Notification) {
         signal(SIGPIPE, SIG_IGN)
         try? FileManager.default.createDirectory(at: run, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        stage.view.clicked = { [unowned self] in ["thinking", "acting", "hold", "paused"].contains(stage.view.state) ? brain?.send(#"{"t":"stop"}"#) : stage.ask() }
-        stage.view.menu_ = { [unowned self] in orbMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: -4), in: stage.view) }
+        stage.hit.clicked = { [unowned self] in ["thinking", "acting", "hold", "paused"].contains(stage.state) ? brain?.send(#"{"t":"stop"}"#) : stage.ask() }
+        stage.hit.menu_ = { [unowned self] in
+            stage.freeze(true)
+            orbMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: -4), in: stage.hit)
+            stage.freeze(false)
+        }
         stage.asked = { [unowned self] in brain?.send(json(["t": "text", "text": $0])) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "circle.circle.fill", accessibilityDescription: "Softfall")
@@ -206,7 +210,7 @@ final class Softfall: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             mine = try Child("brain.py", line: { [weak self] m in DispatchQueue.main.async { self?.handle(m) } }, ended: { [weak self] in if let mine, self?.brain === mine { self?.close() } })
             brain = mine
         } catch { NSLog("Softfall: \(error)"); permissions(); return }
-        stage.place("top")
+        stage.place("pointer")
         stage.open()
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]) { [weak self] e in
             // computer-use-mac marks what it sends, so it is not mistaken for your own hands.
@@ -244,18 +248,25 @@ final class Softfall: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
 
     private func handle(_ m: J) {
         let n = { (k: String) in (m[k] as? NSNumber)?.doubleValue ?? 0 }
+        let rect = { (m: J) -> CGRect? in
+            let v = ["x", "y", "w", "h"].compactMap { (m[$0] as? NSNumber)?.doubleValue }
+            return v.count == 4 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : nil
+        }
         switch m["t"] as? String {
         case "state": state(m["state"] as? String ?? "listening")
-        case "level": stage.view.level = n("v")
+        case "level": stage.drop.level = n("v")
         case "say": stage.say(m["text"] as? String ?? "", m["ms"] == nil ? 2600 : n("ms"))
         case "hold":
-            stage.view.holdTime = n("ms") / 1000
-            stage.view.holdEnd = CACurrentMediaTime() + n("ms") / 1000
             state("hold")
-        case "glide": stage.glide(CGRect(x: n("x"), y: n("y"), width: n("w"), height: n("h")), n("ms"))
+            stage.hold(n("ms"), rect(m))
+        case "glide": if let r = rect(m) { stage.glide(r, n("ms"), tap: m["tap"] as? Bool ?? false) }
+        case "heard": stage.say(m["sure"] as? String ?? "", 2600, maybe: m["maybe"] as? String ?? "")
+        case "window": stage.shine(rect(m), read: m["read"] as? Bool ?? false)
+        case "plan": stage.ahead((m["items"] as? [J] ?? []).compactMap { i in rect(i).map { (at: $0, n: i["n"] as? Int, text: i["text"] as? String) } })
+        case "tick": stage.tick()
         case "marks": stage.draw(m["items"] as? [J] ?? [])
         case "muted": muted = m["on"] as? Bool ?? false
-        case "orb": stage.place(m["position"] as? String ?? "top")
+        case "orb": stage.place(m["position"] as? String ?? "pointer")
         case "answer":
             if let to = m["to"] as? String, let fd = requests.removeValue(forKey: to) { reply(fd, m["text"] as? String ?? "") }
         default: break

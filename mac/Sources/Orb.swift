@@ -1,57 +1,17 @@
 import AppKit
 
-let ORB: CGFloat = 52
-private let tints: [String: (CGFloat, CGFloat, CGFloat)] = [
-    "listening": (0.56, 0.85, 1.0), "hearing": (0.56, 0.85, 1.0), "thinking": (0.76, 0.70, 1.0),
-    "acting": (0.62, 0.95, 0.80), "hold": (1.0, 0.78, 0.42), "paused": (0.72, 0.74, 0.80), "watching": (0.56, 0.85, 1.0), "muted": (0.52, 0.54, 0.60),
-]
-let resting: Set = ["listening", "watching", "muted"]
-var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-
-func drawOrb(_ cg: CGContext, _ c: CGPoint, state: String, level: CGFloat, hold: CGFloat = 0, base: CGFloat = 11, dark: Bool = true) {
-    let (r, g, b) = tints[state] ?? tints["listening"]!
-    let s = CACurrentMediaTime(), breath = still ? 0 : CGFloat(sin(s * 1.7)) * 0.6, radius = base + breath + level * 7
-    func disc(_ at: CGPoint, _ rad: CGFloat, _ color: CGColor) {
-        cg.setFillColor(color)
-        cg.fillEllipse(in: CGRect(x: at.x - rad, y: at.y - rad, width: rad * 2, height: rad * 2))
-    }
-    let halo = dark ? CGColor(red: r, green: g, blue: b, alpha: 1) : CGColor(red: 0.10, green: 0.52, blue: 0.76, alpha: 1)
-    disc(c, radius + 9, halo.copy(alpha: 0.07)!)
-    disc(c, radius + 5, halo.copy(alpha: 0.12)!)
-    disc(c, radius + 1.5, CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 0.92))
-    disc(c, radius, CGColor(red: r, green: g, blue: b, alpha: 0.30))
-    // A light that drifts inside the orb. It turns faster while Softfall thinks.
-    let turn = still ? 0 : CGFloat(s) * (state == "thinking" ? 5 : 1.1)
-    disc(CGPoint(x: c.x + cos(turn) * radius * 0.3, y: c.y - sin(turn) * radius * 0.3), radius * 0.52, CGColor(red: r, green: g, blue: b, alpha: 0.95))
-    if state == "watching" {
-        let at = still ? CGFloat.pi / 2 : -CGFloat((s * 1.4).truncatingRemainder(dividingBy: 2 * .pi))
-        cg.setLineWidth(1.8)
-        cg.setStrokeColor(CGColor(red: r, green: g, blue: b, alpha: 0.75))
-        cg.addArc(center: c, radius: radius + 6, startAngle: at, endAngle: at - 1.5, clockwise: true)
-        cg.strokePath()
-    }
-    if state == "muted" {
-        cg.setLineCap(.round)
-        for (width, color) in [(5.0, CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 1)), (2.2, CGColor(red: 0.93, green: 0.94, blue: 0.97, alpha: 1))] {
-            cg.setLineWidth(width)
-            cg.setStrokeColor(color)
-            cg.move(to: CGPoint(x: c.x - 9, y: c.y + 9))
-            cg.addLine(to: CGPoint(x: c.x + 9, y: c.y - 9))
-            cg.strokePath()
-        }
-    }
-    if hold > 0 {
-        cg.setLineWidth(2.5)
-        cg.setStrokeColor(CGColor(red: r, green: g, blue: b, alpha: 1))
-        cg.addArc(center: c, radius: radius + 7, startAngle: .pi / 2, endAngle: .pi / 2 - hold * 2 * .pi, clockwise: true)
-        cg.strokePath()
-    }
-}
+let ORB: CGFloat = 52  // what a click reaches at a fixed place
+private let FIELD: CGFloat = 128, TRAVEL: CGFloat = 200  // the pictures of the orb and of the cursor, with room for light and trail
 
 /// A window that floats over everything, in every space, and never takes the focus.
 class Floating: NSPanel {
+    static var rehearsal = false  // tests only: nothing appears on the screen
     var keys = false
+    private var up = false
     override var canBecomeKey: Bool { keys }
+    override var isVisible: Bool { Self.rehearsal ? up : super.isVisible }
+    override func orderFrontRegardless() { up = true; if !Self.rehearsal { super.orderFrontRegardless() } }
+    override func orderOut(_ sender: Any?) { up = false; super.orderOut(sender) }
 
     init(_ size: CGSize, _ view: NSView, clicks: Bool) {
         super.init(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -68,34 +28,165 @@ class Floating: NSPanel {
     }
 }
 
-final class OrbView: NSView {
-    var state = "listening", level: CGFloat = 0, shown: CGFloat = 0, holdEnd = 0.0, holdTime = 1.0
-    var clicked: () -> Void = {}, menu_: () -> Void = {}
-    private var link: CADisplayLink?, last = 0.0, drawn = ""
+/// One drop in the middle of a small window.
+final class DropView: NSView {
+    var look: Look? { didSet { if look != nil || oldValue != nil { needsDisplay = true } } }
+    override var isFlipped: Bool { true }
+    override func draw(_: CGRect) {
+        guard let look, let cg = NSGraphicsContext.current?.cgContext else { return }
+        paint(cg, CGPoint(x: bounds.midX, y: bounds.midY), look)
+    }
+}
 
+/// What takes the clicks. Beside the pointer it is there only once the pointer rests on the drop.
+final class HitView: NSView {
+    var clicked: () -> Void = {}, menu_: () -> Void = {}
     override func viewDidMoveToWindow() {
-        link?.invalidate()
-        link = window == nil ? nil : displayLink(target: self, selector: #selector(frame_))
-        link?.add(to: .main, forMode: .common)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Softfall")
-    }
-    @objc private func frame_() {
-        shown += (level - shown) * 0.22
-        // At rest the orb only breathes, which needs few pictures, and none when it is muted.
-        let calm = resting.contains(state) && abs(level - shown) < 0.02, now = CACurrentMediaTime()
-        if calm, drawn == state, still || state == "muted" || now - last < 0.066 { return }
-        (last, drawn) = (now, state)
-        needsDisplay = true
     }
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
     override func mouseDown(with _: NSEvent) { clicked() }
     override func rightMouseDown(with _: NSEvent) { menu_() }
     override func accessibilityPerformPress() -> Bool { clicked(); return true }
-    override func draw(_: CGRect) {
-        guard let cg = NSGraphicsContext.current?.cgContext else { return }
-        drawOrb(cg, CGPoint(x: bounds.midX, y: bounds.midY), state: state, level: shown, hold: state == "hold" ? max(0, (holdEnd - CACurrentMediaTime()) / holdTime) : 0)
+    override func draw(_: CGRect) { NSColor(white: 0, alpha: 0.004).setFill(); bounds.fill() }
+}
+
+/// Over one screen, under the drop: light around the window in hand, a preview of what comes, and the time that runs out around a control. Clicks go through it.
+final class SheetView: NSView {
+    private(set) var screen = CGRect.zero  // in the coordinates of events
+    private let glow = CALayer(), pane = CALayer(), sweep = CAGradientLayer(), box = CALayer(), track = CAShapeLayer(), ring = CAShapeLayer(), wave = CAShapeLayer()
+    private var plan: [CALayer] = [], lit = false
+    private let blue = shade("listening")[0], amber = shade("hold")[0]
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        glow.borderWidth = 2
+        glow.cornerRadius = 12
+        glow.shadowOffset = .zero
+        glow.shadowRadius = 8
+        glow.shadowOpacity = 0.75
+        pane.masksToBounds = true
+        pane.cornerRadius = 12
+        sweep.colors = [rgb(blue, 0), rgb(blue, 0.26)]
+        (sweep.startPoint, sweep.endPoint) = (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0))
+        pane.addSublayer(sweep)
+        box.borderColor = rgb([0.18, 0.58, 0.90], 0.95)
+        box.backgroundColor = rgb(blue, 0.10)
+        box.borderWidth = 2
+        box.cornerRadius = 9
+        for (shape, width, color) in [(track, 3.5, rgb(amber, 0.35)), (ring, 3.5, rgb([0.94, 0.59, 0.12])), (wave, 2.5, rgb([0.18, 0.58, 0.90]))] {
+            shape.fillColor = nil
+            shape.lineWidth = width
+            shape.strokeColor = color
+            shape.lineCap = .round
+        }
+        for l in [glow, pane, box, track, ring, wave] { l.opacity = 0; layer!.addSublayer(l) }
+    }
+    required init?(coder _: NSCoder) { nil }
+
+    private func now(_ work: () -> Void) { CATransaction.begin(); CATransaction.setDisableActions(true); work(); CATransaction.commit() }
+    private func slow(_ seconds: Double, _ work: () -> Void) { CATransaction.begin(); CATransaction.setAnimationDuration(seconds); work(); CATransaction.commit() }
+    /// From the coordinates of events to this screen, where y points up.
+    private func here(_ r: CGRect) -> CGRect { CGRect(x: r.minX - screen.minX, y: screen.maxY - r.maxY, width: r.width, height: r.height) }
+
+    func over(_ screen: CGRect, _ scale: CGFloat) {
+        guard screen != self.screen else { return }
+        clear()
+        self.screen = screen
+        for l in [glow, pane, sweep, box, track, ring, wave] { l.contentsScale = scale }
+    }
+
+    func clear() {
+        now { for l in [glow, pane, box, track, ring, wave] { l.removeAllAnimations(); l.opacity = 0 } }
+        lit = false
+        ahead([])
+    }
+
+    /// A window that fills the screen shows the light inside its edge.
+    func shine(_ r: CGRect?, read: Bool = false) {
+        guard let r else { if lit { slow(0.5) { glow.opacity = 0 } }; lit = false; return }
+        let at = here(r.insetBy(dx: -2, dy: -2).intersection(screen))
+        guard at.width >= 40, at.height >= 40 else { return }
+        now {
+            glow.frame = at
+            pane.frame = at
+            glow.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: at.size), cornerWidth: 12, cornerHeight: 12, transform: nil).copy(strokingWithWidth: 5, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        }
+        slow(0.28) { glow.opacity = 1 }
+        lit = true
+        guard read, !still else { return }
+        // Light passes over the window once while it is read.
+        let tall = min(70, at.height * 0.4), pass = CABasicAnimation(keyPath: "position.y"), fade = CAKeyframeAnimation(keyPath: "opacity")
+        now { sweep.frame = CGRect(x: 0, y: at.height, width: at.width, height: tall) }
+        (pass.fromValue, pass.toValue) = (at.height + tall / 2, -tall / 2)
+        pass.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        (fade.values, fade.keyTimes) = ([0, 1, 1, 0], [0, 0.1, 0.9, 1])
+        (pass.duration, fade.duration) = (1, 1)
+        sweep.add(pass, forKey: "pass")
+        pane.add(fade, forKey: "fade")
+    }
+
+    func asks(_ yes: Bool) {
+        slow(0.2) { glow.borderColor = rgb(yes ? amber : blue, 0.75); glow.shadowColor = rgb(yes ? amber : blue) }
+        if !yes { now { for l in [track, ring] { l.removeAllAnimations(); l.opacity = 0 } } }
+    }
+
+    /// Time runs out around the control.
+    func count(_ r: CGRect, _ seconds: Double) {
+        let at = here(r).insetBy(dx: -5, dy: -5), c = min(18, at.width / 2, at.height / 2), path = CGPath(roundedRect: at, cornerWidth: c, cornerHeight: c, transform: nil)
+        let run = CABasicAnimation(keyPath: "strokeEnd")
+        (run.fromValue, run.toValue, run.duration) = (1, 0, seconds)
+        now {
+            for l in [track, ring] { l.path = path; l.opacity = 1 }
+            ring.strokeEnd = 0
+            ring.add(run, forKey: "run")
+        }
+    }
+
+    /// The target lights up before the cursor is there. After a click a wave leaves from it.
+    func aim(_ r: CGRect?, _ ms: Double) {
+        guard let r else { return }
+        let flash = CAKeyframeAnimation(keyPath: "opacity"), long = ms / 1000 + 0.61
+        (flash.values, flash.duration, flash.keyTimes) = ([0, 1, 1, 0], long, [0, NSNumber(value: 0.09 / long), NSNumber(value: (ms / 1000 + 0.35) / long), 1])
+        now { box.frame = here(r).insetBy(dx: -4, dy: -4); box.add(flash, forKey: "flash") }
+    }
+    func tap(_ p: CGPoint, _ ms: Double) {
+        if still { return }
+        let at = here(CGRect(origin: p, size: .zero)).origin, grow = CABasicAnimation(keyPath: "path"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
+        let ring = { (r: CGFloat) in CGPath(ellipseIn: CGRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r), transform: nil) }
+        (grow.fromValue, grow.toValue, fade.fromValue, fade.toValue) = (ring(6), ring(30), 1, 0)
+        (both.animations, both.duration, both.beginTime) = ([grow, fade], 0.45, CACurrentMediaTime() + ms / 1000)
+        both.timingFunction = CAMediaTimingFunction(controlPoints: 0.215, 0.61, 0.355, 1)
+        wave.add(both, forKey: "wave")
+    }
+
+    /// What comes next, faintly: words in the field they will fill, and a number on each place.
+    func ahead(_ items: [(at: CGRect, n: Int?, text: String?)]) {
+        plan.forEach { $0.removeFromSuperlayer() }
+        plan = []
+        func words(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight, _ color: CGColor, _ frame: CGRect) -> CATextLayer {
+            let l = CATextLayer()
+            (l.string, l.font, l.fontSize, l.foregroundColor) = (s, NSFont.systemFont(ofSize: size, weight: weight), size, color)
+            (l.truncationMode, l.frame, l.contentsScale) = (.end, here(frame), glow.contentsScale)
+            return l
+        }
+        now {
+            for i in items {
+                if let text = i.text { plan.append(words(text, 13, .regular, rgb([0.12, 0.44, 0.84], 0.66), CGRect(x: i.at.minX + 11, y: i.at.minY + (min(i.at.height, 40) - 17) / 2, width: max(10, i.at.width - 22), height: 17))) }
+                if let n = i.n {
+                    let disc = CALayer(), number = words("\(n)", 11, .semibold, .white, .zero)
+                    disc.frame = here(CGRect(x: i.at.minX - 8, y: i.at.minY - 10, width: 18, height: 18))
+                    (disc.backgroundColor, disc.borderColor, disc.borderWidth, disc.cornerRadius) = (rgb([0.12, 0.50, 0.84]), .white, 1.5, 9)
+                    (number.frame, number.alignmentMode) = (CGRect(x: 0, y: 2, width: 18, height: 14), .center)
+                    disc.addSublayer(number)
+                    plan.append(disc)
+                }
+            }
+            plan.forEach(layer!.addSublayer)
+        }
     }
 }
 
@@ -200,81 +291,123 @@ private final class Pill: NSView {
     required init?(coder _: NSCoder) { nil }
 }
 
-/// Everything you see: the orb, the line beside it, the text field, the cursor and the box around its target.
+/// Everything you see: the drop, the words beside it, the text field, and the light over the window it works in.
 final class Stage: NSObject, NSTextFieldDelegate {
-    let view = OrbView(frame: CGRect(x: 0, y: 0, width: ORB, height: ORB))
-    private let orb: Floating, caption: Floating, words = NSTextField(wrappingLabelWithString: "")
-    private let sheet: Floating, cursor = CAShapeLayer(), box = CALayer()
-    private var entry: Floating?, field: NSTextField?, low = false, hush: DispatchWorkItem?, rest: DispatchWorkItem?
-    private var drawn: [[String: Any]] = []
+    let drop = Motion(), hit = HitView(frame: CGRect(x: 0, y: 0, width: ORB, height: ORB))
+    var state: String { drop.state }
+    var asked: (String) -> Void = { _ in }, pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    var windows: [Floating] { [sheet, orb, traveller, caption, button] }
+    private(set) var marks: [Mark] = []
+    private let home = DropView(frame: CGRect(x: 0, y: 0, width: FIELD, height: FIELD)), gone = DropView(frame: CGRect(x: 0, y: 0, width: TRAVEL, height: TRAVEL)), over = SheetView(frame: .zero)
+    private let orb: Floating, traveller: Floating, button: Floating, sheet: Floating, caption: Floating, words = NSTextField(wrappingLabelWithString: "")
+    private var entry: Floating?, field: NSTextField?, low = false, menu = false, hush: DispatchWorkItem?, link: CADisplayLink?, pictured = 0.0, seen = CGPoint(x: -1, y: -1)
+    private var goal: CGRect?, holdEnd = 0.0, holdTime = 1.0  // the control in hand, and the countdown
+    private var drawn: [[String: Any]] = [], sheets: [Floating] = [], spot = "pointer"
+
     /// A screen that comes or goes moves the edges the orb and the drawings hang on.
     func screens() { place(); draw(drawn) }
-    var asked: (String) -> Void = { _ in }
-    private(set) var marks: [Mark] = []
-    private var sheets: [Floating] = [], spot = "top"
 
     override init() {
-        orb = Floating(CGSize(width: ORB, height: ORB), view, clicks: true)
+        orb = Floating(CGSize(width: FIELD, height: FIELD), home, clicks: false)
+        traveller = Floating(CGSize(width: TRAVEL, height: TRAVEL), gone, clicks: false)
+        button = Floating(CGSize(width: ORB, height: ORB), hit, clicks: true)
+        sheet = Floating(CGSize(width: 100, height: 100), over, clicks: false)
         let pill = Pill(0.86, 14)
-        words.font = .systemFont(ofSize: 14, weight: .medium)
-        words.textColor = NSColor(red: 0.957, green: 0.96, blue: 0.973, alpha: 1)
         words.isSelectable = false
         pill.addSubview(words)
         caption = Floating(CGSize(width: 100, height: 40), pill, clicks: false)
         caption.alphaValue = 0
-        let glass = NSView()
-        glass.wantsLayer = true
-        sheet = Floating(CGSize(width: 100, height: 100), glass, clicks: false)
         super.init()
-        let arrow = CGMutablePath()
-        // Drawn upwards: the layer's origin is the tip of the arrow.
-        arrow.addLines(between: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: -21), CGPoint(x: 5.6, y: -15.6), CGPoint(x: 14.6, y: -15.2)])
-        arrow.closeSubpath()
-        cursor.path = arrow
-        cursor.fillColor = CGColor(red: 0.20, green: 0.62, blue: 0.95, alpha: 1)
-        cursor.strokeColor = .white
-        cursor.lineWidth = 1.7
-        cursor.lineJoin = .round
-        cursor.shadowOpacity = 0.35
-        cursor.shadowRadius = 2
-        cursor.shadowOffset = CGSize(width: 1, height: -1.5)
-        cursor.opacity = 0
-        box.borderColor = CGColor(red: 0.56, green: 0.85, blue: 1, alpha: 0.95)
-        box.backgroundColor = CGColor(red: 0.56, green: 0.85, blue: 1, alpha: 0.10)
-        box.borderWidth = 2
-        box.cornerRadius = 9
-        box.opacity = 0
-        glass.layer!.addSublayer(box)
-        glass.layer!.addSublayer(cursor)
+        for (i, w) in [orb, traveller, caption, button].enumerated() { w.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1 + i) }
+        over.asks(false)
     }
 
     func open() {
-        view.state = "listening"
+        drop.set("listening", CACurrentMediaTime())
         orb.alphaValue = 0
         orb.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { $0.duration = 0.22; orb.animator().alphaValue = 1 }
+        link = home.displayLink(target: self, selector: #selector(frame_))
+        link?.add(to: .main, forMode: .common)
     }
 
     func close() {
+        link?.invalidate()
+        link = nil
         dismiss()
         draw([])
         say("", 0)
-        cursor.removeAllAnimations()
-        cursor.opacity = 0
-        box.opacity = 0
-        sheet.orderOut(nil)
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; orb.animator().alphaValue = 0 }, completionHandler: { self.orb.orderOut(nil) })
+        over.clear()
+        drop.stay()
+        goal = nil
+        for w in [sheet, traveller, button] { w.orderOut(nil) }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; orb.animator().alphaValue = 0 }, completionHandler: { if self.link == nil { self.orb.orderOut(nil) } })
     }
 
+    /// Between the coordinates of events, whose origin is the top left corner of the first screen, and those of windows.
+    private func turned(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - r.maxY, width: r.width, height: r.height) }
+    private func screen(_ p: CGPoint) -> NSScreen? { NSScreen.screens.first { turned($0.frame).contains(p) } ?? NSScreen.screens.first }
+    private func center(_ w: NSWindow, _ p: CGPoint) {
+        let s = w.frame.size
+        w.setFrameOrigin(turned(CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height)).origin)
+    }
+
+    /// Beside the pointer, or at a fixed place.
     func place(_ spot: String? = nil) {
         let spot = spot ?? self.spot
         self.spot = spot
-        guard let screen = NSScreen.screens.first?.visibleFrame else { return }
-        let part = spot.split(separator: "-")
+        guard let main = NSScreen.screens.first else { return }
+        let area = turned(main.visibleFrame), part = spot.split(separator: "-")
+        drop.fixed = spot != "pointer"
+        drop.armed = drop.fixed
         low = part.first == "bottom"
-        let x = part.last == "left" ? screen.minX + 24 : part.last == "right" ? screen.maxX - ORB - 24 : screen.midX - ORB / 2
-        orb.setFrameOrigin(CGPoint(x: x.rounded(), y: low ? screen.minY + 10 : screen.maxY - ORB - 6))
+        seen = CGPoint(x: -1, y: -1)
+        if drop.fixed {
+            drop.home = CGPoint(x: part.last == "left" ? area.minX + 24 + ORB / 2 : part.last == "right" ? area.maxX - ORB / 2 - 24 : area.midX, y: low ? area.maxY - 36 : area.minY + 32)
+        } else {
+            follow(CACurrentMediaTime())
+            drop.home = drop.want ?? drop.home
+        }
+        button.setContentSize(drop.fixed ? CGSize(width: ORB, height: ORB) : CGSize(width: 34, height: 34))
+        pictured = 0
     }
+
+    /// The drop rests below the pointer, on the side with room.
+    private func follow(_ now: Double) {
+        let p = turned(CGRect(origin: pointer(), size: .zero)).origin
+        guard p != seen, let area = screen(p).map({ turned($0.frame) }) else { return }
+        seen = p
+        drop.point(p, CGPoint(x: p.x + (p.x + 44 > area.maxX ? -25 : 25), y: p.y + (p.y + 46 > area.maxY ? -25 : 27)), now)
+    }
+
+    @objc func frame_() {
+        guard link != nil else { return }
+        let now = CACurrentMediaTime(), was = drop.away ? drop.at : drop.home, leaned = drop.lean
+        drop.frozen = menu || entry != nil
+        if !drop.fixed { follow(now) }
+        let moves = drop.step(now), here = drop.away ? drop.at : drop.home
+        // At rest the drop only breathes, which needs few pictures, and none when it is muted.
+        if !moves, still && pictured > 0 || drop.state == "muted" && pictured > 0 || now - pictured < 0.066 { return }
+        pictured = now
+        let left = drop.state == "hold" && goal == nil ? CGFloat(max(0, (holdEnd - now) / holdTime)) : nil
+        center(orb, drop.home)
+        home.look = drop.fixed || !drop.away ? drop.look(now, away: false, left: left) : nil
+        if drop.away {
+            center(traveller, drop.at)
+            gone.look = drop.look(now, away: true, left: left)
+            if !traveller.isVisible { traveller.orderFrontRegardless() }
+        } else if traveller.isVisible {
+            traveller.orderOut(nil)
+            goal = nil
+        }
+        let clicks = drop.armed && (drop.fixed || !drop.away)
+        if clicks { center(button, drop.home) }
+        if clicks != button.isVisible { clicks ? button.orderFrontRegardless() : button.orderOut(nil) }
+        if goal == nil, caption.isVisible, here != was || leaned != drop.lean { settle() }
+    }
+
+    /// While the menu is open the drop stays where it is.
+    func freeze(_ on: Bool) { menu = on }
 
     func draw(_ items: [[String: Any]]) {
         drawn = items
@@ -295,76 +428,86 @@ final class Stage: NSObject, NSTextFieldDelegate {
         for sheet in sheets { (sheet.contentView as? MarksView)?.show(marks) }
     }
 
-    private func beside(_ size: CGSize) -> CGRect {
-        let screen = NSScreen.screens.first?.visibleFrame ?? .zero
-        let x = max(screen.minX + 16, min(orb.frame.midX - size.width / 2, screen.maxX - size.width - 16))
-        return CGRect(origin: CGPoint(x: x.rounded(), y: low ? orb.frame.maxY + 4 : orb.frame.minY - size.height - 4), size: size)
+    /// Under the control in hand, else next to the drop, and inside the screen.
+    private func beside(_ size: CGSize, _ goal: CGRect? = nil) -> CGRect {
+        let p = drop.away ? drop.at : drop.home, area = screen(p).map { turned($0.visibleFrame) } ?? .zero
+        var at = CGPoint(x: p.x + 22 + 16 * drop.lean, y: p.y - 17 + (drop.away ? 14 : 0))
+        if let goal {
+            at = CGPoint(x: goal.midX - size.width / 2, y: goal.maxY + 12)
+            if at.y + size.height > area.maxY - 8 { at.y = goal.minY - size.height - 12 }
+        } else if drop.fixed, !drop.away {
+            at = CGPoint(x: p.x - size.width / 2, y: low ? p.y - ORB / 2 - size.height - 4 : p.y + ORB / 2 + 4)
+        } else if at.x + size.width > area.maxX - 8 {
+            at.x = p.x - 22 - size.width - (drop.away ? 0 : 26)
+        }
+        at.x = max(area.minX + 8, min(at.x, area.maxX - size.width - 8))
+        at.y = max(area.minY + 8, min(at.y, area.maxY - size.height - 8))
+        return turned(CGRect(origin: CGPoint(x: at.x.rounded(), y: at.y.rounded()), size: size))
     }
+    private func settle() { caption.setFrameOrigin(beside(caption.frame.size, goal).origin) }
 
-    func say(_ text: String, _ ms: Double) {
+    /// maybe: words that may still change, shown faintly.
+    func say(_ text: String, _ ms: Double, maybe: String = "") {
         hush?.cancel()
         let fade = DispatchWorkItem { [caption] in
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; caption.animator().alphaValue = 0 }, completionHandler: { if caption.alphaValue == 0 { caption.orderOut(nil) } })
         }
         hush = fade
-        guard !text.isEmpty else { fade.perform(); return }
-        words.stringValue = text
+        guard !text.isEmpty || !maybe.isEmpty else { fade.perform(); return }
+        let all = NSMutableAttributedString()
+        for (part, alpha) in [(text, 1.0), ((text.isEmpty || maybe.isEmpty ? "" : " ") + maybe, 0.5)] {
+            all.append(NSAttributedString(string: part, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor(red: 0.957, green: 0.96, blue: 0.973, alpha: alpha)]))
+        }
+        words.attributedStringValue = all
         let size = words.sizeThatFits(CGSize(width: 430, height: 400))
         words.frame = CGRect(x: 15, y: 9, width: ceil(size.width), height: ceil(size.height))
-        caption.setFrame(beside(CGSize(width: ceil(size.width) + 30, height: ceil(size.height) + 18)), display: true)
+        caption.setFrame(beside(CGSize(width: ceil(size.width) + 30, height: ceil(size.height) + 18), goal), display: true)
         caption.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { $0.duration = 0.14; caption.animator().alphaValue = 1 }
         DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000 + 0.14, execute: fade)
     }
 
     func state(_ name: String) {
-        view.state = name
-        rest?.cancel()
-        // The cursor stays where it worked and moves on from there. It fades once the task is over.
-        guard resting.contains(name), cursor.opacity > 0 else { return }
-        let work = DispatchWorkItem { [self] in
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.4)
-            cursor.opacity = 0
-            CATransaction.commit()
-        }
-        rest = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+        if drop.state == "hold", name != "hold" { say("", 0) }  // the question is answered
+        drop.set(name, CACurrentMediaTime())
+        over.asks(name == "hold")
+        if resting.contains(name) { shine(nil); ahead([]) }
+    }
+    func tick() { drop.ticked = CACurrentMediaTime() }
+
+    func hold(_ ms: Double, _ at: CGRect?) {
+        (holdTime, holdEnd) = (max(0.001, ms / 1000), CACurrentMediaTime() + ms / 1000)
+        if at == nil { goal = nil }
+        state("hold")
+        if let goal { over.count(goal, ms / 1000) }
     }
 
-    /// Places come in the coordinates of events: the origin is the top left corner of the first screen.
-    func glide(_ r: CGRect, _ ms: Double) {
-        guard let first = NSScreen.screens.first else { return }
-        let flip = { (p: CGPoint) in CGPoint(x: p.x, y: first.frame.maxY - p.y) }
-        let to = flip(CGPoint(x: r.midX, y: r.midY))
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(to) }) else { return }
-        rest?.cancel()
-        let moved = sheet.frame != screen.frame
-        if moved { sheet.setFrame(screen.frame, display: false) }
-        sheet.orderFrontRegardless()
-        let here = { (p: CGPoint) in CGPoint(x: p.x - screen.frame.minX, y: p.y - screen.frame.minY) }
-        let start = cursor.opacity > 0 && !moved ? cursor.presentation()?.position ?? cursor.position : here(NSEvent.mouseLocation)
-        let move = CABasicAnimation(keyPath: "position")
-        move.fromValue = start
-        move.toValue = here(to)
-        move.duration = still ? 0 : ms / 1000
-        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.215, 0.61, 0.355, 1)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        cursor.contentsScale = screen.backingScaleFactor
-        cursor.opacity = 1
-        cursor.position = here(to)
-        cursor.add(move, forKey: "glide")
-        if r.width >= 4, r.height >= 4, r.width * r.height <= 400_000 {
-            let low = here(flip(CGPoint(x: r.minX, y: r.maxY)))
-            box.frame = CGRect(x: low.x - 4, y: low.y - 4, width: r.width + 8, height: r.height + 8)
-            let flash = CAKeyframeAnimation(keyPath: "opacity")
-            flash.values = [0, 0, 1, 1, 0]
-            flash.duration = ms * 0.6 / 1000 + 0.61
-            flash.keyTimes = [0, NSNumber(value: ms * 0.6 / 1000 / flash.duration), NSNumber(value: (ms * 0.6 / 1000 + 0.09) / flash.duration), NSNumber(value: (ms * 0.6 / 1000 + 0.35) / flash.duration), 1]
-            box.add(flash, forKey: "flash")
-        }
-        CATransaction.commit()
+    /// The sheet lies over the screen with this place on it.
+    private func cover(_ p: CGPoint) {
+        guard let on = screen(p) else { return }
+        if sheet.frame != on.frame { sheet.setFrame(on.frame, display: false) }
+        over.over(turned(on.frame), on.backingScaleFactor)
+        if !sheet.isVisible { sheet.orderFrontRegardless() }
+    }
+
+    func shine(_ r: CGRect?, read: Bool = false) {
+        if let r { cover(CGPoint(x: r.midX, y: r.midY)); drop.light = CGPoint(x: r.midX, y: r.midY) } else { drop.light = nil }
+        over.shine(r, read: read)
+    }
+
+    func ahead(_ items: [(at: CGRect, n: Int?, text: String?)]) {
+        if let first = items.first { cover(CGPoint(x: first.at.midX, y: first.at.midY)) }
+        over.ahead(items)
+    }
+
+    func glide(_ r: CGRect, _ ms: Double, tap: Bool) {
+        let to = CGPoint(x: r.midX, y: r.midY), small = r.width >= 4 && r.height >= 4 && r.width * r.height <= 400_000
+        cover(to)
+        drop.go(to, still ? 0 : ms, CACurrentMediaTime())
+        goal = small ? r : CGRect(x: to.x - 14, y: to.y - 14, width: 28, height: 28)
+        over.aim(small ? r : nil, ms)
+        if tap { over.tap(to, ms) }
+        if caption.isVisible { settle() }
     }
 
     // ---- typing a request
@@ -386,6 +529,7 @@ final class Stage: NSObject, NSTextFieldDelegate {
         pill.layer!.borderColor = CGColor(red: 0.56, green: 0.85, blue: 1, alpha: 0.55)
         let panel = Floating(CGSize(width: 340, height: 37), pill, clicks: true)
         panel.keys = true
+        panel.level = caption.level
         panel.setFrame(beside(CGSize(width: 340, height: 37)), display: true)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(f)

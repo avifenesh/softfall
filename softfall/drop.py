@@ -219,13 +219,23 @@ class Motion:
         return bool(not self.resting() or self.away or self.chasing or ticking or self.trail or self.over is not None and not self.armed or abs(self.level - self.shown) >= 0.02
                     or abs(self.r - size) > 0.1 or abs(self.sharp) > 0.02 or abs(self.lean) > 0.02 or any(abs(a - b) > 0.01 for c, d in zip(self.tint, aim) for a, b in zip(c, d)))
 
+    def short(self):
+        """The trail, no longer than the picture has room for."""
+        out = []
+        for x, y in self.trail:
+            dx, dy = x - self.at[0], y - self.at[1]
+            if (long := math.hypot(dx, dy)) > 84:
+                return [*out, (self.at[0] + dx * 84 / long, self.at[1] + dy * 84 / long)]
+            out.append((x, y))
+        return out
+
     def look(self, now, away=False, left=None):
         """What paint() needs besides the place. The one at a fixed place stays there while the other one is away."""
         kind, one = self.state, away == self.away
         k = now - self.ticked
         return {
             "r": (self.r if one else 11) + (0 if self.still or away and self.sharp > 0.5 else math.sin(now * 1.7) * 0.35), "tint": self.tint, "level": self.shown * (1 - self.sharp if away else 1),
-            "sharp": self.sharp if away else 0.0, "lean": self.lean if one else 0.0, "way": self.way, "t": 0.0 if self.still else now % 1000, "trail": self.trail if away else (),
+            "sharp": self.sharp if away else 0.0, "lean": self.lean if one else 0.0, "way": self.way, "t": 0.0 if self.still else now % 1000, "trail": self.short() if away else (),
             "turn": (-math.pi / 2 if self.still else now * 1.4) if kind == "watching" and not away else None, "slash": kind == "muted" and not away,
             "tick": max(0.0, min(1.0, k / 0.16, (0.76 - k) / 0.2)) if one else 0.0, "left": left,
         }

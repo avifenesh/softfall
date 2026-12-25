@@ -227,13 +227,25 @@ export class Motion {
             this.tint.some((c, i) => c.some((v, j) => Math.abs(v - aim[i][j]) > 0.01));
     }
 
+    // The trail from here, no longer than the picture has room for.
+    _short() {
+        const out = [];
+        for (const [x, y] of this.trail) {
+            const dx = x - this.at[0], dy = y - this.at[1], long = Math.hypot(dx, dy);
+            if (long > 84)
+                return [...out, [dx * 84 / long, dy * 84 / long]];
+            out.push([dx, dy]);
+        }
+        return out;
+    }
+
     // What paint() needs. The one at a fixed place stays there while the other one is away.
     look(now, away, left) {
         const one = away === this.away, k = now - this.ticked, s = now / 1000;
         return {
             r: (one ? this.r : 11) + (this.still || away && this.sharp > 0.5 ? 0 : Math.sin(s * 1.7) * 0.35),
             tint: this.tint, level: this.shown * (away ? 1 - this.sharp : 1), sharp: away ? this.sharp : 0, lean: one ? this.lean : 0,
-            way: this.way, t: this.still ? 0 : s % 1000, trail: away ? this.trail.map(([x, y]) => [x - this.at[0], y - this.at[1]]) : [],
+            way: this.way, t: this.still ? 0 : s % 1000, trail: away ? this._short() : [],
             turn: this.state === 'watching' && !away ? (this.still ? -Math.PI / 2 : s * 1.4) : null, slash: this.state === 'muted' && !away,
             tick: one ? Math.max(0, Math.min(1, k / 160, (760 - k) / 200)) : 0, left,
         };

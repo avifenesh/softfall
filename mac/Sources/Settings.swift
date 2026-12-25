@@ -37,10 +37,10 @@ struct Toggle_: ToggleStyle {
 }
 
 struct LiveOrb: View {
-    @Environment(\.colorScheme) private var scheme
     var body: some View {
         TimelineView(.animation) { _ in
-            Canvas { g, size in g.withCGContext { drawOrb($0, CGPoint(x: size.width / 2, y: size.height / 2), state: "listening", level: 0, base: 13, dark: scheme == .dark) } }
+            let t = still ? 0 : CGFloat(CACurrentMediaTime().truncatingRemainder(dividingBy: 1000))
+            Canvas { g, size in g.withCGContext { paint($0, CGPoint(x: size.width / 2, y: size.height / 2), Look(r: 13 + sin(t * 1.7) * 0.6, t: t)) } }
         }.accessibilityHidden(true)
     }
 }
@@ -604,7 +604,7 @@ private struct OrbPage: View {
     var body: some View {
         Head(c: c, title: "Orb", text: "Where it sits and what it shows.")
         Group_(c: c, name: "Look")
-        Row(c: c, name: "Place", why: "Click where it should sit on your screen") { Place(c: c) }
+        Row(c: c, name: "Place", why: "It rests beside your pointer, or at a fixed place on your screen") { Place(c: c) }
         Row(c: c, name: "Say what it is doing", why: "A short line beside the orb, such as “Scrolling down”") { Switch(c: c, name: "orb.captions", title: "Say what it is doing") }
         Row(c: c, name: "Shortcut", why: "Opens and closes the orb") {
             Button(listening == nil ? shown : "Press the new keys") { listening == nil ? record() : end() }.buttonStyle(Plain(c))
@@ -624,12 +624,18 @@ private struct OrbPage: View {
     private func end() { if let l = listening { NSEvent.removeMonitor(l) }; listening = nil; shown = Shortcut.saved.text }
 }
 
-/// A small screen with the six places on it.
+/// Beside the pointer, or one of six places on a small screen.
 private struct Place: View {
     @EnvironmentObject var store: Store
     let c: Palette
     var body: some View {
-        let now = store.value("orb.position") as? String ?? "top"
+        let now = store.value("orb.position") as? String ?? "pointer"
+        VStack(spacing: 8) {
+        Button { store.save("orb.position", "pointer") } label: {
+            Text("Beside the pointer").fontWeight(.medium).frame(width: 132, height: 34).padding(.horizontal, 8)
+                .background(now == "pointer" ? c.accent.opacity(0.14) : c.lift, in: .rect(cornerRadius: 11, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(now == "pointer" ? c.accent : c.line, lineWidth: 1.5) }.contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityAddTraits(now == "pointer" ? .isSelected : [])
         VStack(spacing: 22) {
             ForEach(["top", "bottom"], id: \.self) { edge in
                 HStack(spacing: 0) {
@@ -641,6 +647,7 @@ private struct Place: View {
                 }
             }
         }.padding(8).background(c.lift, in: .rect(cornerRadius: 13, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(c.line, lineWidth: 1.5) }
+        }
     }
 }
 

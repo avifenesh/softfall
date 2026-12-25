@@ -10,6 +10,11 @@ if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--pictures" {
     DispatchQueue.main.async { Pictures.take(CommandLine.arguments[2]) }
     app.run()
 }
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--rehearse" {
+    app.setActivationPolicy(.prohibited)
+    DispatchQueue.main.async { Rehearsal.run(CommandLine.arguments[2]) }
+    app.run()
+}
 let softfall = Softfall()
 app.delegate = softfall
 app.setActivationPolicy(.regular)
