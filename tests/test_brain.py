@@ -399,7 +399,11 @@ class Words(unittest.TestCase):
             began = time.monotonic()
             self.until(lambda: self.b.carry)
             self.until(lambda: not self.b.carry)
-        return time.monotonic() - began, "enough" in logged
+            took = time.monotonic() - began
+            # What it still does for this sentence would take the answers meant for the next one.
+            self.b.events.put({"t": "escape"})
+            self.until(lambda: not self.b.busy)
+        return took, "enough" in logged
 
     def test_a_pause_is_short_when_the_planner_can_act_on_the_words(self):
         took, enough = self.paused("Softfall, please work out how much 12 times 5 is", '{"do":"key","keys":"enter"}')
