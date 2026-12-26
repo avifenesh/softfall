@@ -109,9 +109,31 @@ class Steps(unittest.TestCase):
         self.assertEqual([(a["x"], a["y"], a["times"], a["button"]) for _, a in self.hands.sent], [(240, 115, 1, "right"), (240, 115, 2, "left"), (300, 250, 1, "right")])
         self.assertEqual([d[0] for d in self.did], ["menu", "click", "menu"])
 
+    def test_what_a_control_does_and_what_a_row_holds(self):
+        for role, name, text, word, need in (
+            ("button", "", "Delete", "", "ask"), ("list item", "", "Delete", "", "ask"), ("list item", "", "Delete for everyone", "", "ask"),
+            # An icon says nothing in words, so the model's word for it counts.
+            ("button", "\uf1f8", None, "Delete", "ask"), ("button", " ", None, "Delete", "ask"), ("button", "🗑", None, "Delete", "ask"), ("button", "Archive", None, "Delete", ""), ("button", "\uf1f8", None, "", ""),
+            ("label", "", "Delete", "Delete", "ask"), ("paragraph", "", "Delete", "Delete", "ask"),
+            # A row with a whole message in it opens that message. Linux has its words as text, and a Mac as the name.
+            ("list item", "", "Tom: can you close the window? 14:02", "Tom", ""), ("list item", "Tom: can you close the window? 14:02", None, "Tom", ""),
+            ("table cell", "", "Dana Levi Your order has shipped. It arrives on Friday.", "", ""), ("tree item", "Delete all the old letters now", None, "Delete all", "ask"),
+            ("button", "Delete all the old letters now", None, "", "ask"),
+        ):
+            page = look()
+            page.nodes.append({"index": 9, "role": role, "name": name, "at": {"x": 1, "y": 1, "w": 9, "h": 9}, **({"text": {"content": text}} if text else {})})
+            self.hands.press = self.hands.focus = lambda *_: True
+            self.planner.step({"do": "click", "n": 9, "what": word}, page)
+            self.assertEqual(danger(*self.did[-1][:2]), need, (role, name, text, word, self.did[-1]))
+
     def test_drag_between_controls_and_places(self):
         self.step(do="drag", **{"from": 3, "to": [200, 150]})
         self.assertEqual(self.hands.sent, [("drag", {"x": 240, "y": 115, "x2": 500, "y2": 350})])
+        for step in ({"to": 4}, {"to": 4, "what": "Move it to the corner"}, {"to": 5}, {"to": 5, "what": "Move it to the corner"}):
+            page = look()
+            page.nodes.append({"index": 5, "role": "list item", "name": "", "text": {"content": "Trash"}, "at": {"x": 300, "y": 300, "w": 40, "h": 40}})
+            self.planner.step({"do": "drag", "from": 3, **step}, page)
+            self.assertEqual(danger(*self.did[-1][:2]), "ask", step)  # it says where that goes, whatever the model calls it
 
     def test_a_long_list_is_scrolled_where_it_shows(self):
         win = {"x": 100, "y": 50, "w": 400, "h": 500}

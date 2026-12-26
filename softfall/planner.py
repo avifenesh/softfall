@@ -11,7 +11,7 @@ import time
 import urllib.parse
 
 import settings
-from hands import EDITABLE, SECRET, another
+from hands import EDITABLE, SECRET, another, label
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
 from models import Trouble, around, both, connect
 
@@ -118,9 +118,13 @@ def recent(steps, now):
     return "Your own steps for earlier requests, oldest first. The request below is new and still has to be done, even when it sounds the same:\n" + "\n".join(lines) + "\n\n" if lines else ""
 
 
-def called(node):
-    """What to call a control that has no name."""
-    return "the text field" if node.get("role") in EDITABLE else f"the {node.get('role') or 'control'}"
+def called(node, what=""):
+    """What to call a control. what: the model's word for it, if it says nothing itself."""
+    if name := label(node):
+        return name
+    if "editable" in node.get("states", []) or node.get("role") in EDITABLE and not what:
+        return "the text field"
+    return what or f"the {node.get('role') or 'control'}"
 
 
 def same(one, two, caret):
@@ -579,8 +583,7 @@ class Planner:
                 raise Trouble("no such app")
             brain.act("open", lambda: hands.open(app), app)
         elif do == "click" and node:
-            name = node.get("name") or ""
-            brain.act(act, lambda: hands.click(node, look, button, times), name or called(node), at=lambda: hands.place(node, look))
+            brain.act(act, lambda: hands.click(node, look, button, times), called(node, str(step.get("what") or "")), at=lambda: hands.place(node, look))
         elif do == "click" and "x" in step:
             # A place has no name of its own, so an unnamed one is held like a risky one.
             what = str(step.get("what") or "")
@@ -588,7 +591,8 @@ class Planner:
         elif do == "drag":
             ends = [tuple(map(float, e)) if isinstance(e, list) and len(e) == 2 else look.by_index(e) for e in (step.get("from"), step.get("to"))]
             what = " to ".join((e.get("name") or called(e)) if isinstance(e, dict) else "there" for e in ends)
-            brain.act("drag", lambda: hands.drag(look, *ends), str(step.get("what") or what), unsure=not step.get("what") and "there" in what)
+            said = "" if danger("drag", what) else str(step.get("what") or "")  # where it really goes counts more than the model's word for it
+            brain.act("drag", lambda: hands.drag(look, *ends), said or what, unsure=not step.get("what") and "there" in what)
         elif do == "window":
             win = self.window(str(step.get("title", "")))
             brain.act("window", lambda: hands.switch(win), win["title"])

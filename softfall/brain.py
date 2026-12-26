@@ -24,7 +24,7 @@ import intent
 import models
 import settings
 import speech
-from hands import CLICKABLE, Elsewhere, Stopped, Unsure, stays
+from hands import CLICKABLE, Elsewhere, Stopped, Unsure, label, stays
 from intent import (
     HANGING,
     CLOSE,
@@ -530,7 +530,7 @@ class Brain:
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
         # Enter on a button is a click on it, whatever the key is called.
         if kind == "key" and need != "ask" and what.split("+")[-1] in ("Return", "space") and (on := self.focused()):
-            name = on.get("name") or ""
+            name = label(on)
             if press := danger("click", name, app, talk.text):
                 need, kind, what, line, look = press, "click", name, caption("click", name), self.hands.look_now
                 at = lambda: self.hands.place(on, look)

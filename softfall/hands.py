@@ -75,6 +75,14 @@ class View:
         return self.box["x"] + x * self.box["w"] / self.w, self.box["y"] + y * self.box["h"] / self.h
 
 
+def label(node):
+    """What a control says it does. One without a name goes by its text, as a list item often does. What stands in a field is no name."""
+    text = (node.get("text") or {}).get("content") if node.get("role") in CLICKABLE and "editable" not in node.get("states", []) else ""
+    said = next((t for t in (node.get("name"), (text or "").strip()[:200]) if re.search(r"\w", t or "")), "")  # an icon says nothing
+    # A row with more words than a button has shows a message or a file. Clicking it opens that, whatever it is about.
+    return "" if node.get("role") in ("list item", "tree item", "table cell") and len(said.split()) > 4 else said
+
+
 class Look:
     """One window and what is in it, at one moment."""
 

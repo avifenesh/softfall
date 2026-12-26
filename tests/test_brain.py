@@ -295,6 +295,35 @@ class Words(unittest.TestCase):
         self.b.act("key", lambda: did.append(10), "Return")
         self.assertEqual((asked, len(held)), (["Click Delete in Editor?", "Click Delete in Slack?"], 1))  # a yes, not just a moment, also in a chat
 
+    def test_a_button_without_a_name_goes_by_its_words(self):
+        asked, held, did = [], [], []
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.confirm = lambda line, *_: asked.append(line)
+        self.b.pause = lambda _seconds, line, **_: held.append(line)
+        self.b.hands.place = lambda *_: None
+        self.b.hands.click = lambda node, *_: did.append(node["index"])
+        nodes = [
+            {"index": 3, "role": "button", "name": "Delete"},
+            {"index": 4, "role": "text box", "name": "", "text": {"content": "please delete this"}},
+            {"index": 5, "role": "list item", "name": "", "text": {"content": "Archive"}},
+            {"index": 6, "role": "list item", "name": "", "text": {"content": "Delete"}},
+            {"index": 7, "role": "combo box", "name": "", "text": {"content": "please delete this"}, "states": ["showing", "editable"]},
+            {"index": 8, "role": "button", "name": ""},
+        ]
+        look = self.b.hands.look_now = Look(EDITOR, 1, 1, nodes, None)
+        for n, what in ((3, "Delete"), (4, "Message"), (5, "Archive"), (6, "Delete")):
+            self.b.planner.step({"do": "click", "n": n, "what": what}, look)
+        self.assertEqual((asked, held, did), (["Click Delete in Editor?"] * 2, [], [3, 4, 5, 6]))
+        self.b.planner.step({"do": "click", "n": 7, "what": "please delete this"}, look)
+        self.assertEqual(len(asked), 2)
+        self.b.planner.step({"do": "click", "n": 8, "what": "Delete"}, look)  # it says nothing at all, so the model's word counts
+        self.assertEqual(len(asked), 3)
+        # Enter on it is a click on it.
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, [{**nodes[3], "states": ["showing", "focused"]}], None))
+        self.b.act("key", lambda: did.append("enter"), "Return")
+        self.assertEqual((len(asked), did[-1]), (4, "enter"))
+        self.assertIn("Clicking Archive", [what for _, what, _ in self.b.steps])
+
     def test_why_it_was_cancelled_stays_on_screen(self):
         sent = []
         self.b.shell.send = lambda **m: sent.append(m)
