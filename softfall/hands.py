@@ -274,7 +274,7 @@ class Hands:
         elif node and self.insert(node, look, text):
             return
         keys = line_break((self.desk["focus"] or {}).get("app") or "")
-        lines = text.strip("\n").split("\n")
+        lines = text.rstrip("\n").split("\n")
         for i, line in enumerate(lines):
             if i:
                 self.key(keys)

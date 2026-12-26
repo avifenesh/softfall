@@ -13,7 +13,7 @@ import settings
 from brain import Brain, Watch
 from gate import for_me
 from hands import Hands, Look, View
-from intent import Intent
+from intent import Intent, danger
 from models import Trouble
 from planner import Planner, Talk, about
 
@@ -129,6 +129,97 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.hands.desk["focus"], OTHER)
         with self.assertRaises(Trouble):
             self.step(do="window", title="mail")
+
+    def typed(self, *steps, app="Editor", page=None):
+        """The text that these steps leave behind. "|" is where it went to a field that did not have the caret. A step may bring a page of its own."""
+        out = []
+
+        def send(kind, **args):
+            out.append({"type": args.get("text"), "key": "\n"}.get(kind, ""))
+            return kind != "secret"
+
+        self.hands.desk = {"focus": {**WIN, "app": app}, "windows": [WIN]}
+        self.hands.send, self.hands.focus, self.hands.note = send, lambda *_: out.append("|"), lambda *_, **__: None
+        planner = Planner(self.hands, self.brain)
+        for step in steps:
+            seen = step.pop("page", page) or look()
+            planner.step({"do": "type", **step}, seen)
+        return "".join(out)
+
+    def test_a_new_paragraph_stays_one(self):
+        whole = "Hi Dana,\n\nWe moved the meeting."
+        self.assertEqual(self.typed({"text": whole}), whole)
+        # Each half may name the empty line between them, and it can come alone.
+        for parts in (("Hi Dana,", "\n\nWe moved the meeting."), ("Hi Dana,\n\n", "We moved the meeting."), ("Hi Dana,\n", "\nWe moved the meeting."), ("Hi Dana,\n\n", "\n\nWe moved the meeting."), ("Hi Dana,", "\n\n", "We moved the meeting.")):
+            self.assertEqual(self.typed(*({"text": part} for part in parts)), whole, parts)
+
+    def test_a_step_that_leaves_the_caret_does_not_break_a_text(self):
+        self.brain.engage = lambda: None
+        for between in ({"do": "say", "text": "Got it"}, {"do": "scroll", "way": "down"}, {"do": "clear"}):
+            for first, whole in (("Hi Dana,\n\n", "Hi Dana,\n\nWe moved it."), ("Hi Dana,", "Hi Dana, We moved it.")):
+                self.assertEqual(self.typed({"text": first}, between, {"text": "We moved it."}), whole, between)
+        self.assertEqual(self.typed({"text": "Hi Dana,"}, {"do": "key", "keys": "tab"}, {"text": "We moved it."}), "Hi Dana,\nWe moved it.")  # the "\n" is Tab here
+
+    def test_a_line_break_at_an_edge_runs_nothing(self):
+        self.assertEqual(self.typed({"text": "ls\n"}, {"text": "\n"}, app="kitty"), "ls")  # nothing follows
+        self.typed({"text": "ls"}, {"text": "\nls -a"}, app="kitty")
+        self.assertEqual((self.did[-1][1], danger(*self.did[-1][:2], "kitty")), ("\nls -a", "wait"))
+
+    def test_a_paragraph_is_added_only_below_another(self):
+        for old, new in (("Hi Dana,", "\n\nWe moved it."), ("", "We moved it.")):
+            page = Look(WIN, 1, 1, [{"index": 7, "role": "text box", "name": "Message", "text": {"content": old}, "states": ["showing", "focused"]}], None)
+            self.assertEqual(self.typed({"text": "\n\nWe moved it.\n", "n": 7}, page=page), new)
+            self.assertEqual(self.typed({"text": "\n\nWe moved it."}, page=page), new)
+        self.assertEqual(self.typed({"text": "\nWe moved it.", "replace": True}).lstrip("\n"), "We moved it.")
+        self.did.clear()
+        self.typed({"text": "", "replace": True})  # what is there gets selected, for the next key to delete
+        self.assertEqual(self.did, [("type", "", False)])
+
+    def test_dictated_parts_keep_a_space_between_them(self):
+        for first, second, whole in (
+            ("We moved the meeting to", "Friday.", "We moved the meeting to Friday."),
+            ("We moved the meeting", ", again.", "We moved the meeting, again."),
+            ("We moved the meeting\nto", "Friday.", "We moved the meeting\nto Friday."),
+            ("Hi Dana,", "we moved it.", "Hi Dana, we moved it."),
+            ("We moved the meeting", "(again) to Friday.", "We moved the meeting (again) to Friday."),
+            ("She said we should", "“wait” for it.", "She said we should “wait” for it."),
+            ("She said", '"wait" for it.', 'She said "wait" for it.'),
+            ("We moved the (big", ") meeting.", "We moved the (big) meeting."),
+            ("We moved the (", "big) meeting.", "We moved the (big) meeting."),
+            ("It is at", "10", "It is at 10"),
+            ("12*3", "4+(5", "12*34+(5"),  # a sum, not words
+            ("会议改到", "星期五。", "会议改到星期五。"),  # no spaces in this one
+            ("הישיבה", "ביום שישי.", "הישיבה ביום שישי."),
+        ):
+            self.assertEqual(self.typed({"text": first}, {"text": second}), whole)
+        self.assertEqual(self.typed({"text": "It is at"}, {"text": "10"}, {"text": "in the office."}), "It is at 10 in the office.")
+
+    def test_another_field_starts_without_a_space(self):
+        page = Look(WIN, 1, 1, [{"index": 7, "role": "entry", "name": "Subject"}, {"index": 8, "role": "entry", "name": "Message"}], None)
+        self.assertEqual(self.typed({"text": "We moved the meeting", "n": 8}, {"text": "to Friday.", "n": 8}, page=page), "|We moved the meeting| to Friday.")
+        self.assertEqual(self.typed({"text": "The meeting on Friday", "n": 7}, {"text": "Hi Dana, we moved it.", "n": 8}, page=page), "|The meeting on Friday|Hi Dana, we moved it.")
+        self.assertEqual(self.typed({"text": "The meeting on Friday\n\n", "n": 7}, {"text": "Hi Dana, we moved it.", "n": 8}, page=page), "|The meeting on Friday|Hi Dana, we moved it.")
+
+    def test_a_field_is_the_same_under_another_number(self):
+        def page(first, *fields, **more):
+            return Look(WIN, 1, 1, [{"index": first + i, "role": "text box", "name": name, "bounds": {"x": 10, "y": y}, "states": ["showing", *["focused"] * on], **more} for i, (name, y, on) in enumerate(fields)], None)
+
+        before = page(7, ("Subject", 10, False), ("", 40, True))
+        for after, n, same in (
+            (page(17, ("Subject", 10, False), ("", 40, True)), 18, True),
+            (page(17, ("Subject", 10, False), ("Friday", 40, True)), 18, True),  # it goes by its text now
+            (page(17, ("Subject", -90, False), ("", -60, True)), 18, True),  # the page scrolled
+            (page(17, ("Subject", 10, False), ("", 40, True)), 17, False),
+            (page(8, ("", 10, True), ("", 40, False)), 9, True),
+            (page(8, ("Subject", 10, True), ("Cc", 40, False)), 8, False),  # the old number, now on another one
+        ):
+            for start in ({"n": 8}, {}):  # by number, or at the caret
+                out = self.typed({"text": "We moved the meeting", "page": before, **start}, {"text": "to Friday.", "page": after, "n": n}).replace("|", "")
+                self.assertEqual(out, f"We moved the meeting{' ' * same}to Friday.", (after.nodes, n))
+        # Linux knows a control by more than its looks.
+        there = page(7, ("", 10, True), object_ref=":1.9/a/7")
+        self.assertEqual(self.typed({"text": "We moved it", "page": there, "n": 7}, {"text": "to Friday.", "page": page(3, ("", 10, True), object_ref=":1.9/a/8"), "n": 3}), "We moved itto Friday.")
+        self.assertEqual(self.typed({"text": "We moved it", "page": there, "n": 7}, {"text": "to Friday.", "page": page(3, ("New", 90, False), object_ref=":1.9/a/7"), "n": 3}), "We moved it| to Friday.")
 
     def test_marks_land_where_the_picture_shows(self):
         self.step(do="mark", shape="circle", n=3, text="Here")

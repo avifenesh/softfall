@@ -73,6 +73,9 @@ TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|send|say|saying
 QUICK = "\nAnswer at once, without thinking first."
 MEMORY = 600  # seconds that a step is worth mentioning
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
+DENSE = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff"  # Thai, Chinese, Japanese and others write no spaces
+ENDS = re.compile(rf"(?:[^\s(\[{{¿¡“‘«„/@_{DENSE}-]|(?<!\w)-)$")  # a space may follow
+BEGINS = re.compile(rf"(?![{DENSE}])(?:[\w(\[{{¿¡“‘«„]|\"(?=\w)|'(?=\w{{3}})|[$€£₪](?=\d)|[-–—&](?=\s))")  # a space may stand in front, unlike before a comma or a closing bracket
 
 if MAC:
     SYSTEM = SYSTEM.replace("a Linux desktop", "a Mac").replace("ctrl+s", "cmd+s").replace("ctrl+f", "cmd+f")
@@ -118,6 +121,27 @@ def recent(steps, now):
 def called(node):
     """What to call a control that has no name."""
     return "the text field" if node.get("role") in EDITABLE else f"the {node.get('role') or 'control'}"
+
+
+def same(one, two, caret):
+    """Are these the same field, seen in two looks? Numbers change from one look to the next. caret: whether the second has it."""
+    if one.get("object_ref") or two.get("object_ref"):
+        return one.get("object_ref") == two.get("object_ref")
+    role, name = (one.get(k) == two.get(k) for k in ("role", "name"))
+    here, there = (n.get("bounds") or {} for n in (one, two))
+    corner = all(here.get(k) == there.get(k) for k in "xy")
+    # One that scrolled or got another name still has the caret.
+    return role and (name and corner or caret and (name or corner))
+
+
+def joined(before, breaks, text):
+    """The next part of a text, with what belongs between it and the part before."""
+    part = text.lstrip("\n")
+    if breaks or part != text:
+        lead = len(text) - len(part)
+        return "\n" * min(breaks + lead, max(2, breaks, lead)) + part  # both parts may mean the same empty line
+    # Without any letter it is a number or a sum.
+    return " " + text if ENDS.search(before) and BEGINS.match(text) and re.search(r"[^\W\d_]", before + text) else text
 
 
 def placed(step):
@@ -207,6 +231,9 @@ class Planner:
         self.hands, self.brain = hands, brain
         self.past, self.model = [], None
         self.went = None  # the window it switched to last
+        # Both only as long as nothing else happened since.
+        self.tail = ""  # what was typed last, if it was long enough to be dictation
+        self.part = None  # what the next part of a text follows: the words so far, the line breaks kept back at their end, and the field
         self.planned = None  # what the preview shows: for which step, how many lines had come, and the items
         self.chosen = self.reader = None  # the model in use, and the one that turned out to take no pictures
 
@@ -270,7 +297,7 @@ class Planner:
         ask += recent([s for s in brain.steps if s[0] < talk.began], time.monotonic())
         ask += f"Apps: {apps}\n\n"
         did, trouble, base, rounds, idle = talk.did, "", None, 0, 0
-        self.tail = self.tail if did else ""  # what was typed last, if nothing else happened since
+        self.tail, self.part = (self.tail, self.part) if did else ("", None)
         again = {}  # how often a step was taken in a window that looked the same
         passed, sent = False, None
         while rounds < 40:
@@ -579,11 +606,18 @@ class Planner:
             self.keep(do, " ".join(str(step.get("text", "")).split())[:300])
         elif do == "type":
             text, replace = str(step.get("text", "")), step.get("replace") is True
-            # The next part of a dictated text.
-            if self.tail and not replace and re.match(r"\w", text) and not self.tail[-1].isspace():
-                text = " " + text
-            brain.act("type", lambda: hands.type(text, look, node, replace), text)
-            self.tail = text if len(text.split()) > 2 else ""
+            field = self.field(node, look, text)
+            before, breaks, last = self.part if self.part and not replace and self.goes_on(field, look) else ("", 0, None)
+            if before or breaks:
+                text = joined(before, breaks, text)
+            elif replace or not ((field or {}).get("text") or {}).get("content"):
+                text = text.lstrip("\n")  # nothing stands above it
+            # Line breaks at the end wait for the words after them. Return could send what is there, or run it.
+            text, breaks = text.rstrip("\n"), len(text) - len(text.rstrip("\n"))
+            if text or replace:
+                brain.act("type", lambda: hands.type(text, look, node, replace), text)
+                self.tail = text if len(text.split()) > 2 else ""
+            self.part = before + text, breaks, field or last
             return
         elif do == "key":
             keys = keys_from(str(step.get("keys", "")))
@@ -603,9 +637,23 @@ class Planner:
         else:
             raise Trouble("there is no such step, or its control is missing")
         self.tail = ""
-
+        if do in ("click", "drag", "key", "url", "open", "window"):  # the others leave the caret where it is
+            self.part = None
 
     # ---- the smaller steps
+
+    @staticmethod
+    def field(node, look, text):
+        """The field that takes this text. None when only the caret knows."""
+        with contextlib.suppress(Trouble):
+            return node or look.field(text) or next((n for n in look.nodes if not look.stale and "focused" in n.get("states", [])), None)
+
+    def goes_on(self, field, look):
+        """Is it the field that was typed in last? Nothing has moved the caret since."""
+        last, there = self.part[2], [n for n in look.nodes if not look.stale and "focused" in n.get("states", [])]
+        if not field or not last:
+            return not field or field in there or not there
+        return same(last, field, field in there)
 
     def app(self, step):
         return app_for(str(step.get("app", "")), self.hands.apps, True) or self.hands.apps.get(norm(str(step.get("app", ""))))

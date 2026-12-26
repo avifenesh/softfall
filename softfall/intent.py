@@ -114,7 +114,7 @@ def danger(kind, what, app="", words=""):
         return "wait" if keys[-1] == "Return" and (TERMINAL.search(app) or CHAT.search(app)) else ""
     if kind == "drag":
         return "ask" if re.search(r"\b(?:trash|bin|delete|remove)\b", what, re.IGNORECASE) else ""
-    if kind == "type" and "\n" in what.strip() and TERMINAL.search(app):
+    if kind == "type" and "\n" in what.rstrip() and TERMINAL.search(app):
         return "wait"  # a plain shell runs every line
     return ""
 
