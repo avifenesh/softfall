@@ -171,6 +171,35 @@ class Streaming(unittest.TestCase):
         for app in ("kitty", "Konsole"):
             self.assertEqual(danger("key", "Control_L+Shift_L+c", app), "", app)  # Copy
 
+    def test_every_chat_and_mail_app_holds_what_sends(self):
+        for app in ("Google Chrome", "TextEdit", "Thunderbird", "Microsoft Outlook", "Evolution", "Geary"):
+            self.assertEqual(danger("key", "Return", app), "", app)  # a new line, also in a mail
+        for app in ("Photoshop Elements", "Timeline", "Zoom"):
+            self.assertEqual(danger("key", "Return", app), "", app)
+        for app in ("Slack", "Microsoft Teams", "Element", "Messenger", "Skype", "Zulip", "WeChat", "Mattermost", "Viber", "LINE"):
+            self.assertEqual((danger("key", "Return", app), line_break(app)), ("wait", ("Shift_L", "Return")), app)
+        for app in ("Thunderbird", "Microsoft Outlook", "Evolution", "Geary"):
+            for keys in ("Control_L+Return", "Super_L+Return"):
+                self.assertEqual(danger("key", keys, app), "wait", (app, keys))
+            self.assertEqual((danger("key", "Shift_L+Return", app), line_break(app)), ("", ("Return",)), app)
+        self.assertEqual([danger("key", keys, "Google Chrome") for keys in ("Control_L+Return", "Super_L+Return", "Shift_L+Return")], ["wait", "wait", ""])  # a mail page
+        self.assertEqual((danger("key", "Super_L+Shift_L+d", "Mail"), danger("key", "Super_L+Shift_L+d", "TextEdit")), ("wait", ""))
+
+    def test_messages_and_mail_hold_what_sends_in_every_language(self):
+        apps = {  # as macOS writes them
+            "German": ("Nachrichten", "Mail"), "French": ("Messages", "Mail"), "Spanish": ("Mensajes", "Mail"), "Portuguese": ("Mensagens", "Mail"), "Italian": ("Messaggi", "Mail"),
+            "Dutch": ("Berichten", "Mail"), "Polish": ("Wiadomości", "Poczta"), "Swedish": ("Meddelanden", "Mail"), "Danish": ("Beskeder", "Mail"), "Finnish": ("Viestit", "Mail"),
+            "Czech": ("Zprávy", "Mail"), "Slovak": ("Správy", "Mail"), "Slovenian": ("Sporočila", "Pošta"), "Croatian": ("Poruke", "Mail"), "Romanian": ("Mesaje", "Mail"),
+            "Hungarian": ("Üzenetek", "Mail"), "Greek": ("Μηνύματα", "Mail"), "Russian": ("Сообщения", "Почта"), "Ukrainian": ("Повідомлення", "Пошта"), "Hebrew": ("הודעות", "דואר"),
+        }
+        for language, (messages, mail) in apps.items():
+            for app in (messages, mail):
+                self.assertEqual((danger("key", "Return", app), line_break(app)), ("wait", ("Shift_L", "Return")), (language, app))
+            for keys in ("Control_L+Return", "Super_L+Shift_L+d"):
+                self.assertEqual(danger("key", keys, mail), "wait", (language, mail, keys))
+        for app in ("Zprávy z domova", "Почта России"):  # only the whole name counts
+            self.assertEqual(danger("key", "Return", app), "", app)
+
     def test_a_place_alone_needs_words(self):
         for text in ("type into the terminal", "write in the text editor", "type here", "type"):
             self.assertTrue(WHERE_ONLY.fullmatch(text), text)

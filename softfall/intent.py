@@ -49,8 +49,37 @@ TERMINAL = re.compile(
     r"терм[иі]нал|консоль|τερματικό|κονσόλα|מסוף|pääte|^(?:foot(?: ?client| server)?|st(?:-\w+)?|hyper|tabby|rio|wave)$",
     re.IGNORECASE,
 )
-CHAT = re.compile(r"messages|slack|discord|telegram|signal|whatsapp|mail", re.IGNORECASE)
-ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|perplexity|notion|teams|zoom|linear", re.IGNORECASE)
+# What a Mac calls Messages and Mail in the other languages.
+APPS = {
+    "German": ("nachrichten", "mail"),
+    "French": ("messages", "mail"),
+    "Spanish": ("mensajes", "mail"),
+    "Portuguese": ("mensagens", "mail"),
+    "Italian": ("messaggi", "mail"),
+    "Dutch": ("berichten", "mail"),
+    "Polish": ("wiadomości", "poczta"),
+    "Swedish": ("meddelanden", "mail"),
+    "Danish": ("beskeder", "mail"),
+    "Finnish": ("viestit", "mail"),
+    "Czech": ("zprávy", "mail"),
+    "Slovak": ("správy", "mail"),
+    "Slovenian": ("sporočila", "pošta"),
+    "Croatian": ("poruke", "mail"),
+    "Romanian": ("mesaje", "mail"),
+    "Hungarian": ("üzenetek", "mail"),
+    "Greek": ("μηνύματα", "mail"),
+    "Russian": ("сообщения", "почта"),
+    "Ukrainian": ("повідомлення", "пошта"),
+    "Hebrew": ("הודעות", "דואר"),
+}
+MESSAGES, POST = ("|".join(column) for column in zip(*APPS.values()))
+CHAT = re.compile(
+    rf"^(?:{MESSAGES}|{POST})$|messages|messenger|slack|discord|vesktop|telegram|signal|whatsapp|mail|\bteams\b|\belement\b|skype|zulip|wechat|mattermost|viber|threema|kakaotalk|rocket\.?chat|google chat|^line$",
+    re.IGNORECASE,
+)
+# Return is a new line here. With Control or Command it sends.
+MAIL = re.compile(rf"^(?:{POST})$|mail|thunderbird|betterbird|outlook|\bevolution\b|\bgeary\b|mimestream", re.IGNORECASE)
+ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|perplexity|notion|zoom|linear", re.IGNORECASE)
 BROWSER = re.compile(r"chrom|firefox|safari|brave|edge|vivaldi|opera|\bzen\b|\barc\b", re.IGNORECASE)
 # A recognizer writes "Yeah." for coughs, noise and sometimes for "no", so that word alone is not a yes.
 YES = re.compile(r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*")
@@ -108,6 +137,14 @@ def closes(keys):
     return key in ("w", "q") and CMD in mods or key == "q" and "Super_L" in mods or key == "f4" and "Alt_L" in mods
 
 
+def sends(keys, app):
+    """Can this shortcut run a command or send a message?"""
+    mods, key = set(keys[:-1]), keys[-1].lower()
+    if key == "return":
+        return bool(TERMINAL.search(app) or CHAT.search(app) or (MAIL.search(app) or BROWSER.search(app)) and mods - {"Shift_L"})  # many mail and chat pages send with Control+Return
+    return key == "d" and {"Super_L", "Shift_L"} <= mods and bool(MAIL.search(app))  # Mail on a Mac
+
+
 def danger(kind, what, app="", words=""):
     """What an action needs first: "ask" for a yes, "wait" for a moment to cancel, or "" for nothing.
 
@@ -129,8 +166,7 @@ def danger(kind, what, app="", words=""):
             return "ask"  # ends what runs there. With Shift, c is Copy
         if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
             return "ask"
-        # Return can run a command or send a message.
-        return "wait" if keys[-1] == "Return" and (TERMINAL.search(app) or CHAT.search(app)) else ""
+        return "wait" if sends(keys, app) else ""
     if kind == "drag":
         return "ask" if re.search(r"\b(?:trash|bin|delete|remove)\b", what, re.IGNORECASE) else ""
     if kind == "type" and "\n" in what.rstrip() and TERMINAL.search(app):
