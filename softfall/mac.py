@@ -21,12 +21,16 @@ KEYS = {"Super_L": "cmd", "Control_L": "ctrl", "Alt_L": "alt", "Shift_L": "shift
         "slash": "/", "semicolon": ";", "apostrophe": "'", "grave": "`", "underscore": "_", "backslash": "\\"}
 
 
+INDIC = re.compile("[क-हক-হક-હଓ-ହక-హഅ-ഹ]")  # consonants that join the one before them after a virama
+
+
 def letters(text, n):
     """The first n letters as the helper counts them. An accent or a part of an emoji is none of its own."""
     count = flags = 0
     for i, c in enumerate(text):
         flags = flags + 1 if 0x1F1E6 <= ord(c) <= 0x1F1FF else 0  # two make one flag
         joins = unicodedata.category(c)[0] == "M" or "\N{ZERO WIDTH JOINER}" in text[max(0, i - 1) : i + 1] or 0x1F3FB <= ord(c) <= 0x1F3FF or flags and flags % 2 == 0
+        joins = joins or c in "\N{ZERO WIDTH NON-JOINER}\N{THAI CHARACTER SARA AM}\N{LAO VOWEL SIGN AM}" or i and INDIC.match(c) and unicodedata.combining(text[i - 1]) == 9
         count += not (i and joins)
         if count > n:
             return text[:i]
@@ -60,7 +64,11 @@ class Hands(hands.Hands):
 
     @staticmethod
     def leaves(keys):
-        return "Super_L" in keys and bool({"Tab", "space", "q", "h"} & set(keys)) or "Control_L" in keys and bool({"Up", "Down", "Left", "Right"} & set(keys))
+        return "Super_L" in keys and bool({"Tab", "space"} & set(keys)) or "Control_L" in keys and bool({"Up", "Down", "Left", "Right"} & set(keys))
+
+    @staticmethod
+    def uncovers(keys):
+        return "Super_L" in keys and keys[-1] in ("q", "h")  # without its last window an app stays in front
 
     @staticmethod
     def listed(computer):

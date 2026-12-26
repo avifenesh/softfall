@@ -227,7 +227,7 @@ class Talk:
         self.own = True  # the person's own words, not what a watch goes on with or another agent asks
         self.whole = False  # the planner has read it to its end
         self.broke, self.intent = False, None  # the planner failed on its first half
-        self.first = 0.0  # when its first words came
+        self.first = 0.0  # when somebody began to say it
         self.did, self.began = [], None  # the steps taken for it, which a second try must not repeat
         self.doubt = False  # it may not be for Softfall at all, so the deciding model confirms it
         self.direct = False  # said to Softfall by name, or soon after a request, so nobody needs to confirm it

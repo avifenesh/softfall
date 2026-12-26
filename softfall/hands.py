@@ -39,6 +39,7 @@ class Elsewhere(Trouble):
 
 GOES = re.compile(r"(?:close|quit|exit|minimi[sz]e|hide)\b")  # what uncovers the window below
 COMES = 2.0  # seconds in which a window that a step opens may still come to the front
+OPENS = 10.0  # the same for the first window after an order to open an app or a page
 LAUNCHER = re.compile(r"launcher|krunner|rofi|wofi|fuzzel|albert|alfred|raycast|spotlight", re.IGNORECASE)
 
 
@@ -150,7 +151,7 @@ class Hands:
 
     front = None  # the window that its words and keys are for: the one it looked at last, or one that a step of its own brought up since
     led = 0.0  # when its last step ended that can bring a window to the front
-    lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, "any", or "search" for any while a launcher is open
+    lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, "any", "below" for what a closed window uncovers, or "search" for any while a launcher is open
     into = None  # the window that a text belongs to, while it is typed
     there = ""  # what of that text is typed already, as far as it is known
     begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
@@ -186,16 +187,20 @@ class Hands:
     @staticmethod
     def leaves(keys):
         """Is this a shortcut of the desktop, which can bring any app to the front?"""
-        return "Super_L" in keys or "Alt_L" in keys and bool({"Control_L", "Tab", "Escape", "F2"} & set(keys)) or closes(keys)
+        return "Super_L" in keys or "Alt_L" in keys and bool({"Control_L", "Tab", "Escape", "F2"} & set(keys))
+
+    uncovers = staticmethod(closes)  # a shortcut after which the window below may be in front
 
     def leads(self, kind, what):
         """A step begins that can bring a window to the front."""
         was, app = self.lead
         now, keys = self.desk["focus"] or self.front, what.split("+") if kind == "key" else [""]
         searching = LAUNCHER.search((now or {}).get("app") or "") or app == "search" and not another(was, self.desk)  # nothing came yet, so a launcher may be open
-        if kind == "key" and (self.leaves(keys) or searching and keys[-1] in ("Return", "Tab", "Up", "Down", "Left", "Right")):
+        if kind == "key" and self.uncovers(keys) or kind == "click" and (GOES.match(norm(what)) or LEAVE.search(what)):
+            self.lead = now, "below"
+        elif kind == "key" and (self.leaves(keys) or searching and keys[-1] in ("Return", "Tab", "Up", "Down", "Left", "Right")):
             self.lead = now, "search"
-        elif kind in ("url", "window") or kind == "click" and (GOES.match(norm(what)) or LEAVE.search(what)):
+        elif kind in ("url", "window"):
             self.lead = now, "any"
         else:
             self.lead = now, what if kind == "open" else None
@@ -203,8 +208,15 @@ class Hands:
     def follow(self):
         """A window that its last step brought up is the one its next words and keys are for. Any other came by itself."""
         now, (was, app) = self.desk["focus"], self.lead
-        if now and time.monotonic() - self.led < COMES and (app in ("any", "search") or was and kin(now, was) or app and self.desk_app(now) in (app, None)):
+        if now and time.monotonic() - self.led < COMES and (app in ("any", "below", "search") or was and kin(now, was) or app and self.desk_app(now) in (app, None)):
             self.front = now
+
+    def awaited(self, new):
+        """Is this the window that an order to open something still waits for? A browser or an app can take its time. Ask before the desk changes."""
+        now, (was, app) = self.desk["focus"], self.lead
+        if not new or not was or app in (None, "below") or time.monotonic() - self.led > OPENS or now and (now["id"], now["title"]) != (was["id"], was["title"]):
+            return False
+        return app in ("any", "search") or self.desk_app(new) == app
 
     def look(self):
         """Read the focused window's controls."""

@@ -258,7 +258,7 @@ class Typing(unittest.TestCase):
             (Hands, [("key", "Alt_L+Tab")], editor, other, True), (Hands, [("key", "Super_L")], editor, other, True), (Hands, [("key", "Control_L+Alt_L+t")], editor, term, True),
             (Hands, [("key", "Super_L"), ("key", "Down"), ("key", "Return")], editor, other, True), (Hands, [("key", "Super_L"), ("key", "Control_L+s"), ("key", "Return")], editor, other, False),
             (Hands, [("key", "Return")], launcher, other, True), (Hands, [("key", "Return")], editor, other, False), (Hands, [("url", "a.b"), ("key", "Return")], editor, other, False),
-            (Hands, [("key", "Alt_L+F4")], editor, other, True), (Hands, [("key", f"{CMD}+q")], editor, other, True), (Hands, [("click", "Close")], editor, other, True),            (Hands, [("click", "Schließen")], editor, other, True), (mac.Hands, [("key", "Super_L+q")], editor, other, True), (mac.Hands, [("key", "Super_L+h")], editor, other, True),
+            (Hands, [("key", "Alt_L+F4")], editor, other, True), (Hands, [("key", f"{CMD}+q")], editor, other, True), (Hands, [("click", "Close")], editor, other, True),            (Hands, [("key", f"{CMD}+w"), ("key", "Return")], editor, other, False), (Hands, [("click", "Schließen")], editor, other, True), (mac.Hands, [("key", "Super_L+q")], editor, other, True), (mac.Hands, [("key", "Super_L+h")], editor, other, True),
             (mac.Hands, [("key", "Super_L+space"), ("key", "Return")], editor, other, True), (mac.Hands, [("key", "Super_L+Tab")], editor, other, True), (mac.Hands, [("key", "Control_L+Right")], editor, other, True),
             (mac.Hands, [("key", "Super_L+s")], editor, other, False), (mac.Hands, [("key", "Super_L+w")], editor, other, False), (mac.Hands, [("key", "Super_L+n")], editor, sheet, True),
         ):
@@ -273,6 +273,24 @@ class Typing(unittest.TestCase):
             hands.front, hands.led = start, time.monotonic() - COMES
             hands.set_desk({"focus": new, "windows": [start, new]})
             self.assertEqual(hands.front, start, steps)  # too late for that step
+
+    def test_a_page_or_an_app_may_take_its_time(self):
+        """The first window after the order is the one, but nothing that comes later or belongs to another app."""
+        editor, slack, firefox = ({"id": i, "title": app, "app": app} for i, app in enumerate(("Editor", "Slack", "Firefox"), 1))
+        for step, desk, new, late, own in (
+            (("url", "a.b"), editor, firefox, 5, True), (("url", "a.b"), editor, firefox, 11, False), (("open", "ff.desktop"), editor, firefox, 5, True), (("open", "ff.desktop"), editor, slack, 5, False),
+            (("url", "a.b"), firefox, slack, 5, False), (("url", "a.b"), {**editor, "title": "a.b"}, slack, 5, False),  # the page is there already
+            (("click", "Close"), editor, slack, 5, False), (("click", "Reply"), editor, slack, 5, False),
+        ):
+            hands = Hands.__new__(Hands)
+            hands.apps, hands.desk = {"firefox": "ff.desktop"}, {"focus": editor, "windows": [editor]}
+            hands.leads(*step)
+            hands.led, hands.desk = time.monotonic() - late, {"focus": desk, "windows": [editor, desk]}
+            self.assertEqual(hands.awaited(new), own, (step, desk, new, late))
+
+    def test_letters_are_counted_as_the_mac_helper_counts_them(self):
+        for text, n in (("abc", 3), ("e\N{COMBINING ACUTE ACCENT}a", 2), ("می\N{ZERO WIDTH NON-JOINER}خ", 3), ("กำa", 2), ("क्षa", 2), ("👍🏽a", 2), ("🇮🇱🇮🇱a", 3)):
+            self.assertEqual((mac.letters(text + "z", n), mac.letters(text + "z", n - 1) != text), (text, True), ascii(text))
 
     def test_the_same_window_under_a_new_number(self):
         letter = {"id": 1, "title": "Letter", "app": "Editor", "x": 0, "y": 0, "w": 0, "h": 0, "by_title": True}

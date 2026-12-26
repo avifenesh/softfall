@@ -197,6 +197,46 @@ class Words(unittest.TestCase):
                 self.until(lambda: h.did)
                 self.assertEqual(h.did, [(2, "hello")])
 
+    def test_a_window_that_comes_as_the_words_begin_or_end_does_not_get_them(self):
+        desk = lambda win: self.b.events.put({"t": "desk", "focus": win, "windows": [EDITOR, CHAT]})
+        for as_they_end in (False, True):
+            self.setUp()
+            h, go = self.b.hands, threading.Event()
+            h.changed, h.front = threading.Condition(), EDITOR
+            self.b.events.put({"t": "speech"})
+            if as_they_end:
+                self.b.events.put({"t": "partial", "text": "Type hello and press", "who": None})
+                time.sleep(0.1)
+                # The look at the new window begins only when the sentence is over.
+                self.b.do(lambda go=go: (setattr(self.b, "busy", False), go.wait(2)))
+                time.sleep(0.05)
+            desk(CHAT)
+            time.sleep(0.15)
+            self.b.events.put({"t": "final", "text": "Type hello and press enter.", "who": None, "over": 1.0})
+            time.sleep(0.1)
+            go.set()
+            time.sleep(0.3)
+            self.assertEqual((h.did, h.front["id"]), ([], 1), as_they_end)
+            self.say("Type hello.")  # the next words are for what is in front now, however soon they come
+            self.until(lambda: h.did)
+            self.assertEqual(h.did, [(2, "hello")])
+
+    def test_dictation_goes_into_the_page_that_an_order_opens_late(self):
+        h, desk = self.b.hands, lambda win: self.b.events.put({"t": "desk", "focus": win, "windows": [EDITOR, CHAT]})
+        h.changed, h.front, h.url = threading.Condition(), EDITOR, lambda _: None
+        self.b.conf["voice"]["write_pause"] = 0.4
+        with mock.patch.object(hands, "COMES", 0.05):
+            self.say("Go to wikipedia.org.")
+            self.until(lambda: h.lead[1] == "any" and not self.b.busy)
+            time.sleep(0.2)
+            self.say("Type Alan Turing and press", final=False)
+            time.sleep(0.1)
+            desk({**CHAT, "title": "Wikipedia", "app": "Firefox"})
+            time.sleep(0.15)
+            self.say("Type Alan Turing and press enter.")
+            self.until(lambda: len(h.did) == 2)
+        self.assertEqual(h.did, [(2, "Alan Turing"), (2, ("Return",))])
+
     def test_the_next_part_of_a_text_stays_with_the_first(self):
         def answer(_):
             yield '{"do":"type","text":"we moved the meeting"}'

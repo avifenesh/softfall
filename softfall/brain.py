@@ -674,7 +674,7 @@ class Brain:
             self.fresh.set()
             self.hands.look()
             was, win, (new, at) = self.hands.front, self.hands.look_now.win, self.came
-            strange = talk and talk.text and win and win["id"] == new and max(talk.first, self.touched) < at
+            strange = talk and talk.first and win and win["id"] == new and max(talk.first, self.touched) < at
             if not (strange and another(was, self.hands.desk) and not kin(was, win)):
                 self.hands.front = win
         return self.hands.look_now
@@ -1134,7 +1134,10 @@ class Brain:
         elif kind == "desk":
             was, now = self.hands.desk["focus"], time.monotonic()
             if e["focus"] and (not was or was["id"] != e["focus"]["id"]):
-                self.came = (None, 0.0) if now - self.touched < 1.5 else (e["focus"]["id"], now)
+                own = self.hands.awaited(e["focus"])
+                self.came = (None, 0.0) if own or now - self.touched < 1.5 else (e["focus"]["id"], now)
+                if own:
+                    self.hands.front = e["focus"]
             self.hands.set_desk(e)
             self.keep_marks(e)
             if self.busy and self.light:
@@ -1142,7 +1145,7 @@ class Brain:
             # A new title in the same window is a new page or tab.
             if e["focus"] and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])) and not self.busy:
                 self.fresh.clear()
-                self.do(lambda: self.see(self.talk))
+                self.do(lambda talk=self.talk: self.see(talk))  # these words, also when the sentence is over by then
         elif kind == "settings":
             self.configure()
         elif kind == "mute":
@@ -1173,10 +1176,11 @@ class Brain:
         elif kind == "speech":
             self.talk.paused = False
             self.deaf, self.spoke, self.rest = False, e.get("at", time.monotonic()), self.rest + 1  # when it was said, which may be a while ago
+            self.talk.first = self.talk.first if self.talk.text else self.spoke
             self.shell.send(t="state", state="hearing") if not self.busy else None
-            if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1):
+            if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1 or another(self.hands.front, self.hands.desk)):
                 self.fresh.clear()
-                self.do(lambda: self.see(self.talk))
+                self.do(lambda talk=self.talk: self.see(talk))
         elif kind == "partial":
             self.who = e.get("who", self.who)
             self.hear(e["text"], False, self.who)
@@ -1197,6 +1201,7 @@ class Brain:
             self.opened, self.touched, self.deaf = time.monotonic() - 1.0, 0.0, False
             if self.talk.text or self.unread:
                 self.drop()  # half a sentence they said before
+            self.talk.first = time.monotonic()
             self.fresh.clear()
             self.hear(e["text"], True, typed=True)
         elif kind == "request":
