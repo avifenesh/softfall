@@ -170,6 +170,19 @@ class Streaming(unittest.TestCase):
             self.assertTrue(rest, text)
         self.assertEqual(stream('Type "write it down"')[0][-1][1].arg, "write it down")
 
+    def test_entering_a_mode_types_nothing(self):
+        for text, words in (("Enter 42", "42"), ("Enter Dana Cohen", "Dana Cohen"), ("Type full screen", "full screen")):
+            self.assertEqual(stream(text)[0][-1][1], Act("type", words))
+        for name in ("Enter full screen", "Full Screen"):
+            self.assertEqual(Intent().feed("Enter full screen.", True, World(controls=[name, "Close"]))[0], [Act("click", name)])
+        for text in ("Enter full screen.", "Enter fullscreen.", "Enter presentation mode.", "Enter dark mode.", "Enter the meeting."):
+            for names in ([], ["Enter Full Screen"], ["Exit full screen", "Leave meeting"], ["Exit full screen"], ["Exit presentation mode"], ["Stop dark mode"]):
+                acts, rest = Intent().feed(text, True, World(controls=names))
+                if names != ["Enter Full Screen"]:
+                    self.assertEqual(acts, [], (text, names))  # leaving is not entering
+                self.assertNotIn("type", [a.kind for a in acts], text)
+                self.assertTrue(acts or rest, text)
+
     def test_a_line_break_does_not_send(self):
         for app, keys in (("Slack", ("Shift_L", "Return")), ("Google Chrome", ("Shift_L", "Return")), ("kitty", ("Control_L", "j")), ("Terminal", ("Control_L", "j")), ("TextEdit", ("Return",)), ("Code", ("Return",))):
             self.assertEqual(line_break(app), keys, app)

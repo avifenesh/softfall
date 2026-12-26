@@ -72,11 +72,13 @@ PRESS = ("click", "click on", "press", "tap", "tap on", "hit")
 VAGUE = re.compile(r"(?:(?:all|both|every|it|this|that|these|those|them|one|ones|here|there|everything|something|anything|things?)\b ?)+")
 # Names that begin with an order of their own: "open the link" is not "Copy link", and "check spam" is not "Report spam".
 DOES = re.compile(
-    rf"(?:{VERB}|\w+ all|add|archive|attach|block|call|cancel|clear|create|deselect|disable|dismiss|download|duplicate|edit|email|end|export|forward|hide|ignore|import|insert|"
-    r"join|leave|mark|message|move|mute|new|pin|play|print|rename|replace|reply|report|reset|share|turn off|uncheck|unmark|unmute|unpin|unselect|upload)\b"
+    rf"(?:{VERB}|\w+ all|accept|add|approve|archive|attach|block|call|cancel|clear|create|decline|deselect|disable|dismiss|download|duplicate|edit|email|end|exit|export|forward|hide|ignore|import|insert|install|"
+    r"join|leave|mark|message|move|mute|new|pin|play|print|reject|rename|replace|reply|report|reset|share|stop|turn off|uncheck|unmark|unmute|unpin|unselect|upload)\b"
 )
 # "Save it" is "Save changes", but not "Save as", "Save for later" or "Save 20%".
 SAVES = re.compile(r"save\b(?!.*\b(?:as|for|to|in|into|on|with|all|copy|\d+)\b)")
+# "Enter full screen" and "enter dark mode" switch something. Nobody types that.
+MODE = re.compile(r"(?:the )?(?:full ?screen\b.*|picture in picture|.+ (?:mode|view))")
 hold_words, ask_words = [], []  # more words that wait or need a yes, from the settings
 
 
@@ -407,9 +409,12 @@ class Intent:
                 return None
             if re.fullmatch(r"[\"“'].+[\"”'][.]?", arg):
                 return Act("type", dictated(arg))
+            if verb == "enter" and MODE.fullmatch(norm(bare)):
+                name = control_for(bare, world.controls, closed, verb)
+                return Act("click", name) if name else None
             # "type hello there" is dictation. "Write ..." says what to write about, "type into the terminal" says where,
-            # and a long text has an "uh" in it. That takes the whole sentence and a reader.
-            if verb == "write" or FORM.search(arg) or len(arg.split()) > 10 or NOT_WORDS.search(arg):
+            # "enter the meeting" goes somewhere, and a long text has an "uh" in it. That takes the whole sentence and a reader.
+            if verb == "write" or verb == "enter" and norm(bare).startswith("the ") or FORM.search(arg) or len(arg.split()) > 10 or NOT_WORDS.search(arg):
                 return None
             return Act("type", dictated(arg))
         if verb in ("go to",) and closed and re.fullmatch(r"(?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+(?:/\S*)?", bare):
