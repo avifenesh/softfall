@@ -413,6 +413,27 @@ class Words(unittest.TestCase):
             self.assertFalse(enough, words)
             self.assertGreater(took, 0.9, words)
 
+    def test_dictation_keeps_its_end_when_a_word_grows(self):
+        self.say("Type I went home and", "Type I went home and check", "Type I went home and checked", "Type I went home and checked the mail.")
+        kept = lambda: " ".join([text for _, text in self.b.hands.did] + self.asked)
+        with contextlib.suppress(AssertionError):
+            self.until(lambda: "checked the mail" in kept(), 1)
+        self.assertIn("checked the mail", kept())
+
+    def test_dictation_that_sounds_like_other_talk_is_not_ignored(self):
+        words = "Please type we had a great time and hit enter.".split()
+        self.say(*(" ".join(words[: n + 1]) for n in range(len(words))))
+        self.until(lambda: len(self.b.hands.did) == 2)
+        self.assertEqual(self.b.hands.did, [(1, "we had a great time"), (1, ("Return",))])
+        # The same talk without an order in it goes nowhere.
+        self.b.hands.did.clear()
+        self.b.conf["voice"]["follow"] = 0
+        self.b.acted = self.b.took = -1e9
+        words = "We had a great time and he hit the wall.".split()
+        self.say(*(" ".join(words[: n + 1]) for n in range(len(words))))
+        time.sleep(0.2)
+        self.assertEqual((self.b.hands.did, self.asked), ([], []))
+
     def test_the_planner_hears_of_the_pause(self):
         self.paused("Softfall, please work out how much that would be", '{"do":"wait"}')
         self.assertTrue(any("paused and may go on" in text for text in self.asked))

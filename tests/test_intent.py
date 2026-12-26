@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
-from intent import CMD, WHERE_ONLY, YES, Act, Intent, World, danger, line_break
+from intent import CMD, WHERE_ONLY, YES, Act, Intent, World, danger, line_break, norm
 
 world = World(
     apps={"text editor": "te", "calculator": "calc", "files": "files", "firefox": "ff", "text tools": "tt", "calendar": "cal"},
@@ -50,6 +50,31 @@ class Streaming(unittest.TestCase):
         got, _ = stream("Type hello, world and click close")
         self.assertEqual([a for _, a in got], [Act("type", "hello, world"), Act("click", "Close")])
         self.assertGreaterEqual(got[0][0], 5)
+        # Once the order behind it is over, it is typed while the sentence goes on.
+        got, _ = stream("Type hello, press enter and then open the calculator")
+        self.assertEqual(got, [(8, Act("type", "hello")), (8, Act("key", keys=("Return",))), (9, Act("open", "calc"))])
+
+    def test_a_long_order_after_dictation_reaches_the_planner_early(self):
+        said = "Type hello and open the second message from Dana in the list"
+        self.assertTrue(Intent().beyond(said, world))
+        for short in ("Type we will see you all soon Dana and click", "Type we will see you all soon Dana and click the send button"):
+            self.assertFalse(Intent().beyond(short, world), short)
+
+    def test_dictation_keeps_a_word_that_began_like_an_order(self):
+        # Every word is typed or handed on, also when "check" was heard before "checked".
+        for heard, said in (
+            (("Type I went home and", "Type I went home and checked"), "Type I went home and checked the mail."),
+            (("Type I went home and", "Type I went home and check"), "Type I went home and checked the mail."),
+            (("Type the shop was busy and close",), "Type the shop was busy and closed early."),
+            (("Type we had lunch and start",), "Type we had lunch and started over."),
+            (("Type we eat first and enter",), "Type we eat first and entertain them later."),
+        ):
+            it, typed = Intent(), []
+            for part in heard:
+                typed += it.feed(part, False, world)[0]
+            acts, rest = it.feed(said, True, world)
+            kept = norm(" ".join([a.arg for a in typed + acts] + [rest]))
+            self.assertEqual(kept.removeprefix("type "), norm(said).removeprefix("type "), heard[-1])
 
     def test_ambiguous_click_waits_for_the_end(self):
         self.assertEqual(stream("Click save")[0], [(3, Act("click", "Save"))])

@@ -1075,6 +1075,8 @@ class Brain:
         for a in acts:
             self.do(lambda a=a: self.perform(a), talk)
         now = self.intent
+        if now.held:
+            talk.sure = max(talk.sure, sure)  # it was for me when the dictation began, whatever its words sound like by the end
         # With another speech model the planner waits for its words.
         if not acts and sure == 2 and not talk.broke and not self.reader and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
             talk.planned = True

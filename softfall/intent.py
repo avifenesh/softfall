@@ -2,8 +2,9 @@
 
 feed() gets the whole utterance so far, again and again. It returns only what has
 become safe to do. Opening, focusing, scrolling and clicking a uniquely named
-control start on partial speech. Typing waits for the end of its clause. Anything
-that is not a plain command is left for the planner when the utterance ends.
+control start on partial speech. Typing waits for the end of its clause, and for the
+end of the order that follows it. Anything that is not a plain command is left for the
+planner when the utterance ends.
 """
 
 import re
@@ -230,6 +231,11 @@ def split(text):
     return [c.strip() for c in JOIN.split(text.strip()) if c and c.strip()]
 
 
+def complete(clauses):
+    """How many clauses nothing can be added to while somebody still speaks. A verb alone begins none yet: "check" may become "checked"."""
+    return len(clauses) - 1 - (len(clauses) > 1 and not norm(HEAD.match(clauses[-1])[2]))
+
+
 class Intent:
     def __init__(self):
         self.reset()
@@ -239,6 +245,7 @@ class Intent:
         self.said = []  # what each of those clauses said when it was handled
         self.last = {}
         self.stuck = False
+        self.held = False  # dictation was heard, and waits for what follows it
 
     def feed(self, text, final, world):
         """Return (actions, rest). rest is for the planner, and only when final."""
@@ -260,6 +267,10 @@ class Intent:
             if self.stuck:
                 break
             act = self.match(clause, closed, world)
+            if act and act.kind == "type" and i + 1 < len(clauses):
+                self.held = True
+                if not final and complete(clauses) < i + 2:
+                    break  # "I went home and check" may still be "I went home and checked the mail"
             if act is None:
                 self.stuck = closed
                 break
@@ -292,12 +303,14 @@ class Intent:
         The newest words are often misheard until more follow, and a question about "put the word bad"
         only delays the one about "put the word banana in the", so it takes a few words to begin.
         """
-        clauses, n = split(text), len(self.done)
+        clauses, n, left = split(text), len(self.done), self.left(text)
         if any(h.startswith(x) for h in HELP for x in (bare(text), norm(text))):
             return False  # "what can you do" is answered here, for nothing
-        if len(self.left(text).split()) < 7:
-            return False
-        return self.stuck or n >= len(clauses) or self.match(clauses[n], True, world) is None
+        act = None if self.stuck or n >= len(clauses) else self.match(clauses[n], True, world)
+        if act and act.kind == "type" and n + 1 < len(clauses):
+            # Dictation waits for what follows it, so that is what counts.
+            left, act = " ".join(clauses[n + 1 :]), self.match(clauses[n + 1], True, world)
+        return act is None and len(left.split()) >= 7
 
     def tail(self, clause):
         """ "Open the calculator and work out..." opened early. Return what came after."""
