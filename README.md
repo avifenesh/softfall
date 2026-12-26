@@ -278,6 +278,8 @@ You need macOS 15 or later on Apple silicon and [uv](https://docs.astral.sh/uv).
 
 Phonon-2 understands English. For another language, put any NeMo TDT model in ONNX, such as [Parakeet TDT v3](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) with its 25 European languages, into `~/.local/share/softfall/models/stt/` and choose it under Listening.
 
+In these languages and in Hebrew, Softfall also knows the buttons that close, delete, buy or send, and a "no" or "stop" ends a countdown. Plain commands and the "yes" are English.
+
 ## Let your agent use Softfall
 
 `softfall mcp` is an MCP server with one tool: a request in plain words. Add it to any agent, switch on "Accept their requests" in settings, and open the orb. You see every step, and risky ones still wait for you.

@@ -14,6 +14,8 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
+from intent import refuses
+
 VERSION = "0.7.1"
 path = Path(os.getenv("SOFTFALL_SETTINGS") or Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "softfall/settings.toml")
 home = Path.home() / ".local/share/softfall"  # programs and models
@@ -144,7 +146,7 @@ RANGES = {
     "behavior.ask_for": (2, 600), "behavior.hold": (0, 600), "behavior.yield_for": (0, 600), "behavior.watch_for": (0.1, 10080),
 }
 
-UNSAFE = {"yeah", "yep", "ok", "okay", "no", "stop", "cancel", "wait", "pause", "never mind", "nevermind", "hold on"}  # noise is often heard as "yeah"
+UNSAFE = {"yeah", "yep", "ok", "okay", "pause"}  # noise is often heard as "yeah"
 
 
 class Wrong(Exception):
@@ -193,7 +195,7 @@ def check(name, default, got):
         raise Wrong(f"{name} must be a list of words.")
     if name.endswith(".url") and got and not address(got):
         raise Wrong(f"“{got}” is not an address. It begins with https://, or http:// for this machine.")
-    if name == "behavior.safe_word" and got.strip(" .!?,").casefold() in UNSAFE:
+    if name == "behavior.safe_word" and (got.strip(" .!?,").casefold() in UNSAFE or refuses(got, True)):
         raise Wrong("That safe word is taken or too easy to mishear. Choose another.")
 
 

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 
 import brain
 import hands
+import intent
 import mac
 import settings
 from computer import Refused
@@ -592,6 +593,65 @@ class Words(unittest.TestCase):
         self.until(lambda: not self.b.carry)
         time.sleep(1.2)
         self.assertEqual(self.asked, [])
+
+    def test_a_no_in_your_language_ends_the_countdown(self):
+        self.b.hands.desk = {**self.b.hands.desk, "focus": CHAT}
+        # "Now it is sent", "they are good", "the message is ready" and "for tomorrow" begin with a word that is a no elsewhere.
+        for said, ends in (("Nein, nicht senden", True), ("Ne.", True), ("Nu, nu!", True), ("Ne, počkej.", True), ("Ei, älä lähetä.", True), ("אל תשלח.", True), ("Not yet.", True), ("Nu skickas det.", False), ("Ne ovat hyviä.", False), ("Le message est prêt.", False), ("Para mañana.", False)):
+            self.b.hands.did.clear()
+            self.answers = [['{"do":"key","keys":"enter"}']]
+            self.b.events.put({"t": "text", "text": "confirm the message in the chat"})
+            self.until(lambda: self.b.holding)
+            words = said.split()
+            self.say(*(" ".join(words[:n]) for n in range(1, len(words))), said)
+            if ends:
+                self.until(lambda: not self.b.holding)
+            else:
+                time.sleep(0.15)
+                self.assertTrue(self.b.holding, said)
+            self.b.events.put({"t": "escape"})
+            self.until(lambda: not self.b.busy)
+            self.assertEqual(self.b.hands.did, [], said)
+
+    def test_a_no_is_known_in_every_language_the_speech_models_know(self):
+        said = {  # "no, wait", then "don't send it", then "wait" or "stop"
+            "English": ("No, wait.", "Do not send it.", "Not yet.", "Please don’t.", "Hold on a second."),
+            "German": ("Nein, warte.", "Nicht senden.", "Stopp!"),
+            "French": ("Non, attends.", "Ne l’envoie pas.", "N’envoie pas !", "Arrête."),
+            "Spanish": ("No, espera.", "No lo envíes.", "Para, para.", "Detente."),
+            "Portuguese": ("Não, espera.", "Não envie.", "Pare."),
+            "Italian": ("No, aspetta.", "Non inviare.", "Fermati."),
+            "Dutch": ("Nee, wacht.", "Niet versturen.", "Stop."),
+            "Polish": ("Nie, czekaj.", "Nie wysyłaj.", "Stój!"),
+            "Swedish": ("Nej, vänta.", "Skicka inte.", "Stopp."),
+            "Danish": ("Nej, vent.", "Send det ikke.", "Vent, vent!"),
+            "Finnish": ("Ei, odota.", "Ei, älä lähetä.", "Älä lähetä.", "Seis!", "Peru."),
+            "Estonian": ("Ei, oota.", "Ära saada.", "Peatu.", "Loobu."),
+            "Czech": ("Ne, počkej.", "Neposílej to.", "Zastav."),
+            "Slovak": ("Nie, počkaj.", "Neposielaj to.", "Stoj."),
+            "Slovenian": ("Ne, počakaj.", "Ne pošlji.", "Stoj."),
+            "Croatian": ("Ne, čekaj.", "Ne šalji.", "Nemoj slati.", "Stani.", "Odustani."),
+            "Bulgarian": ("Не, чакай.", "Не го изпращай.", "Спри.", "Отказ."),
+            "Romanian": ("Nu, așteaptă.", "Nu trimite.", "Nu-l trimite.", "Oprește."),
+            "Hungarian": ("Nem, várj.", "Ne küldd el!", "Állj!"),
+            "Greek": ("Όχι, περίμενε.", "Μην το στείλεις.", "Σταμάτα.", "Άκυρο."),
+            "Latvian": ("Nē, pagaidi.", "Nesūti.", "Apstājies."),
+            "Lithuanian": ("Ne, palauk.", "Nesiųsk.", "Sustok.", "Atsisakyti."),
+            "Maltese": ("Le, stenna.", "Tibgħatx.", "Ieqaf."),
+            "Russian": ("Нет, подожди.", "Не отправляй.", "Стой."),
+            "Ukrainian": ("Ні, зачекай.", "Не надсилай.", "Стій."),
+            "Hebrew": ("לא, חכה.", "אל תשלח.", "תעצור.", "תבטל.", "די.", "שנייה."),
+        }
+        self.assertEqual(set(said), {"English", *intent.ABROAD})
+        self.assertEqual(set(said), set(intent.NO))
+        for language, sentences in said.items():
+            for no in sentences:
+                words = no.split()  # as it arrives, word by word
+                self.assertTrue(any(brain.refuses(" ".join(words[: n + 1]), n + 1 == len(words)) for n in range(len(words))), (language, no))
+        for no in ("Ne", "Ei.", "Nu", "Para", "Le"):
+            self.assertEqual((bool(brain.refuses(no, True)), bool(brain.refuses(no))), (True, False), no)  # more may follow
+        for other in ("Yes", "Ja", "Oui", "Sí", "Да", "Send it", "Ja, senden", "Ei, manda logo", "Para Dana", "Nu skickas det", "Ne ovat hyviä", "Le message est prêt", "Notes", "Nonstop", "כן", "אל דנה"):
+            self.assertFalse(brain.refuses(other, True), other)
 
     def test_a_page_opened_as_an_app_has_no_name_to_read_out(self):
         self.assertEqual(brain.question("key", "Alt_L+F4", "chrome-127.0.0.1__mail.html-Default")[0], "Close this web app window?")

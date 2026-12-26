@@ -30,6 +30,39 @@ JOIN = re.compile(
 HEAD = re.compile(rf"^{FILLER}({VERB})\b[\s,]*(.*)$", re.IGNORECASE | re.DOTALL)
 STOP = {"stop", "stop watching", "cancel", "never mind", "nevermind", "wait", "hold on", "stop it", "stop that", "no stop", "no", "pause"}
 NOW = STOP - {"no", "wait", "pause"}  # these end what is under way even before the sentence is over
+# What ends a countdown when a sentence begins with it, in the languages that the speech models know: no, stop, wait, cancel and "don't send it".
+NO = {
+    "English": "no|nope|not|stop|wait|cancel|don't|do not|hold (?:on|it|off)|hang on|never ?mind|(?:oh|actually) no",
+    "German": "nein|nö|nicht|noch nicht|bitte nicht|stopp|halt|warten?|moment|abbrechen|lass (?:das|es)",
+    "French": "non|annule[rz]?|arrête[rz]?|attend(?:s|ez)|n(?:e |').*pas|pas (?:encore|maintenant|ça)|surtout pas",
+    "Spanish": "cancel(?:a|ar|e)|cancélalo|esper[ae]n?|detente|detenlo|páralo|alto|(?:todavía|aún) no",
+    "Portuguese": "não|cancel(?:a|ar|e)|esper[ae]|parar|pára|pare com|(?:ainda|agora) não",
+    "Italian": "non|annulla(?:lo|re)?|aspett[ai]|ferm[aoi]|fermati|basta",
+    "Dutch": "nee|niet|nog niet|wacht|annule(?:er|ren)|stoppen",
+    "Polish": "nie|jeszcze nie|(?:po|za)?czekaj|anuluj|przestań|stój|zatrzymaj",
+    "Swedish": "nej|inte|skicka (?:den |det )?inte|vänta|avbryt|sluta|stoppa?|låt bli",
+    "Danish": "nej|ikke|send (?:den |det )?ikke|vent|annull[eé]r|afbryd|stop|lad være",
+    "Finnish": "älä|odota|peru(?:uta)?|lopeta|seis|pysäytä|ei (?:vielä|nyt|kiitos)",
+    "Estonian": "ära|ärge|oota|oodake|tühista|loobu|lõpeta|peatu|stopp|ei (?:veel|praegu)",
+    "Czech": "(?:ještě|teď) ne|počkej(?:te)?|zruš(?:it)?|přestaň|stůj|zastav|ne(?:posílej|odesílej|dělej)(?:te)?",
+    "Slovak": "nie|ešte nie|počkaj(?:te)?|zruš(?:iť)?|prestaň|stoj|zastav|ne(?:posielaj|odosielaj)(?:te)?",
+    "Slovenian": "še ne|ne (?:pošlji|pošiljaj|še)|počakaj(?:te)?|prekliči|ustavi|nehaj|stoj",
+    "Croatian": "još ne|ne (?:pošalji|šalji|još)|nemoj(?:te)?|(?:pri)?čekaj(?:te)?|otkaži|odustani|poništi|prekini|stani|stoj|zaustavi",
+    "Bulgarian": "не|още не|недей|стоп|спри|(?:по|из)?чакай|откажи|отказ|отмяна",
+    "Romanian": "încă nu|nu (?:(?:l|o|le|mai) )?(?:trimite(?:[țţ]i)?|încă|acum)|opre[șş]te|anulează|a[șş]teaptă|renun[țţ]ă|stai",
+    "Hungarian": "nem|(?:meg)?állj|várj|mégsem?|még ne|ne (?:küldd|küldje|még|most)",
+    "Greek": "όχι|μην?|στοπ|σταμάτα|σταμάτησε|στάσου|περίμενε|ακύρω(?:ση|σε)|άκυρο",
+    "Latvian": "nē|vēl ne|nesūtiet|nesūti|pagaidi(?:et)?|gaidi|atcelt?|beidz|apstājies",
+    "Lithuanian": "dar ne|nesiųsk(?:ite)?|palauk(?:ite)?|atšauk(?:ti)?|sustok|stok|atsisakyti",
+    "Maltese": "mhux|tibgħat[ux]?x|tibagħtux|stenna|ieqaf",
+    "Russian": "нет|не|ещ[её] не|стоп|(?:по)?стой|подожди|погоди|отмена|отмени(?:ть)?|хватит|остановись",
+    "Ukrainian": "ні|не|ще не|стоп|стій|(?:за|по)?чекай|скасу(?:й|вати)|зупинись",
+    "Hebrew": "לא|(?:עדיין|עוד) לא|אל ת\\w+|ת?עצור|ת?עצרי|ת?חכה|ת?חכי|רגע|שניי?ה|ת?בטלי?|ביטול|תפסיקי?|סטופ|עזוב|עזבי",
+}
+# These are a no only when nothing follows, or another word for no: "Ne, počkej". "Ne" is one in Czech, but in Finnish it means "they", and "nu" is
+# "now" in Swedish, "ei" is "hey" in Portuguese, "le" is "the" in French, "para" is "for" in Spanish, "pare" is "it seems" in Italian and "די" is also "quite".
+NO_ALONE = "ne|ei|nu|le|para|pare|די"
+REFUSAL = re.compile(rf"(?:(?:{NO_ALONE}) )*(?:{'|'.join(NO.values())})\b")
 CLOSE = {"go to sleep", "stop listening", "close softfall", "goodbye softfall", "that's all", "that is all"}
 CLEAR = re.compile(r"(?:clear|remove|hide|erase|wipe)(?: away)? (?:the |all |your |my |those |these |that |all the )*(?:drawings?|marks?|notes?|circles?|arrows?|annotations?|box(?:es)?)(?: (?:on|from|off) (?:the |my )?screen)?")
 UNMUTE = {"unmute", "unmute yourself", "listen again", "unmute the microphone", "unmute the mic"}
@@ -194,6 +227,13 @@ def agrees(text, answer=""):
     """Is this a yes to a question that asked for these words?"""
     said = bare(text)
     return any(YES.fullmatch(x) for x in (norm(text), said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
+
+
+def refuses(text, over=False):
+    """Does it begin like a no? over says that nothing follows, and then a few more words are one."""
+    text = text.replace("’", "'")
+    said = (norm(text), bare(text))  # "please don't" too
+    return any(REFUSAL.match(x) for x in said) or over and any(re.fullmatch(rf"(?:(?:{NO_ALONE})\b ?)+", x) for x in said)
 
 
 def has(words, name):

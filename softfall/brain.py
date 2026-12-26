@@ -43,6 +43,7 @@ from intent import (
     dangles,
     danger,
     norm,
+    refuses,
 )
 from models import Trouble
 from planner import Planner, Talk, describe
@@ -96,11 +97,6 @@ def question(kind, what, app):
         return f"Quit {app}?" if what.endswith("+q") else f"Close this {app} window?" if what.endswith("F4") else f"Close this in {app}?", "close it"
     line = caption(kind, what).replace("Pressing", "Press").replace("Clicking", "Click")
     return f"{line} in {app}?", next((f"{w} it" for w in ("close", "delete") if w in norm(what).split()), "yes, do it")
-
-
-def refuses(text):
-    """Does it begin like a no?"""
-    return norm(text.replace("’", "'")).split()[:1] in (["no"], ["stop"], ["wait"], ["cancel"], ["don't"])
 
 
 class Shell:
@@ -897,7 +893,7 @@ class Brain:
         if kind == "speech":
             self.spoke = e.get("at", time.monotonic())
         working = kind == "final" or self.holding or self.busy and not self.glancing or not self.jobs.empty()  # else it may become "stop the timer"
-        if kind in ("partial", "final") and who != "" and (working and bare(text) in NOW or self.holding and refuses(text)):
+        if kind in ("partial", "final") and who != "" and (working and bare(text) in NOW or self.holding and refuses(text, kind == "final")):
             self.stop()
             return
         if self.asked and self.spoke > self.asked and who != "":
@@ -1008,7 +1004,7 @@ class Brain:
         self.heard = "" if final else text
         working = self.busy and not self.glancing or not self.jobs.empty()
         # Before the sentence is over, "stop" may still become "stop the timer". While something runs it cannot wait for that.
-        if (working or self.holding) and bare(raw) in NOW or (self.holding and (refuses(raw) or refuses(text))) or (
+        if (working or self.holding) and bare(raw) in NOW or (self.holding and (refuses(raw, ended) or refuses(text))) or (
             working and re.search(r"[.,;!?]\s+(?:no,?\s+)?(?:stop|cancel|never ?mind)[.!]?$", text, re.IGNORECASE)
         ):
             self.stop()

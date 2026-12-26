@@ -194,6 +194,9 @@ class File(Base):
         self.assertEqual((got["voice"]["pause"], got["orb"]["position"], got["behavior"]["hold_words"]), (0.4, "bottom", ["merge", "ship it"]))
         with self.assertRaisesRegex(settings.Wrong, "safe word"):
             settings.save("behavior.safe_word", "Yeah.")
+        for word in ("Stop", "Hold on.", "Basta", "espera", "Ne"):  # they end a question
+            with self.assertRaises(settings.Wrong):
+                settings.save("behavior.safe_word", word)
         self.assertEqual(settings.load()["behavior"]["safe_word"], "")
         settings.save("behavior.safe_word", "blue whale")
         self.assertEqual(settings.load()["behavior"]["safe_word"], "blue whale")
