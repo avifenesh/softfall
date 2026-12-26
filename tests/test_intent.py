@@ -157,6 +157,20 @@ class Streaming(unittest.TestCase):
         self.assertEqual(danger("key", f"{CMD}+s", "kitty"), "")
         self.assertEqual((danger("key", "Return", "kitty"), danger("key", "Return", "Google Chrome")), ("wait", ""))
 
+    def test_every_terminal_counts_as_one(self):
+        def treated(app):
+            return danger("key", "Return", app), danger("key", "Control_L+c", app), danger("type", "ls\nmake", app), line_break(app)
+
+        for app in ("TextEdit", "Files", "Code", "Studio", "Steam", "Football Manager", "Postman", "Blackboard", "Microwave", "Scenario", "Hyperlink"):
+            self.assertEqual(treated(app), ("", "", "", ("Return",)), app)
+        for app in ("kitty", "Konsole", "foot", "XTerm", "UXTerm", "urxvt", "st-256color", "Terminator", "Tilix", "Yakuake", "Black Box", "Hyper", "Tabby", "Rio",
+                    "Terminology", "cool-retro-term", "Guake Terminal", "Foot Client", "LXTerminal", "Wave", "cmux", "iTerm2", "WezTerm", "GNOME Console", "Warp",
+                    "Терминал", "Термінал", "Terminál", "Terminale", "Pääte", "Τερματικό", "המסוף", "Consola", "Konzole", "Консоль"):
+            self.assertEqual(treated(app), ("wait", "ask", "wait", ("Control_L", "j")), app)
+
+        for app in ("kitty", "Konsole"):
+            self.assertEqual(danger("key", "Control_L+Shift_L+c", app), "", app)  # Copy
+
     def test_a_place_alone_needs_words(self):
         for text in ("type into the terminal", "write in the text editor", "type here", "type"):
             self.assertTrue(WHERE_ONLY.fullmatch(text), text)

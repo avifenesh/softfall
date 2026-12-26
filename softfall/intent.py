@@ -43,7 +43,12 @@ LOSES = re.compile(
 )
 # Hard to take back, but clear once asked for. These wait a moment, so they can be cancelled.
 RISKY = re.compile(r"\b(?:send|publish|post|submit|unsubscribe)\b", re.IGNORECASE)
-TERMINAL = re.compile(r"terminal|console|ptyxis|iterm|ghostty|kitty|alacritty|wezterm|warp", re.IGNORECASE)
+# Short names count only as the whole name: "foot" is a terminal, "Football Manager" is not.
+TERMINAL = re.compile(
+    r"termin(?:[aáā]l|ator|ology|us)|termite|term\b|console|consola\b|kon[sz]ol|ptyxis|iterm|ghostty|kitty|alacritty|warp|rxvt|yakuake|guake|tilix|tilda|cmux|\bblack ?box\b|"
+    r"терм[иі]нал|консоль|τερματικό|κονσόλα|מסוף|pääte|^(?:foot(?: ?client| server)?|st(?:-\w+)?|hyper|tabby|rio|wave)$",
+    re.IGNORECASE,
+)
 CHAT = re.compile(r"messages|slack|discord|telegram|signal|whatsapp|mail", re.IGNORECASE)
 ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|perplexity|notion|teams|zoom|linear", re.IGNORECASE)
 BROWSER = re.compile(r"chrom|firefox|safari|brave|edge|vivaldi|opera|\bzen\b|\barc\b", re.IGNORECASE)
@@ -120,8 +125,8 @@ def danger(kind, what, app="", words=""):
         if closes(keys):
             tab = keys[-1].lower() == "w" and len(keys) == 2 and BROWSER.search(app) and "tab" in norm(words).split()
             return "" if tab else "ask"
-        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash"):
-            return "ask"  # ends what runs there
+        if TERMINAL.search(app) and "Control_L" in keys and "Shift_L" not in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash"):
+            return "ask"  # ends what runs there. With Shift, c is Copy
         if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
             return "ask"
         # Return can run a command or send a message.
