@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from intent import CMD, line_break, norm
+from intent import CMD, TERMINAL, line_break, norm
 from models import Trouble
 
 CLICKABLE = {
@@ -28,6 +28,37 @@ class Stopped(Exception):
 
 class Unsure(Trouble):
     """Several places could be meant."""
+
+
+class Elsewhere(Trouble):
+    """Another window came to the front in the middle of a text."""
+
+    def __init__(self):
+        super().__init__("Another window came to the front, so I stopped typing.")
+
+
+COMES = 2.0  # seconds in which a window that a step opens may still come to the front
+LAUNCHER = re.compile(r"launcher|krunner|rofi|wofi|fuzzel|albert|alfred|raycast|spotlight", re.IGNORECASE)
+
+
+def another(win, desk):
+    """Is another window than this one in front? None at all is no change."""
+    now = desk["focus"]
+    if not win or not now or now["id"] == win["id"]:
+        return False
+    # Some desktops number a window by its title. There the same window goes on under a new number.
+    return not now.get("by_title") or any(now.get(k) != win.get(k) for k in ("app", "pid", *"xywh")) or any(w["id"] == win["id"] for w in desk["windows"])
+
+
+def kin(one, two):
+    """Do both windows belong to the same app?"""
+    return any(one.get(k) and one.get(k) == two.get(k) for k in ("app", "pid"))
+
+
+def stays(win, desk):
+    """What was meant for one window does not go to another."""
+    if another(win, desk):
+        raise Trouble(f"Another window came to the front. This was for “{(win.get('title') or win.get('app') or 'the one before')[:60]}”, so I left it.")
 
 
 class View:
@@ -106,6 +137,13 @@ def web(address):
 class Hands:
     """The part every desktop shares. A desktop adds installed, read, picture, place, press, focus, insert and url."""
 
+    front = None  # the window that its words and keys are for: the one it looked at last, or one that a step of its own brought up since
+    led = 0.0  # when its last step ended that can bring a window to the front
+    lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, or "any"
+    into = None  # the window that a text belongs to, while it is typed
+    there = ""  # what of that text is typed already, as far as it is known
+    begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
+
     def __init__(self, shell, alive):
         self.shell, self.alive = shell, alive  # alive() raises Stopped once the task is cancelled
         self.note = lambda text, short="": None  # shows a line beside the orb
@@ -129,7 +167,31 @@ class Hands:
     def set_desk(self, desk):
         with self.changed:
             self.desk = desk
+            self.follow()
             self.changed.notify_all()
+
+    # ---- which window is meant
+
+    @staticmethod
+    def leaves(keys):
+        """Is this a shortcut of the desktop, which can bring any app to the front?"""
+        return "Super_L" in keys or "Alt_L" in keys and bool({"Control_L", "Tab", "Escape", "F2"} & set(keys))
+
+    def leads(self, kind, what):
+        """A step begins that can bring a window to the front."""
+        was, app = self.lead
+        now, keys = self.desk["focus"] or self.front, what.split("+") if kind == "key" else [""]
+        searching = LAUNCHER.search((now or {}).get("app") or "") or app == "any" and not another(was, self.desk)  # nothing came yet, so a launcher may be open
+        if kind in ("url", "window") or self.leaves(keys) or searching and keys[-1] in ("Return", "Tab", "Up", "Down", "Left", "Right"):
+            self.lead = now, "any"
+        else:
+            self.lead = now, what if kind == "open" else None
+
+    def follow(self):
+        """A window that its last step brought up is the one its next words and keys are for. Any other came by itself."""
+        now, (was, app) = self.desk["focus"], self.lead
+        if now and time.monotonic() - self.led < COMES and (app == "any" or was and kin(now, was) or app and self.desk_app(now) in (app, None)):
+            self.front = now
 
     def look(self):
         """Read the focused window's controls."""
@@ -258,7 +320,30 @@ class Hands:
             raise Trouble("I can’t find where that is.")
 
     def type(self, text, look, node=None, replace=False):
+        # A field is in the window it was seen in. Without one the words go where the caret is.
+        self.into, self.there, self.begun = look.win if node else self.front or self.desk["focus"], "", False
+        try:
+            self.write(text, look, node, replace)
+        finally:
+            self.into = None
+
+    def stay(self):
+        """Before each piece of a text: it goes nowhere else than into its window, or on into one that the step before it opened late."""
+        if not another(self.into, self.desk):
+            return
+        now, own = self.desk["focus"], self.front and not another(self.front, self.desk)
+        if own and self.caret and kin(now, self.into):
+            self.into = now
+        elif not self.begun and not self.there:
+            stays(self.into, self.desk)
+        elif own:
+            raise Trouble(f"“{now.get('title') or now.get('app')}” came to the front, so I stopped typing into “{self.into.get('title') or self.into.get('app')}”.")
+        else:
+            raise Elsewhere
+
+    def write(self, text, look, node, replace):
         node = node or look.field(text)
+        self.caret = not node
         if node:
             at = self.glide(node, look, wait=0.05)
             if "focused" not in node.get("states", []):
@@ -267,28 +352,43 @@ class Hands:
         if (node and "password" in (node.get("role") or "")) or self.send("secret"):
             raise Trouble("I don’t type passwords.")
         self.alive()
+        self.stay()
         self.note(f"Typing {text}", short="Typing")
         if replace:
             self.key((CMD, "a"))
             self.pause(0.05)
         elif node and self.insert(node, look, text):
+            self.there = text
             return
         keys = line_break((self.desk["focus"] or {}).get("app") or "")
         lines = text.rstrip("\n").split("\n")
         for i, line in enumerate(lines):
             if i:
+                self.stay()
                 self.key(keys)
+                self.there += "\n"
             if line:
+                self.stay()
                 self.send("type", text=line)
                 self.pause(0.012 * len(line) / 8 + 0.05)
+            self.there = "\n".join(lines[: i + 1])
 
     def insert(self, node, look, text):
         """Put text at the caret in one go. False when it has to be typed."""
         return False
 
     def key(self, keys):
+        was = self.desk["focus"] or {}
         self.send("key", keys=list(keys))
         self.pause(0.04)  # the app sees the keys before the next step looks at it
+        if CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or ""):
+            # Words that follow are for the new window, and the old one would get the first of them.
+            end = time.monotonic() + 0.7
+            while [(self.desk["focus"] or was).get(k) for k in ("id", "title")] == [was.get(k) for k in ("id", "title")]:
+                if time.monotonic() > end:
+                    return
+                self.pause(0.03)
+            self.pause(0.15)  # it takes keys a moment after it is drawn
 
     def scroll(self, way, amount=0.5, over=None, look=None):
         win = self.desk["focus"]

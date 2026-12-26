@@ -11,7 +11,7 @@ import time
 import urllib.parse
 
 import settings
-from hands import EDITABLE, SECRET
+from hands import EDITABLE, SECRET, another
 from intent import FILLER, HANGING, KEYS, MAC, MODS, WRITE, app_for, core, danger, norm, split
 from models import Trouble, around, both, connect
 
@@ -233,7 +233,7 @@ class Planner:
         self.went = None  # the window it switched to last
         # Both only as long as nothing else happened since.
         self.tail = ""  # what was typed last, if it was long enough to be dictation
-        self.part = None  # what the next part of a text follows: the words so far, the line breaks kept back at their end, and the field
+        self.part = None  # what the next part of a text follows: the words so far, the line breaks kept back at their end, the field, and its window
         self.planned = None  # what the preview shows: for which step, how many lines had come, and the items
         self.chosen = self.reader = None  # the model in use, and the one that turned out to take no pictures
 
@@ -607,17 +607,26 @@ class Planner:
         elif do == "type":
             text, replace = str(step.get("text", "")), step.get("replace") is True
             field = self.field(node, look, text)
-            before, breaks, last = self.part if self.part and not replace and self.goes_on(field, look) else ("", 0, None)
+            before, breaks, last, _ = self.part if self.part and not replace and self.goes_on(field, look) else ("", 0, None, None)
             if before or breaks:
                 text = joined(before, breaks, text)
             elif replace or not ((field or {}).get("text") or {}).get("content"):
                 text = text.lstrip("\n")  # nothing stands above it
             # Line breaks at the end wait for the words after them. Return could send what is there, or run it.
             text, breaks = text.rstrip("\n"), len(text) - len(text.rstrip("\n"))
+            win, stopped, hands.there = hands.front or look.win, None, ""
             if text or replace:
-                brain.act("type", lambda: hands.type(text, look, node, replace), text)
-                self.tail = text if len(text.split()) > 2 else ""
-            self.part = before + text, breaks, field or last
+                try:
+                    brain.act("type", lambda: hands.type(text, look, node, replace), text)
+                except Trouble as err:
+                    if not hands.there:
+                        raise
+                    stopped, text, breaks = err, hands.there, 0
+                self.tail = text if len(text.split()) > 2 and not stopped else ""
+            # Words for the caret may have gone on in a new window.
+            self.part = before + text, breaks, field or last, win if field else hands.front or look.win
+            if stopped:
+                raise Trouble(f"{stopped} The text is typed up to {json.dumps(text[-120:], ensure_ascii=False)}. Give only the rest.") from None
             return
         elif do == "key":
             keys = keys_from(str(step.get("keys", "")))
@@ -637,7 +646,7 @@ class Planner:
         else:
             raise Trouble("there is no such step, or its control is missing")
         self.tail = ""
-        if do in ("click", "drag", "key", "url", "open", "window"):  # the others leave the caret where it is
+        if do in ("click", "drag", "key", "url"):  # the others leave the caret where it is, or it is still there once the window is back
             self.part = None
 
     # ---- the smaller steps
@@ -650,6 +659,8 @@ class Planner:
 
     def goes_on(self, field, look):
         """Is it the field that was typed in last? Nothing has moved the caret since."""
+        if another(self.part[3], {"focus": self.hands.front or look.win, "windows": self.hands.desk["windows"]}):
+            return False
         last, there = self.part[2], [n for n in look.nodes if not look.stale and "focused" in n.get("states", [])]
         if not field or not last:
             return not field or field in there or not there

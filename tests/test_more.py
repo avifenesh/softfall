@@ -221,6 +221,19 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.typed({"text": "We moved it", "page": there, "n": 7}, {"text": "to Friday.", "page": page(3, ("", 10, True), object_ref=":1.9/a/8"), "n": 3}), "We moved itto Friday.")
         self.assertEqual(self.typed({"text": "We moved it", "page": there, "n": 7}, {"text": "to Friday.", "page": page(3, ("New", 90, False), object_ref=":1.9/a/7"), "n": 3}), "We moved it| to Friday.")
 
+    def test_a_text_goes_on_when_its_window_is_back(self):
+        self.hands.note, self.hands.changed = lambda *_, **__: None, mock.MagicMock()
+        self.hands.send = lambda kind, **args: self.hands.desk.update(focus=next(w for w in (WIN, OTHER) if w["id"] == args["win"])) or True if kind == "focus" else kind != "secret"
+        self.hands.desk = {"focus": WIN, "windows": [WIN, OTHER]}
+        for titles, text in ((["Notes", "Page"], " to Friday."), (["Notes"], "to Friday.")):
+            self.planner.step({"do": "window", "title": "Page"}, look())
+            self.planner.step({"do": "type", "text": "We moved the meeting"}, look())
+            for title in titles:
+                self.planner.step({"do": "window", "title": title}, look())
+            self.planner.step({"do": "type", "text": "to Friday."}, Look(self.hands.desk["focus"], 1))
+            self.assertEqual(self.did[-1][1], text)
+            self.planner.part = None
+
     def test_marks_land_where_the_picture_shows(self):
         self.step(do="mark", shape="circle", n=3, text="Here")
         self.step(do="mark", shape="box", x=10, y=20, w=100, h=50)

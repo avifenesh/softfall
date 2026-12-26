@@ -173,7 +173,7 @@ class Hands(Controls):
             for w in got:
                 box = w.get("bounds") or {}
                 seen.append({"id": w["window_id"], "title": w.get("title") or "", "app": self.called(w), "pid": w.get("pid"), "x": box.get("x", 0), "y": box.get("y", 0),
-                             "w": box.get("width", 0), "h": box.get("height", 0), "focused": bool(w.get("focused"))})
+                             "w": box.get("width", 0), "h": box.get("height", 0), "focused": bool(w.get("focused")), "by_title": w.get("backend") in ("labwc", "wlr-foreign-toplevel")})
             # The orb takes the keyboard while you type into it. The window you were in is still the one you mean.
             now = next((w for w in seen if w["focused"]), None) or next((w for w in seen if focus and w["id"] == focus["id"]), None)
             if (seen, now) != (last, focus):
@@ -224,6 +224,9 @@ class Hands(Controls):
         try:
             got = self.computer.call(name, **args)
         except Refused as err:
+            if self.into:  # the helper may have seen another window first, and the list of windows follows in a moment
+                self.pause(0.3)
+                self.stay()
             raise Trouble(re.sub(r"\s+", " ", err.why)[:160] or "That didn’t work.") from None
         finally:
             self.own = time.monotonic() + OWN
@@ -273,7 +276,11 @@ class Hands(Controls):
     def send_type(self, text):
         for part in pieces(text):
             self.alive()
+            # Told the window, the helper would bring it back in front of what the person may be using now.
+            self.stay()
+            self.begun = True
             self.do("type_text", text=part)
+            self.there += part
         return True
 
     def send_key(self, keys):

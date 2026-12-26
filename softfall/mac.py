@@ -8,7 +8,7 @@ from pathlib import Path
 
 import hands
 from computer import Computer, Refused, pieces
-from hands import Look, View
+from hands import COMES, Look, View
 from intent import norm
 from models import Trouble
 
@@ -43,18 +43,27 @@ class Hands(hands.Hands):
     def watch(self, tell):
         threading.Thread(target=self.windows, args=(tell,), daemon=True).start()
 
+    @staticmethod
+    def leaves(keys):
+        return "Super_L" in keys and bool({"Tab", "space"} & set(keys)) or "Control_L" in keys and bool({"Up", "Down", "Left", "Right"} & set(keys))
+
+    @staticmethod
+    def listed(computer):
+        seen = [{"id": w["window_id"], "title": w["title"], "app": w["app"], "pid": w["pid"], "x": w["bounds"]["x"], "y": w["bounds"]["y"], "w": w["bounds"]["width"], "h": w["bounds"]["height"],
+                 "focused": w["focused"]} for w in computer.call("list_windows")["windows"]]
+        return {"t": "desk", "focus": next((w for w in seen if w["focused"]), None), "windows": seen}
+
     def windows(self, tell):
         computer, last = start(), None  # its own server, so watching never waits for acting
         while True:
             try:
-                seen = [{"id": w["window_id"], "title": w["title"], "app": w["app"], "pid": w["pid"], "x": w["bounds"]["x"], "y": w["bounds"]["y"], "w": w["bounds"]["width"], "h": w["bounds"]["height"],
-                         "focused": w["focused"]} for w in computer.call("list_windows")["windows"]]
+                desk = self.listed(computer)
             except Trouble:
                 time.sleep(1)  # not allowed yet
                 continue
-            if seen != last:
-                last = seen
-                tell({"t": "desk", "focus": next((w for w in seen if w["focused"]), None), "windows": seen})
+            if desk["windows"] != last:
+                last = desk["windows"]
+                tell(desk)
             time.sleep(0.12)
 
     def read(self, win, words=False):
@@ -109,10 +118,28 @@ class Hands(hands.Hands):
         if kind == "type" and len(parts := pieces(args["text"])) > 1:
             for part in parts:
                 self.alive()
+                self.stay()
                 self.send("type", text=part)
+                self.there += part
             return True
+        end = time.monotonic() + COMES
+        while True:
+            try:
+                return self.once(kind, **args)
+            except Refused as err:
+                if not self.into or "not focused" not in err.why:
+                    raise Trouble("I don’t type passwords." if err.why == "password field" else str(err)) from None
+            # Nothing was sent. Another window is in front, or the app is too busy to say which one is.
+            self.set_desk(self.listed(self.computer))
+            self.stay()
+            if time.monotonic() > end:
+                raise Trouble(f"{self.into.get('app') or 'The app'} does not answer, so I stopped typing.")
+            self.pause(0.1)
+
+    def once(self, kind, **args):
         # If another window comes to the front in between, the words must not land there.
-        here = {"window_id": self.desk["focus"]["id"]} if self.desk["focus"] else {}
+        win = self.into or self.desk["focus"]
+        here = {"window_id": win["id"]} if win else {}
         name, args = {
             "type": lambda text: ("type_text", {"text": text, **here}),
             "key": lambda keys: ("press_key", {"key": "+".join(KEYS.get(k, k) for k in keys), **here}),
@@ -121,10 +148,7 @@ class Hands(hands.Hands):
             "focus": lambda win: ("activate_window", {"window_id": win}),
             "scroll": lambda x, y, dy: ("scroll", {"x": x, "y": y, "pixels": dy}),
         }[kind](**args)
-        try:
-            return self.computer.call(name, **args)["ok"]
-        except Refused as err:
-            raise Trouble("I don’t type passwords." if err.why == "password field" else str(err)) from None
+        return self.computer.call(name, **args)["ok"]
 
     def url(self, address):
         subprocess.run([os.getenv("SOFTFALL_BROWSER", OPEN), hands.web(address)], check=False)  # tests name their own browser

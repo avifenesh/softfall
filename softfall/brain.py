@@ -24,7 +24,7 @@ import intent
 import models
 import settings
 import speech
-from hands import CLICKABLE, Stopped, Unsure
+from hands import CLICKABLE, Elsewhere, Stopped, Unsure, stays
 from intent import (
     HANGING,
     CLOSE,
@@ -524,6 +524,8 @@ class Brain:
         focus, talk, look = self.hands.desk["focus"] or {}, self.mine.talk, self.hands.look_now
         if kind not in ("open", "url", "window") and look.win and self.touched > look.at and focus.get("id") != look.win["id"]:
             raise Trouble("You switched to another window.")
+        if kind not in ("open", "url", "window"):
+            stays(self.hands.front, self.hands.desk)
         app = focus.get("app") or "this app"
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
         # Enter on a button is a click on it, whatever the key is called.
@@ -545,6 +547,8 @@ class Brain:
         if need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id"):
             self.say("The window changed, so I left it.")
             raise Stopped
+        if kind not in ("open", "url", "window"):
+            stays(self.hands.front, self.hands.desk)  # a look at the keys or a question took time
         self.alive()
         self.shell.send(t="state", state="acting")
         # Typing says so itself, once it knows this is not a password.
@@ -552,7 +556,20 @@ class Brain:
             self.note(line)
         log("start", kind=kind, what=what)
         where = (self.hands.desk["focus"] or {}).get("title", "")
-        step()
+        if kind not in ("type", "scroll", "point"):
+            self.hands.leads(kind, what)
+        try:
+            step()
+        except Elsewhere as err:
+            # Whatever else was asked for was meant for the other window too.
+            self.turn += 1
+            self.events.put({"t": "left", "talk": talk})
+            self.steps.append((time.monotonic(), f"Typing that stopped in the middle: {what}", where))
+            self.say(str(err))
+            raise Stopped from None
+        if kind not in ("type", "scroll", "point"):
+            self.hands.led = time.monotonic()
+            self.hands.follow()
         self.engage()
         self.moved = self.moved or self.mine.talk.own
         self.steps.append((time.monotonic(), line or f"Typing {what}", where))
@@ -656,6 +673,7 @@ class Brain:
             self.hands.pause(0.06)
             self.fresh.set()
             self.hands.look()
+            self.hands.front = self.hands.look_now.win
         return self.hands.look_now
 
     def world(self):
@@ -1114,6 +1132,11 @@ class Brain:
             self.mute(e.get("on", not self.muted))
         elif kind == "clear":
             self.clear()
+        elif kind == "left":
+            if e["talk"] is self.talk:  # they are still speaking, and would see their words appear as if it went on
+                self.drop()
+                self.deaf = True
+                self.rested()
         elif kind == "broke":
             talk = e["talk"]
             if e["turn"] != self.turn:

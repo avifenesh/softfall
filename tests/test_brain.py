@@ -1,6 +1,7 @@
 """What becomes of words: the real brain and planner, with stand-ins for the desktop and the models."""
 
 import contextlib
+import json
 import queue
 import sys
 import threading
@@ -13,15 +14,19 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 
 import brain
+import hands
+import mac
 import settings
+from computer import Refused
 from hands import Look
+from intent import MAC
 from models import Trouble
 
 EDITOR = {"id": 1, "title": "Notes", "app": "Editor", "x": 0, "y": 0, "w": 800, "h": 600}
 CHAT = {**EDITOR, "id": 2, "title": "Chat", "app": "Slack"}
 
 
-class Hands:
+class Hands(hands.Hands):
     def __init__(self, shell, alive):
         self.alive, self.apps, self.pace = alive, {}, 1
         self.desk, self.look_now, self.did = {"focus": EDITOR, "windows": [EDITOR, CHAT]}, Look(None), []
@@ -41,6 +46,9 @@ class Hands:
 
     def key(self, keys):
         self.did.append((self.desk["focus"]["id"], keys))
+
+    def type(self, text, look, node=None, replace=False):
+        self.did.append((self.desk["focus"]["id"], text))
 
     def title(self, app):
         return app
@@ -133,6 +141,64 @@ class Words(unittest.TestCase):
         self.assertEqual(self.b.hands.did, [])
         self.assertIn("another window", self.asked[1])
 
+    def test_words_do_not_go_to_a_window_that_came_by_itself(self):
+        def answer(_):
+            self.b.hands.desk = {"focus": CHAT, "windows": [EDITOR, CHAT]}
+            yield '{"do":"type","text":"my private note"}'
+
+        self.answers = [answer]
+        self.b.events.put({"t": "text", "text": "add my private note to this"})
+        self.until(lambda: len(self.asked) == 2 or self.b.hands.did)
+        self.assertEqual(self.b.hands.did, [])
+
+    def test_the_next_part_of_a_text_stays_with_the_first(self):
+        def answer(_):
+            yield '{"do":"type","text":"we moved the meeting"}'
+            self.b.hands.desk = {"focus": CHAT, "windows": [EDITOR, CHAT]}
+            yield '{"do":"type","text":"to Friday"}'
+
+        self.answers = [answer]
+        self.b.events.put({"t": "text", "text": "write that we moved the meeting to Friday"})
+        self.until(lambda: len(self.asked) == 2)
+        self.assertEqual(self.b.hands.did, [(1, "we moved the meeting")])
+        self.assertIn("This was for “Notes”", self.asked[1])
+
+    def test_a_text_that_another_window_stopped_is_told_and_over(self):
+        sent, typed = [], []
+        self.b.shell.send = lambda **m: sent.append(m)
+
+        def type_(text, *_):
+            typed.append(text)
+            self.b.hands.desk = {"focus": CHAT, "windows": [EDITOR, CHAT]}
+            raise brain.Elsewhere
+
+        self.b.hands.type = type_
+        self.answers = [['{"do":"type","text":"we moved the meeting"}']]
+        self.say("Softfall write to Dana that we moved the meeting to Friday", final=False)
+        self.until(lambda: any("so I stopped typing" in (m.get("text") or "") for m in sent))
+        self.until(lambda: not self.b.busy and self.b.deaf)
+        sent.clear()
+        self.b.hush = 0.0
+        for final in (False, True):
+            self.b.events.put({"t": "final" if final else "partial", "text": "Softfall write to Dana that we moved the meeting to Friday and press enter", "who": None, "over": 1.0})
+        time.sleep(0.2)
+        self.assertEqual((len(self.asked), len(typed), [m for m in sent if m["t"] in ("heard", "say")]), (1, 1, []))  # the rest of the sentence was meant for that window
+        self.assertIn("stopped in the middle: we moved", self.b.steps[-1][1])
+        self.say("Softfall please find the oldest letter in the archive")
+        self.until(lambda: len(self.asked) == 2)
+
+    def test_words_follow_into_a_window_that_its_own_step_opened(self):
+        def key(keys):
+            self.b.hands.did.append((self.b.hands.desk["focus"]["id"], keys))
+            new = {**EDITOR, "id": 2, "title": "Untitled"}
+            self.b.hands.desk = {"focus": new, "windows": [EDITOR, new]}
+
+        self.b.hands.key = key
+        self.answers = [['{"do":"key","keys":"ctrl+n"}', '{"do":"type","text":"hello"}', '{"do":"done"}']]
+        self.b.events.put({"t": "text", "text": "start a new one and put hello in it"})
+        self.until(lambda: len(self.b.hands.did) == 2)
+        self.assertEqual(self.b.hands.did, [(1, ("Control_L", "n")), (2, "hello")])
+
     def test_the_rest_is_kept_when_the_planner_fails_on_the_first_half(self):
         def fails(_):
             raise Trouble("no")
@@ -223,7 +289,7 @@ class Words(unittest.TestCase):
         before = self.b.hands.look_now
         self.b.act("key", lambda: did.append(8), "Return")
         self.assertTrue(before.replaced)  # its numbers no longer count
-        self.b.hands.desk = {**self.b.hands.desk, "focus": CHAT}
+        self.b.hands.desk, self.b.hands.front = {**self.b.hands.desk, "focus": CHAT}, CHAT
         self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(CHAT, 2, 1, nodes, None))
         self.b.act("click", lambda: did.append(9), "Options")
         self.b.act("key", lambda: did.append(10), "Return")
@@ -523,6 +589,197 @@ class Words(unittest.TestCase):
         b.watches = []
         self.assertLess(len(asked), 15)
         self.assertEqual(said, ["limit"])
+
+
+LETTER, SLACK = {**EDITOR, "pid": 10}, {**CHAT, "pid": 20}
+SECOND = {**LETTER, "id": 3, "title": "Untitled"}  # of the same app
+NEW = "cmd+n" if MAC else "ctrl+n"
+TEXT = ("Dear Dana we moved the meeting to Friday " * 8).strip()
+
+
+class World:
+    """A desktop for the real hands. A new window comes some seconds after a step, or once so many pieces of a text are typed."""
+
+    def __init__(self, new, seconds=None, pieces=None, step=None):
+        self.new, self.seconds, self.pieces, self.step = new, seconds, pieces, step
+        self.windows, self.front, self.typed, self.said, self.slow = [LETTER], LETTER, [], [], False
+        self.tell = lambda: None
+
+    def opens(self):
+        if self.new not in self.windows:
+            self.windows, self.front = [LETTER, self.new], self.new
+            self.tell()
+
+    def did(self, step):
+        if self.seconds is not None and step == self.step:
+            threading.Timer(self.seconds, self.opens).start()
+
+    def text(self, text):
+        self.typed.append((self.front["id"], text))
+        if len(self.typed) == self.pieces:
+            self.opens()
+
+    def got(self, win):
+        return "".join(text for i, text in self.typed if i == win["id"])
+
+
+class OnGnome(hands.Hands):
+    """The part that GNOME uses. Its extension types a line in one go and tells at once which window is in front."""
+
+    def __init__(self, shell, alive):
+        super().__init__(shell, alive)
+        self.shell.ask = self.ask
+        shell.world.tell = self.tell
+
+    def tell(self):
+        self.set_desk({"focus": self.shell.world.front, "windows": self.shell.world.windows})
+
+    def ask(self, t, **args):
+        if t == "type":
+            self.shell.world.text(args["text"])
+        elif t == "key":
+            self.shell.world.text("\n") if args["keys"][-1] == "Return" else self.shell.world.did("key")
+        elif t == "click":
+            self.shell.world.did("click")
+        return t != "secret"
+
+    def installed(self):
+        return {}
+
+    def read(self, win, words=False):
+        return Look(win, win["id"], None, [{"index": 7, "role": "text box", "name": "Message", "states": ["showing", "editable"]}, {"index": 8, "role": "button", "name": "Reply"}])
+
+    def place(self, node, look):
+        return {"x": 10, "y": 10, "w": 50, "h": 20}
+
+    def press(self, node, look):
+        return False
+
+    def focus(self, node, look, at):
+        self.pause(0.05)
+
+
+class OnMac(mac.Hands):
+    """Its helper refuses text for a window that is not in front, and the list of windows takes a while."""
+
+    def __init__(self, shell, alive):
+        with mock.patch.object(mac, "start", lambda: SimpleNamespace(call=self.call)):
+            super().__init__(shell, alive)
+            self.watch(self.set_desk)
+
+    def installed(self):
+        return {}
+
+    def call(self, name, **args):
+        world = self.shell.world
+        if name == "list_windows":
+            seen, front = world.windows, world.front
+            time.sleep(0.03)
+            return {"windows": [{"window_id": w["id"], "title": w["title"], "app": w["app"], "pid": w["pid"], "focused": w is front, "bounds": {"x": w["x"], "y": w["y"], "width": w["w"], "height": w["h"]}} for w in seen]}
+        if name == "get_app_state":
+            node = {"index": 7, "role": "text box", "name": "Message", "states": ["showing", "editable", "focused"], "bounds": {"x": 10, "y": 10, "width": 50, "height": 20}}
+            return {"snapshot_id": "1", "accessibility_tree": [node], "typing": {"target": 7, "focused": 7}}
+        if args.get("text") == "":
+            return {"ok": True}
+        if "window_id" in args and args["window_id"] != world.front["id"] or world.slow and name == "type_text" and len(world.typed) == 2:
+            world.slow = False
+            raise Refused("That window is not focused. Nothing was sent. Use activate_window first.")
+        if name == "type_text":
+            world.text(args["text"])
+        elif name == "press_key":
+            world.did("key")
+        elif name == "click":
+            world.did("click")
+        return {"ok": True}
+
+
+class Opening(unittest.TestCase):
+    """Windows that come late, from a step of its own or by themselves: the real brain, planner and hands."""
+
+    def run_in(self, kind, world, *answers, wait=8):
+        """What the planner was asked, once its answers are used up and it is done."""
+        asked, answers = [], list(answers)
+        conf = {**settings.DEFAULTS, "behavior": {**settings.DEFAULTS["behavior"], "see": False, "yield_for": 0}, "voice": {**settings.DEFAULTS["voice"], "write_pause": 0}}
+        shell = SimpleNamespace(world=world, send=lambda **m: world.said.append(m["text"]) if m["t"] == "say" and m.get("text") else None)
+        with mock.patch("brain.Hands", kind):
+            b = brain.Brain(shell)
+
+        def plan(text, alive, picture):
+            asked.append(text)
+            for line in answers.pop(0) if answers else ['{"do":"done"}']:
+                yield line() if callable(line) else line
+
+        b.conf, b.events, b.planner.connect = conf, queue.Queue(), lambda: None
+        b.planner.model = SimpleNamespace(ask=plan, up=lambda: True)
+        b.decider = SimpleNamespace(ask=lambda *_, **__: True, model=None)
+        b.hands.set_desk({"focus": LETTER, "windows": [LETTER]})
+        for target in (b.work, lambda: [b.take(b.events.get()) for _ in iter(int, 1)]):
+            threading.Thread(target=target, daemon=True).start()
+        b.events.put({"t": "text", "text": "start a new letter and put the greeting in it"})
+        end = time.monotonic() + wait
+        while not asked or b.busy or not b.jobs.empty():
+            self.assertLess(time.monotonic(), end, (asked, world.typed))
+            time.sleep(0.01)
+        return asked
+
+    @staticmethod
+    def type(text, **more):
+        return json.dumps({"do": "type", "text": text, **more})
+
+    def test_all_of_a_text_goes_into_the_window_that_a_shortcut_opens_late(self):
+        lines = "\n".join(f"line {i}" for i in range(8))
+        for kind, text in ((OnMac, "Dear Dana"), (OnMac, TEXT), (OnGnome, lines)):
+            for seconds in (0.02, 0.2, 0.45):
+                world = World(SECOND, seconds, step="key")
+                asked = self.run_in(kind, world, [json.dumps({"do": "key", "keys": NEW}), self.type(text), '{"do":"done"}'])
+                self.assertEqual((world.got(LETTER), world.got(SECOND), len(asked)), ("", text, 1), (kind, seconds))
+
+    def test_a_text_goes_on_in_its_own_window_that_comes_in_the_middle(self):
+        lines = "\n".join(f"line {i}" for i in range(8))
+        for kind, text in ((OnMac, TEXT), (OnGnome, lines)):
+            world = World(SECOND, pieces=3)
+            asked = self.run_in(kind, world, ['{"do":"key","keys":"ctrl+s"}', self.type(text), '{"do":"done"}'])
+            self.assertEqual("".join(t for _, t in world.typed), text)  # nothing is lost and nothing comes twice
+            self.assertEqual((len([t for i, t in world.typed if i == 1]), len(asked)), (3, 1), kind)
+            self.assertFalse([s for s in world.said if "stopped" in s])
+
+    def test_a_text_for_a_field_does_not_go_on_in_another_window(self):
+        """The planner hears how far it came and gives the rest."""
+        world = World(SECOND, pieces=2)
+        asked = self.run_in(OnGnome, world, ['{"do":"key","keys":"ctrl+s"}', self.type("Hi Dana,\nwe moved the meeting", n=7)], [self.type("to Friday")])
+        self.assertEqual((world.got(LETTER), world.got(SECOND), len(asked)), ("Hi Dana,\n", "to Friday", 3))
+        self.assertIn("“Untitled” came to the front, so I stopped typing into “Notes”. The text is typed up to \"Hi Dana,\\n\"", asked[1])
+
+    def test_an_app_that_answers_slowly_gets_every_letter_once(self):
+        world = World(SECOND)
+        world.slow = True
+        asked = self.run_in(OnMac, world, [self.type(TEXT), '{"do":"done"}'])
+        self.assertEqual((world.got(LETTER), len(asked)), (TEXT, 1))
+        self.assertFalse(world.slow or [s for s in world.said if "came to the front" in s])
+
+    def test_a_window_that_comes_by_itself_stops_a_text(self):
+        for kind, text in ((OnMac, TEXT), (OnGnome, "one\ntwo\nthree\nfour")):
+            for first in ([], [json.dumps({"do": "key", "keys": "ctrl+s"})]):  # also right after a step of its own
+                world = World(SLACK, pieces=3)
+                asked = self.run_in(kind, world, [*first, self.type(text), '{"do":"key","keys":"Return"}'])
+                self.assertEqual((world.got(SLACK), len(world.typed), len(asked)), ("", 3, 1), (kind, first))
+                self.assertIn("Another window came to the front, so I stopped typing.", world.said)
+
+    def test_a_note_does_not_go_to_a_chat_that_comes_after_an_own_click(self):
+        """However long the planner takes for its next step."""
+        for click in ('{"do":"click","n":7,"what":"Message"}', '{"do":"click","n":8,"what":"Reply"}'):
+            for gap in (0.1, 0.5):
+                world = World(SLACK)
+
+                def note(world=world, gap=gap):
+                    time.sleep(gap)
+                    world.opens()
+                    return self.type("my private note")
+
+                with mock.patch.object(hands, "COMES", 0.3):
+                    asked = self.run_in(OnGnome, world, [click, note])
+                self.assertEqual((world.typed, len(asked)), ([], 2), (click, gap))
+                self.assertIn("This was for “Notes”", asked[1])
 
 
 if __name__ == "__main__":
