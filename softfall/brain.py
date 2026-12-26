@@ -40,6 +40,7 @@ from intent import (
     app_for,
     bare,
     closes,
+    dangles,
     danger,
     norm,
 )
@@ -953,7 +954,7 @@ class Brain:
         """
         if settled or not text or who == "":
             return False
-        hangs = bool(HANGING.search(text)) or over is not None and over < 0.5
+        hangs = bool(HANGING.search(text)) or dangles(text) or over is not None and over < 0.5
         writes = len(text.split()) >= 5 and WRITE.search(text) and not SEND.search(text)
         short, mine = not hangs and not writes, max(self.talk.sure, gate.for_me(text, self.conf["voice"]["attention"], self.engaged()))
         if short and (self.conf["voice"]["write_pause"] <= 0 or not mine or self.whole(text)):
@@ -1001,6 +1002,7 @@ class Brain:
             both = f"{self.lost[0]} {text}"
             if not gate.clear(text) and gate.for_me(both, self.conf["voice"]["attention"], False) and not self.whole(text):
                 text = both
+        ended = final  # what was said has an end, even when more of the request may follow
         if final and not typed and not self.asked and self.unfinished(text, settled, over, who):
             final = False
         self.heard = "" if final else text
@@ -1071,7 +1073,8 @@ class Brain:
         # New words after a pause may be an order of their own, which shows at their end.
         if working or talk.planned or self.carry and self.short and text != self.carry:
             return
-        acts, _ = self.intent.feed(text, False, self.world() if self.fresh.is_set() else World(self.hands.apps))
+        rests = ended and over is not None and over >= 0.5
+        acts, _ = self.intent.feed(text, False, self.world() if self.fresh.is_set() else World(self.hands.apps), rests)
         for a in acts:
             self.do(lambda a=a: self.perform(a), talk)
         now = self.intent

@@ -50,6 +50,12 @@ class Hands(hands.Hands):
     def type(self, text, look, node=None, replace=False):
         self.did.append((self.desk["focus"]["id"], text))
 
+    def click(self, node, look, *_):
+        self.did.append((self.desk["focus"]["id"], node["name"]))
+
+    def place(self, node, look):
+        return None
+
     def title(self, app):
         return app
 
@@ -433,6 +439,39 @@ class Words(unittest.TestCase):
         self.say(*(" ".join(words[: n + 1]) for n in range(len(words))))
         time.sleep(0.2)
         self.assertEqual((self.b.hands.did, self.asked), ([], []))
+
+    def test_dictation_does_not_wait_out_the_pause_when_the_voice_is_done(self):
+        self.b.conf["voice"]["write_pause"] = 0.6
+        for over, early in ((1.0, True), (0.2, False), (None, False)):
+            self.b.hands.did.clear()
+            self.b.events.put({"t": "speech"})
+            self.b.events.put({"t": "partial", "text": "Type hello world and press enter", "who": None})
+            self.b.events.put({"t": "final", "text": "Type hello world and press enter.", "who": None, "over": over})
+            self.until(lambda: self.b.carry)
+            time.sleep(0.2)
+            self.assertEqual((len(self.b.hands.did), bool(self.b.carry)), (2 if early else 0, True), over)
+            self.until(lambda: not self.b.carry)
+            self.until(lambda: len(self.b.hands.did) == 2)
+            self.assertEqual(self.b.hands.did, [(1, "hello world"), (1, ("Return",))], over)
+
+    def test_an_order_after_dictation_may_pause_before_its_end(self):
+        self.b.conf["voice"]["write_pause"] = 0.3
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, "s", [{"index": 1, "name": "Bold", "role": "push button", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}}]))
+        self.b.hands.look()
+        did = self.b.hands.did
+        for first in ("Type hello and click.", "Type hello there, Dana, then press"):
+            words = first.split(None, 1)[1].split(" and ")[0].split(", then")[0]
+            did.clear(), self.asked.clear()
+            self.say(first)
+            self.until(lambda: self.b.carry)
+            time.sleep(0.4)  # longer than after a sentence that is over
+            self.say("bold.")
+            self.until(lambda: len(did) == 2)
+            self.assertEqual((did, self.asked), ([(1, words), (1, "Bold")], []), first)
+        # When nothing follows, the planner gets every word, so none is lost.
+        self.say("Type hello and click.")
+        self.until(lambda: self.asked)
+        self.assertIn("Type hello and click", self.asked[0])
 
     def test_the_planner_hears_of_the_pause(self):
         self.paused("Softfall, please work out how much that would be", '{"do":"wait"}')

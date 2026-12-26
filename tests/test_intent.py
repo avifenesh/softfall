@@ -76,6 +76,21 @@ class Streaming(unittest.TestCase):
             kept = norm(" ".join([a.arg for a in typed + acts] + [rest]))
             self.assertEqual(kept.removeprefix("type "), norm(said).removeprefix("type "), heard[-1])
 
+    def test_dictation_with_a_verb_in_it_is_no_order(self):
+        for said, acts in (
+            ("Type hello, world and click close", [Act("type", "hello, world"), Act("click", "Close")]),
+            ("Type hello and open the calculator", [Act("type", "hello"), Act("open", "calc")]),
+        ):
+            self.assertEqual([a for _, a in stream(said)[0]], acts)
+        # Nothing here can be opened or checked, so it is dictated, or the planner reads all of it.
+        for said in ("Type I will go home and check the mail.", "Type hey Dana, open the file when you can."):
+            self.assertIn(norm(stream(said)[1]), ("", norm(said)), said)
+        # These sound like an order until the last words.
+        for said in ("Type I opened the door, press enter to continue.", "Type hey Dana, open the calendar when you can."):
+            self.assertEqual(stream(said), ([], said))
+        self.assertEqual(stream("Open the calculator, type hello Dana, and check the mail")[1], "type hello Dana, and check the mail")
+        self.assertEqual(stream("Open the calculator and work out 3 times 4. Then click close")[1], "work out 3 times 4. Then click close")
+
     def test_ambiguous_click_waits_for_the_end(self):
         self.assertEqual(stream("Click save")[0], [(3, Act("click", "Save"))])
         self.assertEqual(stream("Click save as")[0], [(3, Act("click", "Save As"))])

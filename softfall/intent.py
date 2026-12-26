@@ -3,8 +3,9 @@
 feed() gets the whole utterance so far, again and again. It returns only what has
 become safe to do. Opening, focusing, scrolling and clicking a uniquely named
 control start on partial speech. Typing waits for the end of its clause, and for the
-end of the order that follows it. Anything that is not a plain command is left for the
-planner when the utterance ends.
+end of the order that follows it. When no plain command follows, the verb may belong to
+the dictated text. Anything that is not a plain command is left for the planner when the
+utterance ends.
 """
 
 import re
@@ -227,13 +228,28 @@ def keys_for(text):
     return None
 
 
+def spans(text):
+    """Where each clause begins and ends."""
+    cuts = [0, *(at for join in JOIN.finditer(text) for at in join.span()), len(text)]
+    return [(a, b) for a, b in zip(cuts[::2], cuts[1::2]) if text[a:b].strip()]
+
+
 def split(text):
-    return [c.strip() for c in JOIN.split(text.strip()) if c and c.strip()]
+    text = text.strip()
+    return [text[a:b].strip() for a, b in spans(text)]
 
 
 def complete(clauses):
     """How many clauses nothing can be added to while somebody still speaks. A verb alone begins none yet: "check" may become "checked"."""
     return len(clauses) - 1 - (len(clauses) > 1 and not norm(HEAD.match(clauses[-1])[2]))
+
+
+def dangles(text):
+    """Does an order begin after dictated words, without saying yet what it is about? "Type hello and click" is not over."""
+    clauses = split(text)
+    if len(clauses) < 2 or not (before := HEAD.match(clauses[-2])) or norm(before[1]) not in ("type", "write", "enter", "dictate"):
+        return False
+    return not norm(HEAD.match(clauses[-1])[2]) and Intent().match(clauses[-1], True, World()) is None
 
 
 class Intent:
@@ -247,8 +263,8 @@ class Intent:
         self.stuck = False
         self.held = False  # dictation was heard, and waits for what follows it
 
-    def feed(self, text, final, world):
-        """Return (actions, rest). rest is for the planner, and only when final."""
+    def feed(self, text, final, world, rests=False):
+        """Return (actions, rest). rest is for the planner, and only when final. rests: the voice sounds as if this was all."""
         whole = norm(text)
         # "Stop" may be the beginning of "stop the timer", so it counts once the sentence is over.
         for act, said in ((Act("stop"), whole in STOP or bare(text) in STOP), (Act("close"), whole in CLOSE), (Act("clear"), CLEAR.fullmatch(re.sub(rf"^{FILLER}", "", whole))), (Act("help"), bare(text) in HELP or whole in HELP), (Act("mute", "on"), whole in MUTE), (Act("mute", "off"), whole in UNMUTE)):
@@ -269,13 +285,15 @@ class Intent:
             act = self.match(clause, closed, world)
             if act and act.kind == "type" and i + 1 < len(clauses):
                 self.held = True
-                if not final and complete(clauses) < i + 2:
+                if not final and complete(clauses) < i + 2 and not (rests and i + 2 == len(clauses) and self.match(clauses[i + 1], True, world)):
                     break  # "I went home and check" may still be "I went home and checked the mail"
+                if self.match(clauses[i + 1], True, world) is None:
+                    act = None  # "I will go home and check the mail" may be dictated to its end, so a reader gets all of it
             if act is None:
                 self.stuck = closed
                 break
             # Partial text wobbles, so an early action needs the same answer twice.
-            if not closed and self.last.get(i) != act:
+            if not closed and not rests and self.last.get(i) != act:
                 self.last[i] = act
                 break
             self.done.append(act)
@@ -292,10 +310,12 @@ class Intent:
         return len(clauses) >= len(self.said) and all(norm(c).startswith(norm(s)) for c, s in zip(clauses, self.said))
 
     def left(self, text):
-        """What the utterance asks for beyond the clauses already handled."""
-        clauses, n = split(text), len(self.done)
-        tail = self.tail(clauses[n - 1]) if 0 < n <= len(clauses) else ""
-        return ", then ".join([tail] * bool(tail) + clauses[n:])
+        """What the utterance asks for beyond the clauses already handled, word for word, because some of it may be dictated."""
+        text = text.strip()
+        at, n = spans(text), len(self.done)
+        if 0 < n <= len(at) and (tail := self.tail(text[slice(*at[n - 1])].strip())):
+            return tail + text[at[n - 1][1] :]
+        return text[at[n][0] :] if n < len(at) else ""
 
     def beyond(self, text, world):
         """True once half a sentence is clearly more than a plain command, so the planner can start on it.
