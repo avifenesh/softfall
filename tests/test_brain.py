@@ -591,6 +591,36 @@ class Words(unittest.TestCase):
         self.b.stop()
         self.assertLess(self.b.acted, 0)
 
+    def test_another_agent_gets_an_answer_when_its_request_is_stopped(self):
+        sent, looking = [], threading.Event()
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.conf = {**self.b.conf, "behavior": {**self.b.conf["behavior"], "accept_requests": True}}
+        self.b.request(1, "save it")
+        self.until(lambda: any(m["t"] == "answer" and m["to"] == 1 for m in sent))
+        self.b.do(lambda: (setattr(self.b, "glancing", True), looking.wait(2)))  # a look at what it watches takes a while
+        self.until(lambda: self.b.glancing)
+        self.b.request(2, "save it")
+        self.b.stop()
+        looking.set()
+        with contextlib.suppress(AssertionError):
+            self.until(lambda: any(m["t"] == "answer" and m["to"] == 2 for m in sent), 1)
+        self.assertEqual([m["to"] for m in sent if m["t"] == "answer"], [1, 2])
+        self.assertEqual(sent[[m.get("to") for m in sent].index(2)]["text"], "Stopped by the user.")
+        self.assertEqual(len(self.b.hands.did), 1)  # and it was not done
+
+    def test_another_agent_hears_why_its_text_stopped(self):
+        def type_(*_):
+            raise brain.Elsewhere
+
+        sent = []
+        self.b.shell.send, self.b.hands.type = lambda **m: sent.append(m), type_
+        self.b.conf = {**self.b.conf, "behavior": {**self.b.conf["behavior"], "accept_requests": True}}
+        self.b.request(1, "type hello")
+        self.until(lambda: any(m["t"] == "answer" for m in sent))
+        text = next(m["text"] for m in sent if m["t"] == "answer")
+        self.assertIn("so I stopped typing", text)
+        self.assertNotIn("Stopped by the user", text)
+
     def test_what_was_said_before_is_not_added_to_typed_words(self):
         self.say("My sister told me that the", final=True)
         time.sleep(0.05)

@@ -566,7 +566,7 @@ class Brain:
             self.events.put({"t": "left", "talk": talk})
             self.steps.append((time.monotonic(), f"Typing that stopped in the middle: {what}", where))
             self.say(str(err))
-            raise Stopped from None
+            raise Stopped(str(err)) from None
         if kind not in ("type", "scroll", "point"):
             self.hands.led = time.monotonic()
             self.hands.follow()
@@ -739,6 +739,7 @@ class Brain:
 
         self.yielded = True
         self.fresh.clear()
+        turn = self.turn
 
         def job():
             self.report = []
@@ -747,8 +748,12 @@ class Brain:
             talk.update(text, True)
             end = "Stopped by the user."
             try:
-                self.finish(talk, Intent())
-                end = "Finished."
+                if turn == self.turn:  # a stop may have come while it waited
+                    self.finish(talk, Intent())
+                    end = "Finished."
+            except Stopped as err:
+                end = str(err) or end
+                raise
             except Trouble as err:
                 end = f"Failed: {err}"
                 raise
@@ -756,7 +761,7 @@ class Brain:
                 self.shell.send(t="answer", to=to, text="\n".join([*self.report, end]))
                 self.report = None
 
-        self.do(job)
+        self.do(job, always=True)  # also after a stop, because the other agent waits for an answer
 
     # ---- the listening thread
 
