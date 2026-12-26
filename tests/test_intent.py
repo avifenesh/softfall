@@ -146,6 +146,14 @@ class Streaming(unittest.TestCase):
         for what, need in (("Send", "wait"), ("Main Menu", ""), ("Close", "ask"), ("Don’t Save", "ask"), ("Delete chat", "ask"), ("Exit full screen", ""), ("Closed captions", "")):
             self.assertEqual(danger("click", what), need, what)
 
+    def test_every_way_to_delete_or_pay_needs_a_yes(self):
+        for what in ("Trash", "Reset zoom", "Replace", "Clear search", "Clear", "Payment methods", "Deleted Items", "Bin", "Clear database filter", "Move to Inbox", "Browsing history"):
+            self.assertEqual(danger("click", what), "", what)  # everyday buttons and folders
+        for what in ("Empty Trash", "Move to Trash", "Move to Bin", "Move to Wastebasket", "Clear all data", "Clear browsing data", "Factory reset", "Overwrite", "Confirm payment",
+                     "Move 3 items to the Trash…", "Move to Recycle Bin", "Clear data", "Clear all browsing history", "Make a payment"):
+            self.assertEqual(danger("click", what), "ask", what)
+        self.assertEqual((danger("drag", "report.pdf to Wastebasket"), danger("drag", "report.pdf to Documents")), ("ask", ""))
+
     def test_closing_needs_a_yes(self):
         for text in ("close", "close it", "close the window", "close the tab"):
             act = stream(text)[0][0][1]

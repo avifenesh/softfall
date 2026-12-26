@@ -38,6 +38,8 @@ MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your micro
 # Work or money may be lost, so these need a yes.
 LOSES = re.compile(
     r"\b(?:close|quit|exit(?! full)|force quit|end task|kill|terminate|delete|remove|erase|discard|don['’]t save|empty|uninstall|format (?:disk|drive|volume|partition)|replace all|"
+    r"(?:move|send|put)\b.* (?:to|in) (?:the )?(?:trash|(?:recycl(?:e|ing) )?bin|waste ?basket|waste bin)|clear (?:\w+ ){0,3}(?:data|history)|factory (?:data )?reset|overwrite|"
+    r"(?:confirm|make|submit|send|complete|authori[sz]e) (?:the |your |my |a )?payment|"
     r"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart)\b",
     re.IGNORECASE,
 )
@@ -168,7 +170,7 @@ def danger(kind, what, app="", words=""):
             return "ask"
         return "wait" if sends(keys, app) else ""
     if kind == "drag":
-        return "ask" if re.search(r"\b(?:trash|bin|delete|remove)\b", what, re.IGNORECASE) else ""
+        return "ask" if re.search(r"\b(?:trash|bin|waste ?basket|delete|remove)\b", what, re.IGNORECASE) else ""
     if kind == "type" and "\n" in what.rstrip() and TERMINAL.search(app):
         return "wait"  # a plain shell runs every line
     return ""
