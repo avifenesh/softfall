@@ -652,8 +652,12 @@ class Processes(Base):
             os.kill(pid, 0)
         except ProcessLookupError:
             return False
-        stat = Path(f"/proc/{pid}/stat")
-        return not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        if not Path("/proc/self/stat").exists():
+            return True
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # it ended just now
+            return False
 
     def test_the_desktop_helper_is_replaced(self):
         c = computer.Computer(*self.program(self.HELPER))
