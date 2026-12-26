@@ -1,5 +1,8 @@
 """Marks, watching, memory and the newer hand steps, against stand-ins."""
 
+import contextlib
+import importlib.util
+import io
 import sys
 import tempfile
 import time
@@ -320,6 +323,23 @@ class Steps(unittest.TestCase):
             self.brain.mine.talk.update("Forget fact 3", True)
             self.step(do="forget", text="Fact 3")
             self.assertEqual(settings.memories(), [k for k in [*kept, "One more", "Another"] if k != "Fact 3"])
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "voices need numpy")
+class Voices(unittest.TestCase):
+    def test_a_voice_that_was_recorded_again_counts_at_once(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, sherpa_onnx=mock.MagicMock()):
+            import people
+
+            known = people.People("", folder, 0.5)
+            quiet, loud = np.zeros(people.RATE, np.float32), np.full(people.RATE, 0.5, np.float32)
+            for name, voice in (("Dana", [1.0, 0.0]), ("Tom", [0.6, 0.8]), ("Dana", [0.0, 1.0])):
+                with mock.patch.object(people, "frames", lambda _: [quiet, *[loud] * 13]), mock.patch.object(people.People, "print", lambda *_, voice=voice: np.array(voice)), contextlib.redirect_stdout(io.StringIO()):
+                    people.learn("", "", str(Path(folder) / f"{name}.npy"))
+                known.reload()
+                self.assertEqual(known.known[name].tolist(), voice, name)
 
 
 class Marks(unittest.TestCase):

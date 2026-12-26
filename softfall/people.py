@@ -22,11 +22,12 @@ class People:
         self.net = None
 
     def reload(self):
-        """Pick up voices that were added or removed since the last sentence."""
-        stamp = self.folder.stat().st_mtime_ns if self.folder.is_dir() else 0
+        """Pick up voices that were added, removed or recorded again since the last sentence."""
+        files = sorted(self.folder.glob("*.npy"))
+        stamp = [(f, at.st_mtime_ns, at.st_ino) for f, at in ((f, f.stat()) for f in files)]
         if stamp != self.stamp:
             self.stamp = stamp
-            self.known = {f.stem: np.load(f) for f in self.folder.glob("*.npy")} if stamp else {}
+            self.known = {f.stem: np.load(f) for f in files}
 
     def print(self, audio):
         self.net = self.net or sherpa.SpeakerEmbeddingExtractor(sherpa.SpeakerEmbeddingExtractorConfig(model=self.model, num_threads=2))
@@ -58,7 +59,10 @@ def learn(model, microphone, file):
         if got >= ENOUGH:
             break
     Path(file).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    np.save(file, People(model, "", 0).print(np.concatenate(speech)))
+    new = Path(file).with_suffix(".new")
+    with open(new, "wb") as f:
+        np.save(f, People(model, "", 0).print(np.concatenate(speech)))
+    new.replace(file)  # whoever reads it meanwhile gets the old voice or the new one, never half of it
 
 
 if __name__ == "__main__":
