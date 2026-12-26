@@ -95,6 +95,49 @@ class Streaming(unittest.TestCase):
         self.assertEqual(stream("Click save")[0], [(3, Act("click", "Save"))])
         self.assertEqual(stream("Click save as")[0], [(3, Act("click", "Save As"))])
 
+    def test_only_what_was_asked_for_is_clicked(self):
+        for said, names, name in (
+            ("Click download", ["Download report", "Cancel"], "Download report"),
+            ("Click on settings", ["Account settings"], "Account settings"),
+            ("Choose dark", ["Dark mode", "Light mode"], "Dark mode"),
+            ("Save it.", ["Save", "Auto save"], "Save"),
+            ("Save it.", ["Save changes", "Cancel"], "Save changes"),
+            ("Select all.", ["Select all", "Deselect all", "Reply all"], "Select all"),
+            ("Check notifications.", ["Show notifications"], "Show notifications"),
+            ("Toggle the sidebar.", ["Hide sidebar"], "Hide sidebar"),
+            ("Open the menu.", ["Main Menu", "Close"], "Main Menu"),
+            ("Open the report.", ["Quarterly report", "Close"], "Quarterly report"),
+            ("Save it.", ["Save changes", "Don’t save"], "Save changes"),
+        ):
+            self.assertEqual(Intent().feed(said, True, World(controls=names))[0], [Act("click", name)], (said, names))
+        for said, names in (
+            ("Select all.", ["Reply", "Reply all"]),
+            ("Select all.", ["Accept all", "Reject"]),
+            ("Select all.", ["Deselect all"]),
+            ("Check all.", ["Uncheck all"]),
+            ("Save it.", ["Auto save"]),
+            ("Save this file.", ["Save for later"]),
+            ("Save it.", ["Save As…", "Cancel"]),
+            ("Save it.", ["Save to Pocket"]),
+            ("Save it.", ["Don’t save", "Cancel"]),
+            ("Check this.", ["Share this"]),
+            ("Click this.", ["Share this"]),
+            ("Select all files.", ["Show all files"]),
+            ("Check spam.", ["Report spam"]),
+            ("Open the link.", ["Copy link"]),
+            # Of two that fit, the planner chooses.
+            ("Open the report.", ["Quarterly report", "Print report"]),
+            ("Open the call.", ["Call Dana", "Join call"]),
+            ("Open the archive.", ["Archive all", "Clear archive"]),
+            ("Open the download.", ["Download all", "Cancel download"]),
+            ("Open the post.", ["Post now", "Share post"]),
+            ("Open the message.", ["Message to Dana", "Share message"]),
+            ("Save it.", ["Save draft", "Save as…"]),
+        ):
+            acts, rest = Intent().feed(said, True, World(controls=names))
+            self.assertNotIn("click", [a.kind for a in acts], (said, names))
+            self.assertTrue(acts or rest, said)
+
     def test_scroll_extends(self):
         got, _ = stream("scroll down to the bottom")
         self.assertEqual([(n, a.arg) for n, a in got], [(2, "down"), (5, "to bottom")])

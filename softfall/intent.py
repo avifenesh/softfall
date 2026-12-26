@@ -67,6 +67,16 @@ HANGING = re.compile(r"(?:,|\b(?:and|or|but|so|because|that|the|a|an|to|of|in|on
 WRITE = re.compile(r"\b(?:type|write|dictate|reply|answer|draft|compose)\b", re.IGNORECASE)
 # Says where, but not yet what.
 WHERE_ONLY = re.compile(r"(?:type|write|enter|dictate)(?: (?:in|into|inside|on|to|at)(?: (?:the|my|this|that))?(?: \w+){1,2}| (?:here|there|something|it|this|that))?")
+PRESS = ("click", "click on", "press", "tap", "tap on", "hit")
+# "All", "this" and "here" name no control. A button that only ends in one of them is not meant.
+VAGUE = re.compile(r"(?:(?:all|both|every|it|this|that|these|those|them|one|ones|here|there|everything|something|anything|things?)\b ?)+")
+# Names that begin with an order of their own: "open the link" is not "Copy link", and "check spam" is not "Report spam".
+DOES = re.compile(
+    rf"(?:{VERB}|\w+ all|add|archive|attach|block|call|cancel|clear|create|deselect|disable|dismiss|download|duplicate|edit|email|end|export|forward|hide|ignore|import|insert|"
+    r"join|leave|mark|message|move|mute|new|pin|play|print|rename|replace|reply|report|reset|share|turn off|uncheck|unmark|unmute|unpin|unselect|upload)\b"
+)
+# "Save it" is "Save changes", but not "Save as", "Save for later" or "Save 20%".
+SAVES = re.compile(r"save\b(?!.*\b(?:as|for|to|in|into|on|with|all|copy|\d+)\b)")
 hold_words, ask_words = [], []  # more words that wait or need a yes, from the settings
 
 
@@ -193,7 +203,8 @@ def app_for(name, apps, closed):
     return None
 
 
-def control_for(name, controls, closed):
+def control_for(name, controls, closed, verb="click"):
+    """The control that these words name. verb says what should happen to it."""
     want = plain(name)
     short = re.sub(r"\s+(?:button|link|tab|menu|icon|checkbox|check box|item|option|field)$", "", want)
     names = {}
@@ -204,9 +215,13 @@ def control_for(name, controls, closed):
             if closed or option != want or not any(o.startswith(option + " ") for o in names):
                 return names[option]
             return None
-    if closed and len(short) > 2:
+    if closed and f"{verb} {want}" in names:
+        return names[f"{verb} {want}"]  # "Select all" can be a button
+    if closed and len(short) > 2 and not VAGUE.fullmatch(short):
+        other = lambda n: verb not in (*PRESS, "toggle") and not n.startswith(verb) and any(p.match(n) for p in (DOES, LOSES, RISKY))
         hits = [n for n in names if n.startswith(short + " ") or n.endswith(" " + short)]
-        if len(hits) == 1:
+        # With two of them the planner decides, also when one does something else: "open the call" is hardly "Call Dana" where "Join call" is.
+        if len(hits) == 1 and (hits[0].startswith(short + " ") or not other(hits[0])):
             return names[hits[0]]
     return None
 
@@ -365,7 +380,7 @@ class Intent:
             if app:
                 return Act("open", app)
             if verb.startswith("open") and closed:
-                name = control_for(bare, world.controls, closed)
+                name = control_for(bare, world.controls, closed, "open")
                 return Act("click", name) if name else None
             return None
         if verb == "scroll":
@@ -381,8 +396,8 @@ class Intent:
             keys = keys_for(bare)
             if keys:
                 return Act("key", keys=keys)
-        if verb in ("click", "click on", "press", "tap", "tap on", "hit", "select", "choose", "toggle", "check"):
-            name = control_for(bare, world.controls, closed)
+        if verb in (*PRESS, "select", "choose", "toggle", "check"):
+            name = control_for(bare, world.controls, closed, verb)
             return Act("click", name) if name else None
         if verb in ("show me", "point to", "point at", "where is", "where's"):
             name = control_for(bare, world.controls, closed)
@@ -408,8 +423,8 @@ class Intent:
                 "minimize": ("Super_L", "m" if MAC else "h"), "minimise": ("Super_L", "m" if MAC else "h"),
             }.get(verb)
             if verb == "save":
-                name = control_for("save", world.controls, True)
-                if name:
+                name = control_for("save", [c for c in world.controls if norm(c).startswith("save")], True)
+                if name and SAVES.match(norm(name)):
                     return Act("click", name)
             if keys:
                 return Act("key", keys=keys)
