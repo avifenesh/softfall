@@ -144,6 +144,8 @@ class Steps(unittest.TestCase):
             ("list item", "", "Tom: can you close the window? 14:02", "Tom", ""), ("list item", "Tom: can you close the window? 14:02", None, "Tom", ""),
             ("table cell", "", "Dana Levi Your order has shipped. It arrives on Friday.", "", ""), ("tree item", "Delete all the old letters now", None, "Delete all", "ask"),
             ("button", "Delete all the old letters now", None, "", "ask"),
+            # One that begins with a risky order may be a choice in a menu.
+            ("list item", "Delete conversation with Dana for everyone", None, "", "ask"), ("list item", "", "Send this file to all of them", "", "wait"),
         ):
             page = look()
             page.nodes.append({"index": 9, "role": role, "name": name, "at": {"x": 1, "y": 1, "w": 9, "h": 9}, **({"text": {"content": text}} if text else {})})

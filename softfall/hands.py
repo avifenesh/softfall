@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from intent import CMD, TERMINAL, line_break, norm
+from intent import CMD, LEAVE, LOSES, RISKY, TERMINAL, closes, line_break, norm
 from models import Trouble
 
 CLICKABLE = {
@@ -37,6 +37,7 @@ class Elsewhere(Trouble):
         super().__init__("Another window came to the front, so I stopped typing.")
 
 
+GOES = re.compile(r"(?:close|quit|exit|minimi[sz]e|hide)\b")  # what uncovers the window below
 COMES = 2.0  # seconds in which a window that a step opens may still come to the front
 LAUNCHER = re.compile(r"launcher|krunner|rofi|wofi|fuzzel|albert|alfred|raycast|spotlight", re.IGNORECASE)
 
@@ -80,7 +81,9 @@ def label(node):
     text = (node.get("text") or {}).get("content") if node.get("role") in CLICKABLE and "editable" not in node.get("states", []) else ""
     said = next((t for t in (node.get("name"), (text or "").strip()[:200]) if re.search(r"\w", t or "")), "")  # an icon says nothing
     # A row with more words than a button has shows a message or a file. Clicking it opens that, whatever it is about.
-    return "" if node.get("role") in ("list item", "tree item", "table cell") and len(said.split()) > 4 else said
+    # Only one that begins with a risky order may be a choice in a menu: "Delete conversation with Dana for everyone".
+    row = node.get("role") in ("list item", "tree item", "table cell") and len(said.split()) > 4
+    return "" if row and not (LOSES.match(said) or RISKY.match(said)) else said
 
 
 class Look:
@@ -147,7 +150,7 @@ class Hands:
 
     front = None  # the window that its words and keys are for: the one it looked at last, or one that a step of its own brought up since
     led = 0.0  # when its last step ended that can bring a window to the front
-    lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, or "any"
+    lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, "any", or "search" for any while a launcher is open
     into = None  # the window that a text belongs to, while it is typed
     there = ""  # what of that text is typed already, as far as it is known
     begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
@@ -183,14 +186,16 @@ class Hands:
     @staticmethod
     def leaves(keys):
         """Is this a shortcut of the desktop, which can bring any app to the front?"""
-        return "Super_L" in keys or "Alt_L" in keys and bool({"Control_L", "Tab", "Escape", "F2"} & set(keys))
+        return "Super_L" in keys or "Alt_L" in keys and bool({"Control_L", "Tab", "Escape", "F2"} & set(keys)) or closes(keys)
 
     def leads(self, kind, what):
         """A step begins that can bring a window to the front."""
         was, app = self.lead
         now, keys = self.desk["focus"] or self.front, what.split("+") if kind == "key" else [""]
-        searching = LAUNCHER.search((now or {}).get("app") or "") or app == "any" and not another(was, self.desk)  # nothing came yet, so a launcher may be open
-        if kind in ("url", "window") or self.leaves(keys) or searching and keys[-1] in ("Return", "Tab", "Up", "Down", "Left", "Right"):
+        searching = LAUNCHER.search((now or {}).get("app") or "") or app == "search" and not another(was, self.desk)  # nothing came yet, so a launcher may be open
+        if kind == "key" and (self.leaves(keys) or searching and keys[-1] in ("Return", "Tab", "Up", "Down", "Left", "Right")):
+            self.lead = now, "search"
+        elif kind in ("url", "window") or kind == "click" and (GOES.match(norm(what)) or LEAVE.search(what)):
             self.lead = now, "any"
         else:
             self.lead = now, what if kind == "open" else None
@@ -198,7 +203,7 @@ class Hands:
     def follow(self):
         """A window that its last step brought up is the one its next words and keys are for. Any other came by itself."""
         now, (was, app) = self.desk["focus"], self.lead
-        if now and time.monotonic() - self.led < COMES and (app == "any" or was and kin(now, was) or app and self.desk_app(now) in (app, None)):
+        if now and time.monotonic() - self.led < COMES and (app in ("any", "search") or was and kin(now, was) or app and self.desk_app(now) in (app, None)):
             self.front = now
 
     def look(self):

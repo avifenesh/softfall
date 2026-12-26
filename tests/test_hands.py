@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
 import mac
 from computer import Refused, pieces
 from hands import COMES, Elsewhere, Hands, Look, Unsure, another
+from intent import CMD
 from models import Trouble
 from planner import Planner, Talk, recent
 
@@ -148,6 +149,43 @@ class Typing(unittest.TestCase):
             self.assertEqual(("".join(sent), hands.there), (typed, typed), front)
             self.assertEqual(hands.desk["focus"] and hands.desk["focus"]["title"], front)
 
+    def test_a_mac_helper_that_stopped_in_the_middle_gets_only_the_rest(self):
+        text = "Ça va 👩🏽‍💻🇮🇱 שָׁלוֹם " + "one two three four " * 8
+        half = "Ça va 👩🏽‍💻🇮🇱 שָׁלוֹם on"  # 16 letters, as a person counts them
+        window = "That window is not focused. The last ones may have gone elsewhere. Use activate_window first."
+        for why, chat, typed, error in ((window, False, text, None), (window, True, half, Elsewhere), ("password field", False, half, Trouble)):
+            hands, sent, letter = self.typing(mac.Hands, comes=0)
+            hands.changed, hands.apps, hands.front, stopped = threading.Condition(), {}, letter, []
+
+            def call(name, sent=sent, stopped=stopped, why=why, chat=chat, **args):
+                if name == "list_windows":
+                    return {"windows": [{"window_id": i, "title": t, "app": a, "pid": 0, "focused": (i == 2) == chat, "bounds": dict.fromkeys(("x", "y", "width", "height"), 0)} for i, t, a in ((1, "Letter", "TextEdit"), (2, "Chat", "Slack"))]}
+                if args["text"] and not stopped:
+                    stopped.append(1)
+                    sent.append(half)
+                    raise Refused(f"Typed 16 of 80 characters, then stopped: {why}")
+                sent.append(args["text"])
+                return {"ok": True}
+
+            hands.computer.call = call
+            with self.assertRaises(error) if error else contextlib.nullcontext():
+                hands.type(text, Look(letter, 1))
+            self.assertEqual(("".join(sent), hands.there), (typed, typed), why)
+
+    def test_the_mac_window_list_recovers_from_a_moment_without_focus(self):
+        """A refused key brings in a list of its own, which the watching thread has not seen."""
+        hands, _, letter = self.typing(mac.Hands, comes=0)
+        hands.changed, hands.apps = threading.Condition(), {}
+        listed = {"windows": [{"window_id": 1, "title": "Letter", "app": "TextEdit", "pid": 0, "focused": True, "bounds": dict.fromkeys(("x", "y", "width", "height"), 0)}]}
+        with mock.patch.object(mac, "start", lambda: SimpleNamespace(call=lambda *_, **__: listed)):
+            told = threading.Event()
+            hands.watch(lambda desk: (hands.set_desk(desk), told.set()))
+            self.assertTrue(told.wait(2))
+            hands.set_desk({"focus": None, "windows": [{**hands.desk["windows"][0], "focused": False}]})
+            told.clear()
+            self.assertTrue(told.wait(1))
+        self.assertEqual(hands.desk["focus"]["id"], letter["id"])
+
     def test_an_app_that_never_answers_ends_a_text_with_the_reason(self):
         hands, _, letter = self.typing(mac.Hands, comes=0)
         hands.changed, call = threading.Condition(), hands.computer.call
@@ -219,7 +257,8 @@ class Typing(unittest.TestCase):
             (Hands, [("url", "a.b")], editor, other, True), (Hands, [("window", "Slack")], editor, other, True),
             (Hands, [("key", "Alt_L+Tab")], editor, other, True), (Hands, [("key", "Super_L")], editor, other, True), (Hands, [("key", "Control_L+Alt_L+t")], editor, term, True),
             (Hands, [("key", "Super_L"), ("key", "Down"), ("key", "Return")], editor, other, True), (Hands, [("key", "Super_L"), ("key", "Control_L+s"), ("key", "Return")], editor, other, False),
-            (Hands, [("key", "Return")], launcher, other, True), (Hands, [("key", "Return")], editor, other, False),
+            (Hands, [("key", "Return")], launcher, other, True), (Hands, [("key", "Return")], editor, other, False), (Hands, [("url", "a.b"), ("key", "Return")], editor, other, False),
+            (Hands, [("key", "Alt_L+F4")], editor, other, True), (Hands, [("key", f"{CMD}+q")], editor, other, True), (Hands, [("click", "Close")], editor, other, True),            (Hands, [("click", "Schließen")], editor, other, True), (mac.Hands, [("key", "Super_L+q")], editor, other, True), (mac.Hands, [("key", "Super_L+h")], editor, other, True),
             (mac.Hands, [("key", "Super_L+space"), ("key", "Return")], editor, other, True), (mac.Hands, [("key", "Super_L+Tab")], editor, other, True), (mac.Hands, [("key", "Control_L+Right")], editor, other, True),
             (mac.Hands, [("key", "Super_L+s")], editor, other, False), (mac.Hands, [("key", "Super_L+w")], editor, other, False), (mac.Hands, [("key", "Super_L+n")], editor, sheet, True),
         ):

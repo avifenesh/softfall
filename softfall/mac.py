@@ -1,9 +1,11 @@
 """The Mac: computer-use-mac reads and uses the desktop, this turns Softfall's words into its calls."""
 
 import os
+import re
 import subprocess
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import hands
@@ -17,6 +19,18 @@ FOLDERS = ("/System/Applications", "/System/Applications/Utilities", "/Applicati
 OPEN = "/usr/bin/true" if os.getenv("SOFTFALL_COMPUTER") else "/usr/bin/open"
 KEYS = {"Super_L": "cmd", "Control_L": "ctrl", "Alt_L": "alt", "Shift_L": "shift", "bracketleft": "[", "bracketright": "]", "plus": "+", "minus": "-", "equal": "=", "comma": ",", "period": ".",
         "slash": "/", "semicolon": ";", "apostrophe": "'", "grave": "`", "underscore": "_", "backslash": "\\"}
+
+
+def letters(text, n):
+    """The first n letters as the helper counts them. An accent or a part of an emoji is none of its own."""
+    count = flags = 0
+    for i, c in enumerate(text):
+        flags = flags + 1 if 0x1F1E6 <= ord(c) <= 0x1F1FF else 0  # two make one flag
+        joins = unicodedata.category(c)[0] == "M" or "\N{ZERO WIDTH JOINER}" in text[max(0, i - 1) : i + 1] or 0x1F3FB <= ord(c) <= 0x1F3FF or flags and flags % 2 == 0
+        count += not (i and joins)
+        if count > n:
+            return text[:i]
+    return text
 
 
 def start():
@@ -46,7 +60,7 @@ class Hands(hands.Hands):
 
     @staticmethod
     def leaves(keys):
-        return "Super_L" in keys and bool({"Tab", "space"} & set(keys)) or "Control_L" in keys and bool({"Up", "Down", "Left", "Right"} & set(keys))
+        return "Super_L" in keys and bool({"Tab", "space", "q", "h"} & set(keys)) or "Control_L" in keys and bool({"Up", "Down", "Left", "Right"} & set(keys))
 
     @staticmethod
     def listed(computer):
@@ -62,7 +76,7 @@ class Hands(hands.Hands):
             except Trouble:
                 time.sleep(1)  # not allowed yet
                 continue
-            if desk["windows"] != last:
+            if desk["windows"] != last or desk["windows"] != self.desk["windows"]:  # a refusal may have brought in a list from another moment
                 last = desk["windows"]
                 tell(desk)
             time.sleep(0.12)
@@ -120,17 +134,24 @@ class Hands(hands.Hands):
             for part in parts:
                 self.alive()
                 self.stay()
+                before = self.there
                 self.send("type", text=part)
-                self.there += part
+                self.there = before + part
             return True
         end = time.monotonic() + COMES
         while True:
             try:
                 return self.once(kind, **args)
             except Refused as err:
-                if not self.into or "not focused" not in err.why:
-                    raise Trouble("I don’t type passwords." if err.why == "password field" else str(err)) from None
-            # Nothing was sent. Another window is in front, or the app is too busy to say which one is.
+                why = err.why
+                if kind == "type" and (part := re.match(r"Typed (\d+) of ", why)):
+                    # It stopped in the middle, so only the rest is still to be typed.
+                    done = letters(args["text"], int(part[1]))
+                    self.there, self.begun, args["text"] = self.there + done, True, args["text"][len(done) :]
+                    end = time.monotonic() + COMES
+                if not self.into or "not focused" not in why:
+                    raise Trouble("I don’t type passwords." if "password field" in why else str(err)) from None
+            # Another window is in front, or the app is too busy to say which one is.
             self.set_desk(self.listed(self.computer))
             self.stay()
             if time.monotonic() > end:
