@@ -106,7 +106,7 @@ def danger(kind, what, app="", words=""):
         if closes(keys):
             tab = keys[-1].lower() == "w" and len(keys) == 2 and BROWSER.search(app) and "tab" in norm(words).split()
             return "" if tab else "ask"
-        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\"):
+        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash"):
             return "ask"  # ends what runs there
         if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
             return "ask"

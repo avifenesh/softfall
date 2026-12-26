@@ -190,9 +190,18 @@ def visited(url, text):
     return "".join(re.findall(r"[\w.-]", said)).strip(".") in (host, host.partition(".")[0])
 
 
+# Other names that models use and the desktops understand. What needs a yes is found by one name only.
+ALSO = {
+    "esc": "Escape", "del": "Delete", "insert": "Insert", "kpenter": "Return", "meta": "Super_L", "win": "Super_L", "windows": "Super_L", "opt": "Alt_L",
+    **{"arrow" + k: k.capitalize() for k in ("up", "down", "left", "right")},
+    "+": "plus", "-": "minus", "_": "underscore", "\\": "backslash", "=": "equal", ",": "comma", ".": "period", "/": "slash", ";": "semicolon", "'": "apostrophe", "`": "grave", "[": "bracketleft", "]": "bracketright",
+}
+
+
 def keys_from(text):
-    names = {**{k.replace(" ", ""): v for k, v in KEYS.items()}, **MODS, "pageup": "Page_Up", "pagedown": "Page_Down", "esc": "Escape"}
-    parts = [p.strip().lower() for p in re.split(r"\+(?=.)", text)]
+    known = {**KEYS, **MODS}
+    names = {**{re.sub("[ _]", "", k.lower()): v for k, v in (*known.items(), *zip(known.values(), known.values()))}, **ALSO}
+    parts = [re.sub(r"(?<=.)[ _-](?=.)", "", p.strip().lower()) for p in re.split(r"\+(?=.)", text)]
     return tuple(names.get(p, p.upper() if re.fullmatch(r"f\d+", p) else p) for p in parts)
 
 

@@ -9,13 +9,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+import mac
 import settings
 from brain import Brain, Watch
 from gate import for_me
 from hands import Hands, Look, View
 from intent import Intent, danger
 from models import Trouble
-from planner import Planner, Talk, about
+from planner import Planner, Talk, about, keys_from
 
 WIN = {"id": 1, "title": "Page", "app": "Browser", "x": 100, "y": 50, "w": 800, "h": 600}
 OTHER = {**WIN, "id": 2, "title": "Notes - Editor"}
@@ -108,6 +109,27 @@ class Steps(unittest.TestCase):
         self.step(do="click", x=100, y=100, what="the picture", button="right")
         self.assertEqual([(a["x"], a["y"], a["times"], a["button"]) for _, a in self.hands.sent], [(240, 115, 1, "right"), (240, 115, 2, "left"), (300, 250, 1, "right")])
         self.assertEqual([d[0] for d in self.did], ["menu", "click", "menu"])
+
+    def test_every_name_of_a_key_asks_the_same(self):
+        for keys, need in (("cmd+q", "ask"), ("super+q", "ask"), ("shift+delete", "ask"), ("ctrl+s", ""), ("meta+q", "ask"), ("shift+del", "ask"),
+                           ("Super_L+q", "ask"), ("win+q", "ask"), ("shift + Delete", "ask"), ("shift+back space", "ask"), ("shift+back-space", "ask"), ("del", ""), ("ctrl+-", "")):
+            self.step(do="key", keys=keys)
+            self.assertEqual(danger(*self.did[-1][:2]), need, keys)
+        for keys in ("ctrl+\\", "ctrl+backslash", "ctrl+back-slash"):
+            self.assertEqual(danger("key", "+".join(keys_from(keys)), "kitty"), "ask", keys)
+        self.assertEqual(danger("key", "+".join(keys_from("kp_enter")), "Slack"), "wait")
+
+    def test_keys_go_out_under_the_names_the_desktops_know(self):
+        for text, keys, on_mac in (("ctrl+s", ("Control_L", "s"), "ctrl+s"), ("cmd++", ("Super_L", "plus"), "cmd++"), ("cmd+plus", ("Super_L", "plus"), "cmd++"), ("cmd+-", ("Super_L", "minus"), "cmd+-"),
+                                   ("cmd+,", ("Super_L", "comma"), "cmd+,"), ("opt+shift+[", ("Alt_L", "Shift_L", "bracketleft"), "alt+shift+["), ("page up", ("Page_Up",), "Page_Up"), ("Page_Down", ("Page_Down",), "Page_Down"),
+                                   ("arrowdown", ("Down",), "Down"), ("shift+F5", ("Shift_L", "F5"), "shift+F5"), ("+", ("plus",), "+"), ("ctrl+\\", ("Control_L", "backslash"), "ctrl+\\"),
+                                   ("page-up", ("Page_Up",), "Page_Up"), ("ctrl+_", ("Control_L", "underscore"), "ctrl+_"), ("-", ("minus",), "-")):
+            self.assertEqual(keys_from(text), keys)
+            called = []
+            hands = mac.Hands.__new__(mac.Hands)
+            hands.desk, hands.computer = {"focus": None}, SimpleNamespace(call=lambda name, called=called, **args: called.append(args) or {"ok": True})
+            hands.send("key", keys=keys)
+            self.assertEqual(called, [{"key": on_mac}])
 
     def test_what_a_control_does_and_what_a_row_holds(self):
         for role, name, text, word, need in (

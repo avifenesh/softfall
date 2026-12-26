@@ -15,7 +15,8 @@ from models import Trouble
 FOLDERS = ("/System/Applications", "/System/Applications/Utilities", "/Applications", "/Applications/Utilities", Path.home() / "Applications")
 # With a stand-in for the desktop, as in tests, nothing may open on the real one.
 OPEN = "/usr/bin/true" if os.getenv("SOFTFALL_COMPUTER") else "/usr/bin/open"
-KEYS = {"Super_L": "cmd", "Control_L": "ctrl", "Alt_L": "alt", "Shift_L": "shift", "bracketleft": "["}
+KEYS = {"Super_L": "cmd", "Control_L": "ctrl", "Alt_L": "alt", "Shift_L": "shift", "bracketleft": "[", "bracketright": "]", "plus": "+", "minus": "-", "equal": "=", "comma": ",", "period": ".",
+        "slash": "/", "semicolon": ";", "apostrophe": "'", "grave": "`", "underscore": "_", "backslash": "\\"}
 
 
 def start():
