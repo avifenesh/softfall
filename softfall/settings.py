@@ -426,12 +426,15 @@ def memories():
     return memory.read_text().splitlines() if memory.exists() else []
 
 
+ROOM = 100  # lines it keeps by itself. All of them go to the model with each request
+
+
 def remember(lines):
     """Keep these lines and nothing else."""
     memory.parent.mkdir(parents=True, exist_ok=True)
     new = memory.with_suffix(".new")
     new.touch(mode=0o600)
-    new.write_text("".join(line + "\n" for line in lines[-100:]))
+    new.write_text("".join(line + "\n" for line in lines))
     new.replace(memory)
 
 

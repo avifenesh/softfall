@@ -738,8 +738,10 @@ class Planner:
             raise Trouble("The person did not ask for that.")
         lines = settings.memories()
         if do == "remember":
-            settings.remember([line for line in lines if line != text] + [text])
-            self.brain.say(f"I’ll remember: {text}")
+            lines = [line for line in lines if line != text] + [text]
+            lost = lines.pop(0) if len(lines) > settings.ROOM else ""
+            settings.remember(lines)
+            self.brain.say(f"I’ll remember: {text}" + (f" · My memory is full, so I forgot the oldest line: {lost}" if lost else ""))
         else:
             left = [] if norm(text) == "everything" else [line for line in lines if norm(line) != norm(text)]
             if len(left) == len(lines):

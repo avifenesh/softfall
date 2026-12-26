@@ -305,6 +305,23 @@ class Steps(unittest.TestCase):
             self.assertEqual(settings.memories(), [])
 
 
+    def test_nothing_it_remembers_goes_without_a_word(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(settings, "memory", Path(folder) / "memory.txt"):
+            kept = [f"Fact {i}" for i in range(100)]
+            settings.memory.write_text("\n".join(kept) + "\n")
+            self.brain.mine.talk.update("Remember that I use Thunderbird", True)
+            self.step(do="remember", text="Uses Thunderbird")
+            self.assertEqual(settings.memories(), [*kept[1:], "Uses Thunderbird"])
+            self.assertIn("I forgot the oldest line: Fact 0", self.did[-1][1])
+            self.step(do="remember", text="Uses Thunderbird")  # again, which needs no room
+            self.assertEqual((len(settings.memories()), self.did[-1]), (100, ("say", "I’ll remember: Uses Thunderbird")))
+            # Whoever wrote more into the file keeps it when one line goes.
+            settings.memory.write_text("\n".join([*kept, "One more", "Another"]) + "\n")
+            self.brain.mine.talk.update("Forget fact 3", True)
+            self.step(do="forget", text="Fact 3")
+            self.assertEqual(settings.memories(), [k for k in [*kept, "One more", "Another"] if k != "Fact 3"])
+
+
 class Marks(unittest.TestCase):
     def setUp(self):
         self.brain = Brain.__new__(Brain)
