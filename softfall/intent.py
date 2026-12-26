@@ -35,16 +35,83 @@ CLEAR = re.compile(r"(?:clear|remove|hide|erase|wipe)(?: away)? (?:the |all |you
 UNMUTE = {"unmute", "unmute yourself", "listen again", "unmute the microphone", "unmute the mic"}
 HELP = {"help", "help me", "what can you do", "what can you do for me", "what can i say", "what can i ask", "what can i ask you", "show me what you can do", "how do you work"}
 MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your microphone", "mute the orb", "mute softfall"}
+# Names of buttons in the other languages that the speech models know: what closes, what quits, what loses work or money, what sends.
+# A word that also means "end" or "output" counts only as the whole name.
+ABROAD = {
+    "German": ("schließen|schliessen", "beenden", "löschen|entfernen|verwerfen|überschreiben|nicht (?:speichern|sichern)|in den papierkorb|papierkorb leeren|kaufen|bezahlen|jetzt zahlen|bestellen", "senden|absenden|veröffentlichen"),
+    "French": ("fermer", "quitter", "supprimer|éliminer|effacer|écraser|retirer|ne pas enregistrer|(?:à|vers|dans) la corbeille|vider la corbeille|acheter|payer|^commander$|passer (?:la |ma )?commande", "envoyer|publier|soumettre"),
+    "Spanish": ("cerrar", "salir", "eliminar|suprimir|borrar|quitar|sobrescribir|descartar|no guardar|a la papelera|vaciar (?:la )?papelera|comprar|pagar|(?:hacer|realizar) (?:el )?pedido", "enviar|publicar"),
+    "Portuguese": ("fechar", "sair|encerrar", "eliminar|excluir|apagar|remover|sobrescrever|descartar|ignorar (?:as )?alterações|não (?:salvar|guardar)|(?:para|esvaziar) (?:a |o )?(?:lixeira|lixo)|comprar|pagar|finalizar compra", "enviar|publicar|submeter"),
+    "Italian": ("chiudi|chiudere", "esci", "elimina|cancella|rimuovi|sovrascrivi|scarta|non salvare|nel cestino|cestina|svuota (?:il )?cestino|acquista|compra|paga", "invia|pubblica"),
+    "Dutch": ("sluiten|sluit", "afsluiten", "verwijderen|verwijder|wis|overschrijven|niet (?:opslaan|bewaren)|bewaar niet|maak wijzigingen ongedaan|(?:naar|in) (?:de )?prullen(?:bak|mand)|leeg (?:de )?prullen(?:bak|mand)|prullen(?:bak|mand) le(?:gen|digen)|kopen|koop|betalen|bestellen|afrekenen", "verzenden|versturen|verstuur|stuur|publiceren"),
+    "Polish": ("zamknij", "zakończ|wyjdź|^(?:wyjście|koniec)$", "usuń|skasuj|wymaż|nie (?:zapisuj|zachowuj)|odrzuć zmiany|do kosza|opróżnij kosz|kup|zapłać|zamów|zamawiam", "wyślij|opublikuj"),
+    "Swedish": ("stäng(?! av)", "avsluta", "ta bort|radera|spara inte|(?:i|till|töm) papperskorg(?:en)?|köp|betala|beställ", "skicka|publicera"),
+    "Danish": ("luk", "afslut|^slut(?: \\w+)?$", "slet|fjern|gem ikke|annuller ændringer|(?:i|til|tøm) papirkurv(?:en)?|køb|betal|bestil", "udgiv|offentliggør"),
+    "Finnish": ("sulje", "lopeta", "poista|älä tallenna|hylkää muutokset|roskakoriin|tyhjennä roskakori|osta|maksa", "lähetä|julkaise"),
+    "Estonian": ("sulge|sulgemine", "välju|lõpeta", "kustuta|eemalda|ära salvesta|prügikasti|tühjenda prügikast|osta|maksa|telli", "saada|avalda"),
+    "Czech": ("zavřít", "ukončit|^konec$", "smazat|odstranit|vymazat|zahodit|neukládat|do koše|(?:vysypat|vyprázdnit) koš|koupit|zaplatit|objednat", "odeslat|poslat|publikovat|zveřejnit"),
+    "Slovak": ("zavrieť|zatvoriť", "ukončiť|^koniec$", "odstrániť|vymazať|zmazať|zahodiť|neukladať|do koša|(?:vysypať|vyprázdniť) kôš|kúpiť|zaplatiť|objednať", "odoslať|poslať|publikovať|zverejniť"),
+    "Slovenian": ("zapri", "^izhod$|končaj", "izbriši|zbriši|odstrani|zavrzi|ne shrani|v (?:koš|smeti)|izprazni koš|kupi|plačaj|naroči", "pošlji|objavi"),
+    "Croatian": ("zatvori", "izađi|^izlaz$|napusti", "izbriši|obriši|ukloni|odbaci promjene|nemoj spremiti|ne spremaj|u smeće|isprazni smeće|kupi|kupite|plati|naruči", "pošalji|šalji|objavi"),
+    "Bulgarian": ("затвори|затваряне", "^изход$", "изтрий|изтриване|премахни|премахване|без запазване|в (?:кошчето|коша)|изпраз(?:ване на|ни) (?:кошчето|коша)|купи|плати|поръчай", "изпрати|изпращане|публикувай|публикуване"),
+    "Romanian": ("[îi]nchide(?:[țţ]i)?", "^ie[șş]ire$|termină", "[șşs]terge(?:[țţ]i)?|elimin(?:ă|a[țţ]i)|suprim(?:ă|a[țţ]i)|nu salva(?:[țţ]i)?|abandona[țţ]i modificările|(?:la|în) (?:co[șş]ul de )?gunoi|mut(?:ă|a[țţ]i) .*în co[șş](?:ul)?|goli[țţ]i co[șş]ul|gole[șş]te co[șş]ul|cumpără|plăte[șş]te|comandă", "trimite|trimite[țţ]i|publică"),
+    "Hungarian": ("bezárása?|bezár", "kilépés", "törlése?|eltávolítása?|elvetése?|ne mentse|mentés (?:nélkül|mellőzése)|kukába|lomtárba|(?:kuka|lomtár) ürítése|vásárlása?|megveszem|megrendelem", "küldés|elküldés|közzététel"),
+    "Greek": ("κλε[ίι]σιμο", "^[έε]ξοδος$|τερματισμ[όο]ς", "διαγραφ[ήη]|κατ[άα]ργηση|αφα[ίι]ρεση|σβ[ήη]σιμο|απ[όο]ρριψη αλλαγ[ώω]ν|χωρ[ίι]ς αποθ[ήη]κευση|μην? (?:γ[ίι]νει αποθ[ήη]κευση|αποθηκευτε[ίι])|στον κ[άα]δο|στα απορρ[ίι]μ?ματα|αγορ[άα]|πληρωμ[ήη]|παραγγελ[ίι]α", "αποστολ[ήη]|δημοσ[ίι]ευση"),
+    "Latvian": ("aizvērt", "iziet", "dzēst|noņemt|izņemt|nesaglabāt|(?:uz|iztukšot) atkritni|pirkt|maksāt|pasūtīt", "sūtīt|nosūtīt|publicēt"),
+    "Lithuanian": ("uždaryti|užverti", "išeiti", "ištrinti|šalinti|pašalinti|neįrašyti|neišsaugoti|į šiukšli(?:adėžę|nę)|pirkti|mokėti|sumokėti|užsakyti", "siųsti|išsiųsti|skelbti|paskelbti"),
+    "Maltese": ("agħlaq", "oħroġ", "ħassar|neħħi|ixtri|ħallas", "ibgħat|ippubblika"),
+    "Russian": ("закрыть", "выйти|^выход$|завершить", "удалить|стереть|отменить изменения|не сохранять|(?:переместить|перенести|отправить) .*в корзину|очистить корзину|купить|оплатить|заказать|оформить заказ", "отправить|опубликовать"),
+    "Ukrainian": ("закрити", "вийти|^вихід$|завершити", "видалити|вилучити|стерти|відхилити зміни|не зберігати|(?:перемістити|перенести|пересунути) .*(?:кошика?|смітника?)|очистити (?:кошик|смітник)|купити|сплатити|оплатити|замовити", "надіслати|відправити|опублікувати"),
+    "Hebrew": ("סגור|סגירה|סגירת", "צא|יציאה|סיום [\"״]\\w+|סיום בכל זאת", "מחק|מחיקה|מחיקת|הסר|הסרה|הסרת|ביטול השינויים|אל תשמור|לא לשמור|ללא שמירה|לאשפה|לפח|לסל המי?חזור|(?:ריקון|פינוי) ה?אשפה|קנה|קנייה|קניה|רכוש|רכישה|שלם|לתשלום|בצע הזמנה", "שלח|שליחה|שליחת|פרסם"),
+}
+SHUT, QUIT, LOST, SENT = ("|".join(column) for column in zip(*ABROAD.values()))
+# Restart, log out and uninstall as macOS and GNOME write them, then shut down, which counts only as the whole name: it also turns off a setting.
+POWER = {
+    "German": ("neu ?start(?:en)?|abmelden|herunterfahren|deinstallieren", "ausschalten"),
+    "French": ("redémarrer|se déconnecter|désinstaller", "éteindre"),
+    "Spanish": ("reiniciar|desinstalar", "apagar"),
+    "Portuguese": ("reiniciar|(?:finalizar|terminar) (?:a )?sessão|desinstalar", "desligar"),
+    "Italian": ("riavvia|termina (?:la )?sessione|esegui il logout|disinstalla", "spegni|arresta|disconnetti"),
+    "Dutch": ("herstart(?:en)?|log uit", "zet uit"),
+    "Polish": ("uruchom ponownie|wyloguj", "wyłącz"),
+    "Swedish": ("starta om|logga ut", "stäng av"),
+    "Danish": ("start igen|genstart|log ud", "luk ned"),
+    "Finnish": ("käynnistä uudelleen|kirjaudu ulos", "sammuta"),
+    "Czech": ("restartovat|odhlásit", "vypnout"),
+    "Slovak": ("reštartovať|odhlásiť", "vypnúť"),
+    "Slovenian": ("znova zaženi|ponoven zagon|odjava", "zaustavi"),
+    "Croatian": ("ponovno uključi|ponovno pokreni|odjava", "isključi"),
+    "Romanian": ("reporni[țţ]i|logout", "opri[țţ]i computerul"),
+    "Hungarian": ("újraindítás|kijelentkezés", "kikapcsolás"),
+    "Greek": ("επανεκκ[ίι]νηση", "τερματισμ[όο]ς"),
+    "Russian": ("перезагрузить|перезапустить", "выключить|выключение"),
+    "Ukrainian": ("перезапустити", "вимкнути"),
+    "Hebrew": ("הפעלה מחדש|התנתקות|ניתוק", "כיבוי|לכבות"),
+}
+AGAIN, OFF = ("|".join(column) for column in zip(*POWER.values()))
+TRASH = (
+    "papierkorb|corbeille|papelera|lixeira|lixo|cestino|prullen(?:bak|mand)|kosz|papperskorg(?:en)?|papirkurv(?:en)?|roskakori|prügikast|koš|kôš|smeće|кошче|co[șş](?:ul)?(?: de gunoi)?|kuka|lomtár|κ[άα]δος|atkritne|šiukšliadėžė|"
+    "корзина|кошик|смітник|אשפה|פח|סל המי?חזור"
+)
+# Leaving full screen loses nothing. Deleting a picture of it does.
+LEAVE = re.compile(rf"\b(?:{SHUT}|{QUIT})\b", re.IGNORECASE)
+FULL = re.compile(
+    r"vollbild|plein écran|pantalla completa|tela cheia|ecrã (?:inteiro|completo)|tutto schermo|schermo intero|schermvullend|volledig scherm|pełno\w*ekran|(?:pełn|cał)\w+ ekran|(?:hel|full)skärm|fuld ?skærm|"
+    r"koko näy|täisekraan|celoobrazovk|cel\w+ obrazovk|cel\w* ?zaslon|cjelozaslon|cijel\w+ zaslon|teljes képernyő|πλήρ\w+ οθόνη|ecran complet|tot ecran|pilnekrān|vis\w+ ekran|"
+    r"(?:цял|пълен|весь|полн\w+) [еэ]кран|полноэкран|повноекран|מסך מלא",
+    re.IGNORECASE,
+)
 # Work or money may be lost, so these need a yes.
 LOSES = re.compile(
     r"\b(?:close|quit|exit(?! full)|force quit|end task|kill|terminate|delete|remove|erase|discard|don['’]t save|empty|uninstall|format (?:disk|drive|volume|partition)|replace all|"
     r"(?:move|send|put)\b.* (?:to|in) (?:the )?(?:trash|(?:recycl(?:e|ing) )?bin|waste ?basket|waste bin)|clear (?:\w+ ){0,3}(?:data|history)|factory (?:data )?reset|overwrite|"
     r"(?:confirm|make|submit|send|complete|authori[sz]e) (?:the |your |my |a )?payment|"
-    r"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart)\b",
+    rf"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart|{SHUT}|{QUIT}|{LOST}|{AGAIN}|^(?:{OFF})(?=\W*$))\b",
     re.IGNORECASE,
 )
 # Hard to take back, but clear once asked for. These wait a moment, so they can be cancelled.
-RISKY = re.compile(r"\b(?:send|publish|post|submit|unsubscribe)\b", re.IGNORECASE)
+RISKY = re.compile(rf"\b(?:send|publish|post|submit|unsubscribe|{SENT})\b", re.IGNORECASE)
+CLOSE_TAB = re.compile(rf"(?:close|{SHUT})(?: tab)?|tab (?:{SHUT})")
 # Short names count only as the whole name: "foot" is a terminal, "Football Manager" is not.
 TERMINAL = re.compile(
     r"termin(?:[aáā]l|ator|ology|us)|termite|term\b|console|consola\b|kon[sz]ol|ptyxis|iterm|ghostty|kitty|alacritty|warp|rxvt|yakuake|guake|tilix|tilda|cmux|\bblack ?box\b|"
@@ -156,7 +223,7 @@ def danger(kind, what, app="", words=""):
         if has(ask_words, what):
             return "ask"
         # A browser brings a closed tab back.
-        if LOSES.search(what) and not (norm(what) in ("close", "close tab") and BROWSER.search(app) and "tab" in norm(words).split()):
+        if LOSES.search(LEAVE.sub("", what) if FULL.search(what) else what) and not (CLOSE_TAB.fullmatch(norm(what)) and BROWSER.search(app) and "tab" in norm(words).split()):
             return "ask"
         return "wait" if RISKY.search(what) or has(hold_words, what) else ""
     if kind == "key":
@@ -170,7 +237,7 @@ def danger(kind, what, app="", words=""):
             return "ask"
         return "wait" if sends(keys, app) else ""
     if kind == "drag":
-        return "ask" if re.search(r"\b(?:trash|bin|waste ?basket|delete|remove)\b", what, re.IGNORECASE) else ""
+        return "ask" if re.search(rf"\b(?:trash|bin|waste ?basket|delete|remove|{TRASH})\b", what, re.IGNORECASE) else ""
     if kind == "type" and "\n" in what.rstrip() and TERMINAL.search(app):
         return "wait"  # a plain shell runs every line
     return ""

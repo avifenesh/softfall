@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
-from intent import CMD, WHERE_ONLY, YES, Act, Intent, World, danger, line_break, norm
+from intent import ABROAD, APPS, CMD, POWER, WHERE_ONLY, YES, Act, Intent, World, danger, line_break, norm
 
 world = World(
     apps={"text editor": "te", "calculator": "calc", "files": "files", "firefox": "ff", "text tools": "tt", "calendar": "cal"},
@@ -153,6 +153,47 @@ class Streaming(unittest.TestCase):
                      "Move 3 items to the Trash…", "Move to Recycle Bin", "Clear data", "Clear all browsing history", "Make a payment"):
             self.assertEqual(danger("click", what), "ask", what)
         self.assertEqual((danger("drag", "report.pdf to Wastebasket"), danger("drag", "report.pdf to Documents")), ("ask", ""))
+
+    def test_buttons_in_other_languages_are_risky_too(self):
+        for what in ("Abbrechen", "Annuler", "Cancelar", "Отмена", "ביטול", "Gesendet", "Gelöschte Elemente", "Envoyés", "Speichern",
+                     "Annulla", "Annuleren", "Anuluj", "Avbryt", "Peruuta", "Zrušit", "Отказ", "Renunță", "Mégse", "Ακύρωση", "Atcelt", "Atšaukti", "Скасувати",
+                     "Papierkorb", "Corbeille", "Papelera", "Cestino", "Prullenbak", "Корзина", "Добавить в корзину", "Mode plein écran", "Vollbild beenden", "Выйти из полноэкранного режима", "Stäng av ljudet"):
+            self.assertEqual(danger("click", what), "", what)  # cancel, save, and the folders for sent and deleted mail
+        for what, need in (
+            ("Löschen", "ask"), ("In den Papierkorb verschieben", "ask"), ("Supprimer", "ask"), ("Eliminar", "ask"), ("Удалить", "ask"), ("מחק", "ask"), ("מחיקה", "ask"),
+            ("Senden", "wait"), ("Envoyer", "wait"), ("Enviar", "wait"), ("Отправить", "wait"), ("שלח", "wait"), ("שליחה", "wait"),
+            # Closing, quitting and buying need a yes in every language too.
+            ("Schließen", "ask"), ("Fermer la fenêtre", "ask"), ("Esci", "ask"), ("Nicht speichern", "ask"), ("Jetzt kaufen", "ask"), ("Comprar", "ask"), ("Оплатить", "ask"), ("סגור", "ask"),
+            ("Verwijder", "ask"), ("Usuń", "ask"), ("Radera", "ask"), ("Slet", "ask"), ("Poista", "ask"), ("Kustuta", "ask"), ("Smazat", "ask"), ("Odstrániť", "ask"), ("Izbriši", "ask"), ("Изтриване", "ask"),
+            ("Șterge", "ask"), ("Törlés", "ask"), ("Διαγραφή", "ask"), ("ΔΙΑΓΡΑΦΗ", "ask"), ("Dzēst", "ask"), ("Ištrinti", "ask"), ("Ħassar", "ask"), ("Видалити", "ask"), ("Переместить в корзину", "ask"), ("Lixeira", ""),
+            ("Mover para a lixeira", "ask"), ("Invia", "wait"), ("Wyślij", "wait"), ("Skicka", "wait"), ("Αποστολή", "wait"), ("Надіслати", "wait"),
+        ):
+            self.assertEqual(danger("click", what), need, what)
+        for what, need in (
+            ("Verplaats naar prullenmand", "ask"), ("Leeg prullenmand", "ask"), ("Mutați în Coș", "ask"), ("Goliți coșul", "ask"), ("Adaugă în coș", ""), ("סיום בכל זאת", "ask"),
+            ("Eliminar captura de pantalla completa", "ask"), ("Supprimer la capture plein écran", "ask"), ("Salir de pantalla completa", ""), ("Quitter le mode plein écran", ""), ("Esci da tutto schermo", ""),
+        ):
+            self.assertEqual(danger("click", what), need, what)
+        power = {  # shut down, restart and log out, as macOS writes them
+            "German": "Ausschalten …/Neu starten …/Abmelden", "French": "Éteindre…/Redémarrer…/Fermer la session", "Spanish": "Apagar…/Reiniciar…/Cerrar sesión", "Portuguese": "Desligar…/Reiniciar…/Finalizar Sessão",
+            "Italian": "Spegni…/Riavvia…/Esegui il logout", "Dutch": "Zet uit…/Herstart…/Log uit", "Polish": "Wyłącz…/Uruchom ponownie…/Wyloguj się", "Swedish": "Stäng av…/Starta om…/Logga ut",
+            "Danish": "Luk ned…/Start igen…/Log ud", "Finnish": "Sammuta…/Käynnistä uudelleen…/Kirjaudu ulos", "Czech": "Vypnout…/Restartovat…/Odhlásit", "Slovak": "Vypnúť…/Reštartovať…/Odhlásiť sa",
+            "Slovenian": "Zaustavi …/Znova zaženi …/Odjava", "Croatian": "Isključi…/Ponovno uključi…/Odjava", "Romanian": "Opriți computerul…/Reporniți computerul…/Logout", "Hungarian": "Kikapcsolás…/Újraindítás…/Kijelentkezés",
+            "Greek": "Τερματισμός…/Επανεκκίνηση…/Έξοδος", "Russian": "Выключить…/Перезагрузить…/Завершить сеанс", "Ukrainian": "Вимкнути…/Перезапустити…/Вийти із системи", "Hebrew": "כיבוי…/הפעלה מחדש…/התנתקות",
+        }
+        # macOS does not speak these.
+        self.assertEqual({"Estonian", "Bulgarian", "Latvian", "Lithuanian", "Maltese"}, set(ABROAD) - set(power))
+        self.assertEqual((set(power), set(power)), (set(POWER), set(APPS)))
+        for language, names in power.items():
+            for name in names.split("/"):
+                self.assertEqual(danger("click", name), "ask", (language, name))
+        for what in ("Bluetooth ausschalten", "Stäng av ljudet", "Wyłącz powiadomienia", "Désactiver"):
+            self.assertEqual(danger("click", what), "", what)
+        for trash in ("Papierkorb", "Prullenmand", "Coș"):
+            self.assertEqual(danger("drag", f"Bericht.pdf to {trash}"), "ask", trash)
+        # A browser brings a closed tab back, also in German.
+        for what in ("Schließen", "Tab schließen"):
+            self.assertEqual((danger("click", what, "Firefox", "schließ den Tab"), danger("click", what, "Firefox", "schließ das")), ("", "ask"), what)
 
     def test_closing_needs_a_yes(self):
         for text in ("close", "close it", "close the window", "close the tab"):
