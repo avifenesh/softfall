@@ -24,7 +24,7 @@ import intent
 import models
 import settings
 import speech
-from hands import CLICKABLE, Elsewhere, Stopped, Unsure, label, stays
+from hands import CLICKABLE, Elsewhere, Stopped, Unsure, another, kin, label, stays
 from intent import (
     HANGING,
     CLOSE,
@@ -162,6 +162,7 @@ class Brain:
         self.typed = False  # whether the last step was typing
         self.board, self.late = threading.Lock(), ""  # who writes beside the orb, and what waits until a hold is over
         self.touched = 0.0
+        self.came = None, 0.0  # the last window that came to the front without your hands, and when
         self.opened = time.monotonic()
         self.holding = False
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
@@ -388,7 +389,7 @@ class Brain:
                     # Words that arrived meanwhile may already hold the next step.
                     if turn == self.turn and self.heard:
                         with contextlib.suppress(Trouble, Stopped):
-                            self.see()
+                            self.see(self.talk)
                         self.events.put({"t": "again"})
 
     def glance(self):
@@ -646,7 +647,8 @@ class Brain:
             node = look.find(act.arg)
             self.act(act.kind, lambda: (h.click if act.kind == "click" else h.point)(node, look), act.arg, at=lambda: h.place(node, look))
         elif act.kind == "type":
-            look = self.see()
+            look = self.see(self.mine.talk)
+            stays(h.front, h.desk)
             try:
                 look.field(act.arg)
             except Unsure:
@@ -665,12 +667,16 @@ class Brain:
         elif act.kind == "url":
             self.act("url", lambda: h.url(act.arg), act.arg)
 
-    def see(self):
+    def see(self, talk=None):
+        """Look at the window in front. talk: words that wait for a window. One that came by itself since they began is not theirs."""
         if not self.fresh.is_set() or not self.hands.look_now.win:
             self.hands.pause(0.06)
             self.fresh.set()
             self.hands.look()
-            self.hands.front = self.hands.look_now.win
+            was, win, (new, at) = self.hands.front, self.hands.look_now.win, self.came
+            strange = talk and talk.text and win and win["id"] == new and max(talk.first, self.touched) < at
+            if not (strange and another(was, self.hands.desk) and not kin(was, win)):
+                self.hands.front = win
         return self.hands.look_now
 
     def world(self):
@@ -680,7 +686,7 @@ class Brain:
         self.shell.send(t="state", state="thinking")
         self.lit(self.hands.desk["focus"])
         log("plan", text=left(talk.text), final=talk.final)
-        self.planner.run(talk, left, self.see())
+        self.planner.run(talk, left, self.see(talk))
 
     def begin(self, talk, left):
         """Think while the sentence is still going. When that fails, its end must not get lost."""
@@ -695,7 +701,7 @@ class Brain:
         """The utterance is over: do what is left of it, then give the planner the rest."""
         text = talk.text
         for _ in range(20):
-            acts, rest = intent.feed(text, True, World(self.hands.apps, self.see().names()))
+            acts, rest = intent.feed(text, True, World(self.hands.apps, self.see(talk).names()))
             for a in acts:
                 if a.kind in ("stop", "close"):
                     return
@@ -753,6 +759,9 @@ class Brain:
                 raise
             except Trouble as err:
                 end = f"Failed: {err}"
+                raise
+            except Exception:
+                end = "Failed: something went wrong."
                 raise
             finally:
                 self.shell.send(t="answer", to=to, text="\n".join([*self.report, end]))
@@ -979,7 +988,7 @@ class Brain:
             # A stranger or a noise in the pause adds nothing and ends nothing.
             if not final:
                 return
-            text, who = "", self.whose
+            text, who, over = "", self.whose, None
         text = raw = gate.named(text)
         if self.carry and text and not typed and not self.asked and (
             self.whose is not None and who != self.whose or final and not self.talk.planned and not self.intent.done and ((self.stray or not WRITE.search(self.carry)) and gate.NAME.match(text) or self.short and self.whole(text))
@@ -1123,7 +1132,9 @@ class Brain:
         elif kind == "level":
             self.shell.send(t="level", v=e["v"])
         elif kind == "desk":
-            was = self.hands.desk["focus"]
+            was, now = self.hands.desk["focus"], time.monotonic()
+            if e["focus"] and (not was or was["id"] != e["focus"]["id"]):
+                self.came = (None, 0.0) if now - self.touched < 1.5 else (e["focus"]["id"], now)
             self.hands.set_desk(e)
             self.keep_marks(e)
             if self.busy and self.light:
@@ -1131,7 +1142,7 @@ class Brain:
             # A new title in the same window is a new page or tab.
             if e["focus"] and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])) and not self.busy:
                 self.fresh.clear()
-                self.do(self.see)
+                self.do(lambda: self.see(self.talk))
         elif kind == "settings":
             self.configure()
         elif kind == "mute":
@@ -1165,7 +1176,7 @@ class Brain:
             self.shell.send(t="state", state="hearing") if not self.busy else None
             if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1):
                 self.fresh.clear()
-                self.do(self.see)
+                self.do(lambda: self.see(self.talk))
         elif kind == "partial":
             self.who = e.get("who", self.who)
             self.hear(e["text"], False, self.who)

@@ -158,6 +158,45 @@ class Words(unittest.TestCase):
         self.until(lambda: len(self.asked) == 2 or self.b.hands.did)
         self.assertEqual(self.b.hands.did, [])
 
+    def test_dictation_that_waits_does_not_go_to_a_window_that_came_by_itself(self):
+        """Not in the middle of the sentence, and not in the pause after it."""
+        h, desk = self.b.hands, lambda win: self.b.events.put({"t": "desk", "focus": win, "windows": [EDITOR, CHAT]})
+        h.changed, h.front, said = threading.Condition(), EDITOR, []
+        self.b.shell.send = lambda **m: said.append(m["text"]) if m["t"] == "say" and m.get("text") else None
+        self.b.conf["voice"]["write_pause"] = 0.4
+        self.b.conf["behavior"]["hold"] = 0
+        both = ("Type hello dear old world and press", "Type hello dear old world and press enter.")
+        for parts, middle, own, into in (
+            (both, True, False, None), (both, False, False, None), (both[:1] + ("Type hello dear old world.",), False, False, None),
+            (both, True, True, 2), (both, False, True, 2),  # the person went there
+        ):
+            self.until(lambda: not self.b.busy and self.b.jobs.empty())
+            desk(EDITOR)
+            self.until(lambda: h.front and h.front["id"] == 1 and not self.b.busy and self.b.jobs.empty())
+            h.did.clear(), said.clear()
+            self.b.touched, self.b.opened = 0.0, -1e9
+            self.b.events.put({"t": "speech"})
+            for i, part in enumerate(parts):
+                if i:
+                    self.b.events.put({"t": "final", "text": part, "who": None, "over": 0.9 if middle else 0.2})
+                else:
+                    self.b.events.put({"t": "partial", "text": part, "who": None})
+                if bool(i) != middle:
+                    time.sleep(0.1)
+                    self.b.events.put({"t": "user"}) if own else None
+                    desk(CHAT)
+                    time.sleep(0.15)
+            self.until(lambda: not self.b.carry and not self.b.talk.text and not self.b.busy and self.b.jobs.empty())
+            time.sleep(0.1)
+            if into:
+                self.assertEqual([i for i, _ in h.did], [into, into], (parts, middle, own))
+            else:
+                self.assertEqual(h.did, [], (parts, middle, own))
+                self.assertIn("This was for “Notes”", " ".join(said))
+                self.b.events.put({"t": "text", "text": "type hello"})  # what is said now is for the window in front now
+                self.until(lambda: h.did)
+                self.assertEqual(h.did, [(2, "hello")])
+
     def test_the_next_part_of_a_text_stays_with_the_first(self):
         def answer(_):
             yield '{"do":"type","text":"we moved the meeting"}'
@@ -515,6 +554,15 @@ class Words(unittest.TestCase):
         self.assertIn('"Find the message from Dana."', self.asked[0])
         self.assertFalse(any("elete" in x for x in self.asked))
 
+    def test_a_strangers_voice_does_not_end_dictation(self):
+        self.b.conf["voice"]["write_pause"] = 0.3
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({"t": "final", "text": "Type I opened the door and press enter", "who": "Avi", "over": 0.2})
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({"t": "final", "text": "What a day.", "who": "", "over": 1.0})
+        time.sleep(0.15)
+        self.assertEqual(self.b.hands.did, [])
+
     def test_other_talk_does_not_keep_it_listening(self):
         self.b.decider.ask = lambda text, *_, **__: self.gated.append(text)
         self.b.conf = {**self.b.conf, "voice": {**self.b.conf["voice"], "follow": 0}}
@@ -731,6 +779,17 @@ class Words(unittest.TestCase):
         self.assertEqual([m["to"] for m in sent if m["t"] == "answer"], [1, 2])
         self.assertEqual(sent[[m.get("to") for m in sent].index(2)]["text"], "Stopped by the user.")
         self.assertEqual(len(self.b.hands.did), 1)  # and it was not done
+
+    def test_another_agent_hears_that_something_broke(self):
+        def type_(*_):
+            raise ValueError
+
+        sent = []
+        self.b.shell.send, self.b.hands.type = lambda **m: sent.append(m), type_
+        self.b.conf = {**self.b.conf, "behavior": {**self.b.conf["behavior"], "accept_requests": True}}
+        self.b.request(1, "type hello")
+        self.until(lambda: any(m["t"] == "answer" for m in sent))
+        self.assertTrue(next(m["text"] for m in sent if m["t"] == "answer").endswith("Failed: something went wrong."))
 
     def test_another_agent_hears_why_its_text_stopped(self):
         def type_(*_):
