@@ -227,7 +227,10 @@ class Hands(Controls):
             if self.into:  # the helper may have seen another window first, and the list of windows follows in a moment
                 self.pause(0.3)
                 self.stay()
-            raise Trouble(re.sub(r"\s+", " ", err.why)[:160] or "That didn’t work.") from None
+            why = err.why
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                why = str(json.loads(why)["message"] or "")  # the rest of its answer is for programs
+            raise Trouble(re.sub(r"\s+", " ", why)[:160] or "That didn’t work.") from None
         finally:
             self.own = time.monotonic() + OWN
         if got.get("ok") is False:

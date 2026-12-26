@@ -180,6 +180,20 @@ class Typing(unittest.TestCase):
                 hands.type("one", Look(letter, 1))
             self.assertEqual(type(raised.exception), error)
 
+    @unittest.skipUnless(importlib.util.find_spec("gi"), "the Linux hands need gi")
+    def test_a_step_that_fails_on_linux_says_why_in_words(self):
+        import linux
+
+        for why, heard in (('{"action":"click","ok":false,"message":"The element is\\n gone.","received":{"window_id":1}}', "The element is gone."), ('{"action":"click","ok":false,"message":null}', "That didn’t work."), ("Unknown window.", "Unknown window."), ("7", "7"), ("", "That didn’t work.")):
+            def refuse(name, why=why, **args):
+                raise Refused(why)
+
+            hands, _, _ = self.typing(linux.Hands)
+            hands.computer.call = refuse
+            with self.assertRaises(Trouble) as raised:
+                hands.do("click")
+            self.assertEqual(str(raised.exception), heard)
+
     def test_nothing_is_typed_when_the_window_changed_before(self):
         letter, field = {"id": 1, "title": "Letter", "app": "TextEdit"}, {"index": 7, "role": "text box", "name": "Text", "states": ["focused"]}
         chat, sheet = {"id": 2, "title": "Chat", "app": "Slack"}, {"id": 3, "title": "Save as", "app": "TextEdit"}
