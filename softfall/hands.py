@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from intent import CMD, LEAVE, LOSES, RISKY, TERMINAL, closes, line_break, norm
+from intent import BROWSER, CMD, LEAVE, LOSES, RISKY, TERMINAL, closes, line_break, norm
 from models import Trouble
 
 CLICKABLE = {
@@ -216,7 +216,7 @@ class Hands:
         now, (was, app) = self.desk["focus"], self.lead
         if not new or not was or app in (None, "below") or time.monotonic() - self.led > OPENS or now and (now["id"], now["title"]) != (was["id"], was["title"]):
             return False
-        return app in ("any", "search") or self.desk_app(new) == app
+        return app == "search" or bool(BROWSER.search(new.get("app") or "")) if app in ("any", "search") else self.desk_app(new) == app
 
     def look(self):
         """Read the focused window's controls."""

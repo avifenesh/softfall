@@ -278,7 +278,7 @@ class Typing(unittest.TestCase):
         """The first window after the order is the one, but nothing that comes later or belongs to another app."""
         editor, slack, firefox = ({"id": i, "title": app, "app": app} for i, app in enumerate(("Editor", "Slack", "Firefox"), 1))
         for step, desk, new, late, own in (
-            (("url", "a.b"), editor, firefox, 5, True), (("url", "a.b"), editor, firefox, 11, False), (("open", "ff.desktop"), editor, firefox, 5, True), (("open", "ff.desktop"), editor, slack, 5, False),
+            (("url", "a.b"), editor, firefox, 5, True), (("url", "a.b"), editor, firefox, 11, False), (("url", "a.b"), editor, slack, 5, False), (("open", "ff.desktop"), editor, firefox, 5, True), (("open", "ff.desktop"), editor, slack, 5, False),
             (("url", "a.b"), firefox, slack, 5, False), (("url", "a.b"), {**editor, "title": "a.b"}, slack, 5, False),  # the page is there already
             (("click", "Close"), editor, slack, 5, False), (("click", "Reply"), editor, slack, 5, False),
         ):

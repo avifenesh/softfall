@@ -221,6 +221,40 @@ class Words(unittest.TestCase):
             self.until(lambda: h.did)
             self.assertEqual(h.did, [(2, "hello")])
 
+    def test_what_a_click_of_its_own_opens_gets_the_words(self):
+        """Also in another app, as a file does."""
+        for said in ("Click quarterly report and then type hello.", "Press enter and then type hello."):
+            self.setUp()
+            h = self.b.hands
+            h.look = lambda h=h: setattr(h, "look_now", Look(h.desk["focus"], h.desk["focus"]["id"], "s", [{"index": 1, "name": "Quarterly report", "role": "push button", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}}]))
+            h.look()
+            h.changed, h.front, opens = threading.Condition(), EDITOR, []
+
+            def step(*_, h=h, opens=opens):
+                opens.append(1)
+                self.b.events.put({"t": "desk", "focus": CHAT, "windows": [EDITOR, CHAT]})
+                self.until(lambda: h.desk["focus"] is CHAT)
+
+            h.click = h.key = step
+            self.say(said)
+            self.until(lambda: h.did)
+            self.assertEqual((h.did, opens), ([(2, "hello")], [1]), said)
+
+    def test_a_window_that_was_there_before_did_not_come_by_itself(self):
+        """Typing into the orb takes the keyboard away from it for a moment."""
+        h = self.b.hands
+        h.changed, h.front = threading.Condition(), EDITOR
+        self.b.opened, self.b.last = -1e9, 1
+        self.b.do(lambda: time.sleep(0.4))
+        self.until(lambda: self.b.busy)
+        self.b.events.put({"t": "user"})
+        self.b.events.put({"t": "desk", "focus": CHAT, "windows": [EDITOR, CHAT]})
+        self.b.events.put({"t": "desk", "focus": None, "windows": [EDITOR, CHAT]})
+        self.b.events.put({"t": "text", "text": "type hello"})
+        self.b.events.put({"t": "desk", "focus": CHAT, "windows": [EDITOR, CHAT]})
+        self.until(lambda: h.did)
+        self.assertEqual(h.did, [(2, "hello")])
+
     def test_dictation_goes_into_the_page_that_an_order_opens_late(self):
         h, desk = self.b.hands, lambda win: self.b.events.put({"t": "desk", "focus": win, "windows": [EDITOR, CHAT]})
         h.changed, h.front, h.url = threading.Condition(), EDITOR, lambda _: None

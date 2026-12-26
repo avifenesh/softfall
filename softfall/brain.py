@@ -162,6 +162,7 @@ class Brain:
         self.typed = False  # whether the last step was typing
         self.board, self.late = threading.Lock(), ""  # who writes beside the orb, and what waits until a hold is over
         self.touched = 0.0
+        self.last = None  # the window in front, or the one before while there is none
         self.came = None, 0.0  # the last window that came to the front without your hands, and when
         self.opened = time.monotonic()
         self.holding = False
@@ -674,7 +675,8 @@ class Brain:
             self.fresh.set()
             self.hands.look()
             was, win, (new, at) = self.hands.front, self.hands.look_now.win, self.came
-            strange = talk and talk.first and win and win["id"] == new and max(talk.first, self.touched) < at
+            # What a click or Return of its own opened a moment ago may belong to any app.
+            strange = talk and talk.first and win and win["id"] == new and max(talk.first, self.touched) < at and not -1 < at - self.hands.led < 1
             if not (strange and another(was, self.hands.desk) and not kin(was, win)):
                 self.hands.front = win
         return self.hands.look_now
@@ -1133,7 +1135,8 @@ class Brain:
             self.shell.send(t="level", v=e["v"])
         elif kind == "desk":
             was, now = self.hands.desk["focus"], time.monotonic()
-            if e["focus"] and (not was or was["id"] != e["focus"]["id"]):
+            if e["focus"] and self.last != e["focus"]["id"]:
+                self.last = e["focus"]["id"]
                 own = self.hands.awaited(e["focus"])
                 self.came = (None, 0.0) if own or now - self.touched < 1.5 else (e["focus"]["id"], now)
                 if own:
