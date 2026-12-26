@@ -71,25 +71,25 @@ MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your micro
 # Names of buttons in the other languages that the speech models know: what closes, what quits, what loses work or money, what sends.
 # A word that also means "end" or "output" counts only as the whole name.
 ABROAD = {
-    "German": ("schließen|schliessen", "beenden", "löschen|entfernen|verwerfen|überschreiben|nicht (?:speichern|sichern)|in den papierkorb|papierkorb leeren|kaufen|bezahlen|jetzt zahlen|bestellen", "senden|absenden|veröffentlichen"),
+    "German": ("schließen|schliessen", "beenden", "löschen|entfernen|verwerfen|überschreiben|nicht (?:speichern|sichern)|in den papierkorb|papierkorb (?:ent)?leeren|kaufen|bezahlen|jetzt zahlen|bestellen", "senden|absenden|veröffentlichen"),
     "French": ("fermer", "quitter", "supprimer|éliminer|effacer|écraser|retirer|ne pas enregistrer|(?:à|vers|dans) la corbeille|vider la corbeille|acheter|payer|^commander$|passer (?:la |ma )?commande", "envoyer|publier|soumettre"),
     "Spanish": ("cerrar", "salir", "eliminar|suprimir|borrar|quitar|sobrescribir|descartar|no guardar|a la papelera|vaciar (?:la )?papelera|comprar|pagar|(?:hacer|realizar) (?:el )?pedido", "enviar|publicar"),
     "Portuguese": ("fechar", "sair|encerrar", "eliminar|excluir|apagar|remover|sobrescrever|descartar|ignorar (?:as )?alterações|não (?:salvar|guardar)|(?:para|esvaziar) (?:a |o )?(?:lixeira|lixo)|comprar|pagar|finalizar compra", "enviar|publicar|submeter"),
     "Italian": ("chiudi|chiudere", "esci", "elimina|cancella|rimuovi|sovrascrivi|scarta|non salvare|nel cestino|cestina|svuota (?:il )?cestino|acquista|compra|paga", "invia|pubblica"),
-    "Dutch": ("sluiten|sluit", "afsluiten", "verwijderen|verwijder|wis|overschrijven|niet (?:opslaan|bewaren)|bewaar niet|maak wijzigingen ongedaan|(?:naar|in) (?:de )?prullen(?:bak|mand)|leeg (?:de )?prullen(?:bak|mand)|prullen(?:bak|mand) le(?:gen|digen)|kopen|koop|betalen|bestellen|afrekenen", "verzenden|versturen|verstuur|stuur|publiceren"),
-    "Polish": ("zamknij", "zakończ|wyjdź|^(?:wyjście|koniec)$", "usuń|skasuj|wymaż|nie (?:zapisuj|zachowuj)|odrzuć zmiany|do kosza|opróżnij kosz|kup|zapłać|zamów|zamawiam", "wyślij|opublikuj"),
+    "Dutch": ("sluiten|sluit", "afsluiten", "verwijderen|verwijder|wis|overschrijven|niet (?:opslaan|bewaren)|bewaar niet|maak wijzigingen ongedaan|(?:naar|in) (?:de )?prullen(?:bak|mand)|leeg (?:de )?prullen(?:bak|mand)|prullen(?:bak|mand) le(?:gen|digen)|kopen|koop|betalen|bestellen|afrekenen", "verzend(?:en)?|versturen|verstuur|stuur|publiceren"),
+    "Polish": ("zamknij", "zakończ|wyjdź|^(?:wyjście|koniec)$", "usuń|skasuj|wymaż|nie (?:zapisuj|zachowuj)|odrzuć zmiany|do kosza|opróżnij kosz|kup|zapłać|zamów|zamawiam", "wyślij|prześlij|opublikuj"),
     "Swedish": ("stäng(?! av)", "avsluta", "ta bort|radera|spara inte|(?:i|till|töm) papperskorg(?:en)?|köp|betala|beställ", "skicka|publicera"),
-    "Danish": ("luk", "afslut|^slut(?: \\w+)?$", "slet|fjern|gem ikke|annuller ændringer|(?:i|til|tøm) papirkurv(?:en)?|køb|betal|bestil", "udgiv|offentliggør"),
+    "Danish": ("luk", "afslut|^slut(?: \\w+)?$", "slet|fjern|gem ikke|annuller ændringer|(?:i|til|tøm) papirkurv(?:en)?|køb|betal|bestil", "udgiv|offentliggør|publicer"),
     "Finnish": ("sulje", "lopeta", "poista|älä tallenna|hylkää muutokset|roskakoriin|tyhjennä roskakori|osta|maksa", "lähetä|julkaise"),
     "Estonian": ("sulge|sulgemine", "välju|lõpeta", "kustuta|eemalda|ära salvesta|prügikasti|tühjenda prügikast|osta|maksa|telli", "saada|avalda"),
-    "Czech": ("zavřít", "ukončit|^konec$", "smazat|odstranit|vymazat|zahodit|neukládat|do koše|(?:vysypat|vyprázdnit) koš|koupit|zaplatit|objednat", "odeslat|poslat|publikovat|zveřejnit"),
+    "Czech": ("zavřít", "ukončit|^konec$", "smazat|odstranit|odebrat|vymazat|zahodit|neukládat|do koše|(?:vysypat|vyprázdnit) koš|koupit|zaplatit|objednat", "odeslat|poslat|publikovat|zveřejnit"),
     "Slovak": ("zavrieť|zatvoriť", "ukončiť|^koniec$", "odstrániť|vymazať|zmazať|zahodiť|neukladať|do koša|(?:vysypať|vyprázdniť) kôš|kúpiť|zaplatiť|objednať", "odoslať|poslať|publikovať|zverejniť"),
-    "Slovenian": ("zapri", "^izhod$|končaj", "izbriši|zbriši|odstrani|zavrzi|ne shrani|v (?:koš|smeti)|izprazni koš|kupi|plačaj|naroči", "pošlji|objavi"),
+    "Slovenian": ("zapri", "^izhod$|končaj", "izbriši(?:te)?|zbriši(?:te)?|odstrani(?:te)?|zavrzi|ne shrani|v (?:koš|smeti)|izprazni koš|kupi|plačaj|naroči", "pošlji|objavi"),
     "Croatian": ("zatvori", "izađi|^izlaz$|napusti", "izbriši|obriši|ukloni|odbaci promjene|nemoj spremiti|ne spremaj|u smeće|isprazni smeće|kupi|kupite|plati|naruči", "pošalji|šalji|objavi"),
     "Bulgarian": ("затвори|затваряне", "^изход$", "изтрий|изтриване|премахни|премахване|без запазване|в (?:кошчето|коша)|изпраз(?:ване на|ни) (?:кошчето|коша)|купи|плати|поръчай", "изпрати|изпращане|публикувай|публикуване"),
     "Romanian": ("[îi]nchide(?:[țţ]i)?", "^ie[șş]ire$|termină", "[șşs]terge(?:[țţ]i)?|elimin(?:ă|a[țţ]i)|suprim(?:ă|a[țţ]i)|nu salva(?:[țţ]i)?|abandona[țţ]i modificările|(?:la|în) (?:co[șş]ul de )?gunoi|mut(?:ă|a[țţ]i) .*în co[șş](?:ul)?|goli[țţ]i co[șş]ul|gole[șş]te co[șş]ul|cumpără|plăte[șş]te|comandă", "trimite|trimite[țţ]i|publică"),
-    "Hungarian": ("bezárása?|bezár", "kilépés", "törlése?|eltávolítása?|elvetése?|ne mentse|mentés (?:nélkül|mellőzése)|kukába|lomtárba|(?:kuka|lomtár) ürítése|vásárlása?|megveszem|megrendelem", "küldés|elküldés|közzététel"),
-    "Greek": ("κλε[ίι]σιμο", "^[έε]ξοδος$|τερματισμ[όο]ς", "διαγραφ[ήη]|κατ[άα]ργηση|αφα[ίι]ρεση|σβ[ήη]σιμο|απ[όο]ρριψη αλλαγ[ώω]ν|χωρ[ίι]ς αποθ[ήη]κευση|μην? (?:γ[ίι]νει αποθ[ήη]κευση|αποθηκευτε[ίι])|στον κ[άα]δο|στα απορρ[ίι]μ?ματα|αγορ[άα]|πληρωμ[ήη]|παραγγελ[ίι]α", "αποστολ[ήη]|δημοσ[ίι]ευση"),
+    "Hungarian": ("bezárása?|bezár", "kilépés", "törlése?|eltávolítása?|elvetése?|ne mentse|mentés (?:nélkül|mellőzése)|kukába|lomtárba|(?:kuka|lomtár) ürítése|(?:meg)?vásárlása?|megveszem|megrendelem", "küldés|elküldés|közzététel"),
+    "Greek": ("κλε[ίι]σιμο", "^[έε]ξοδος$|τερματισμ[όο]ς", "διαγραφ[ήη]|κατ[άα]ργηση|αφα[ίι]ρεση|σβ[ήη]σιμο|απ[όο]ρριψη αλλαγ[ώω]ν|χωρ[ίι]ς αποθ[ήη]κευση|μην? (?:γ[ίι]νει αποθ[ήη]κευση|αποθηκευτε[ίι])|στον κ[άα]δο|στα απορρ[ίι]μ?ματα|αγορ[άα]|πληρωμ[ήη]|παραγγελ[ίι]α", "αποστολ[ήη]|υποβολ[ήη]|δημοσ[ίι]ευση"),
     "Latvian": ("aizvērt", "iziet", "dzēst|noņemt|izņemt|nesaglabāt|(?:uz|iztukšot) atkritni|pirkt|maksāt|pasūtīt", "sūtīt|nosūtīt|publicēt"),
     "Lithuanian": ("uždaryti|užverti", "išeiti", "ištrinti|šalinti|pašalinti|neįrašyti|neišsaugoti|į šiukšli(?:adėžę|nę)|pirkti|mokėti|sumokėti|užsakyti", "siųsti|išsiųsti|skelbti|paskelbti"),
     "Maltese": ("agħlaq", "oħroġ", "ħassar|neħħi|ixtri|ħallas", "ibgħat|ippubblika"),
@@ -254,6 +254,11 @@ def sends(keys, app):
     return key == "d" and {"Super_L", "Shift_L"} <= mods and bool(MAIL.search(app))  # Mail on a Mac
 
 
+def copies(keys, app):
+    """In a terminal on Linux Ctrl+Shift+C is Copy. The oldest ones and those on a Mac take it for Ctrl+C."""
+    return "Shift_L" in keys and keys[-1].lower() == "c" and not MAC and not re.search(r"xterm|rxvt", app, re.IGNORECASE)
+
+
 def danger(kind, what, app="", words=""):
     """What an action needs first: "ask" for a yes, "wait" for a moment to cancel, or "" for nothing.
 
@@ -271,8 +276,8 @@ def danger(kind, what, app="", words=""):
         if closes(keys):
             tab = keys[-1].lower() == "w" and len(keys) == 2 and BROWSER.search(app) and "tab" in norm(words).split()
             return "" if tab else "ask"
-        if TERMINAL.search(app) and "Control_L" in keys and "Shift_L" not in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash"):
-            return "ask"  # ends what runs there. With Shift, c is Copy
+        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash") and not copies(keys, app):
+            return "ask"  # ends what runs there
         if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
             return "ask"
         return "wait" if sends(keys, app) else ""

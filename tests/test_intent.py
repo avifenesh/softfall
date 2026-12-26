@@ -1,8 +1,10 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+import intent
 from intent import ABROAD, APPS, CMD, POWER, WHERE_ONLY, YES, Act, Intent, World, danger, line_break, norm
 
 world = World(
@@ -160,8 +162,8 @@ class Streaming(unittest.TestCase):
                      "Papierkorb", "Corbeille", "Papelera", "Cestino", "Prullenbak", "Корзина", "Добавить в корзину", "Mode plein écran", "Vollbild beenden", "Выйти из полноэкранного режима", "Stäng av ljudet"):
             self.assertEqual(danger("click", what), "", what)  # cancel, save, and the folders for sent and deleted mail
         for what, need in (
-            ("Löschen", "ask"), ("In den Papierkorb verschieben", "ask"), ("Supprimer", "ask"), ("Eliminar", "ask"), ("Удалить", "ask"), ("מחק", "ask"), ("מחיקה", "ask"),
-            ("Senden", "wait"), ("Envoyer", "wait"), ("Enviar", "wait"), ("Отправить", "wait"), ("שלח", "wait"), ("שליחה", "wait"),
+            ("Löschen", "ask"), ("Papierkorb entleeren", "ask"), ("Odebrat", "ask"), ("Izbrišite", "ask"), ("Megvásárlás", "ask"), ("In den Papierkorb verschieben", "ask"), ("Supprimer", "ask"), ("Eliminar", "ask"), ("Удалить", "ask"), ("מחק", "ask"), ("מחיקה", "ask"),
+            ("Senden", "wait"), ("Publicer", "wait"), ("Verzend", "wait"), ("Prześlij", "wait"), ("Υποβολή", "wait"), ("Envoyer", "wait"), ("Enviar", "wait"), ("Отправить", "wait"), ("שלח", "wait"), ("שליחה", "wait"),
             # Closing, quitting and buying need a yes in every language too.
             ("Schließen", "ask"), ("Fermer la fenêtre", "ask"), ("Esci", "ask"), ("Nicht speichern", "ask"), ("Jetzt kaufen", "ask"), ("Comprar", "ask"), ("Оплатить", "ask"), ("סגור", "ask"),
             ("Verwijder", "ask"), ("Usuń", "ask"), ("Radera", "ask"), ("Slet", "ask"), ("Poista", "ask"), ("Kustuta", "ask"), ("Smazat", "ask"), ("Odstrániť", "ask"), ("Izbriši", "ask"), ("Изтриване", "ask"),
@@ -217,8 +219,12 @@ class Streaming(unittest.TestCase):
                     "Терминал", "Термінал", "Terminál", "Terminale", "Pääte", "Τερματικό", "המסוף", "Consola", "Konzole", "Консоль"):
             self.assertEqual(treated(app), ("wait", "ask", "wait", ("Control_L", "j")), app)
 
-        for app in ("kitty", "Konsole"):
-            self.assertEqual(danger("key", "Control_L+Shift_L+c", app), "", app)  # Copy
+        for app in ("kitty", "Konsole", "Terminal"):
+            for on_mac, need in ((False, ""), (True, "ask")):  # Copy on Linux, where a Mac has Command+C
+                with mock.patch.object(intent, "MAC", on_mac):
+                    self.assertEqual(danger("key", "Control_L+Shift_L+c", app), need, app)
+            self.assertEqual([danger("key", f"Control_L+Shift_L+{k}", app) for k in "dz"], ["ask", "ask"], app)
+        self.assertEqual(danger("key", "Control_L+Shift_L+c", "XTerm"), "ask")
 
     def test_every_chat_and_mail_app_holds_what_sends(self):
         for app in ("Google Chrome", "TextEdit", "Thunderbird", "Microsoft Outlook", "Evolution", "Geary"):
