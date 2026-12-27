@@ -474,6 +474,27 @@ class Words(unittest.TestCase):
         self.b.events.put({"t": "text", "text": "copy all of this for me"})
         self.until(lambda: len(self.b.hands.did) == 2)
 
+    def test_select_all_that_a_terminal_cannot_do_is_said_and_not_done(self):
+        said = []
+        self.b.shell.send = lambda **m: said.append(m["text"]) if m["t"] == "say" else said.append("tick") if m["t"] == "tick" else None
+        for on_mac, app, words, keys, sent in (
+            (True, "kitty", "Select all.", "cmd+a", False), (True, "WezTerm", "בחר הכל", "cmd+a", False), (True, "kitty", "Press command a for me in there", "cmd+a", True),
+            (True, "Terminal", "Select all.", "cmd+a", True), (True, "Ghostty", "Select all.", "cmd+a", True), (True, "TextEdit", "Select all.", "cmd+a", True),
+            (False, "kitty", "Select all.", "ctrl+a", False), (False, "Konsole", "Wähle alles aus", "ctrl+a", False), (False, "kitty", "תבחר הכל", "ctrl+a", False), (False, "kitty", "Highlight the whole text", "ctrl+a", False), (False, "kitty", "Go to the start of the line", "ctrl+a", True),
+            (False, "Warp", "Select all.", "ctrl+a", True), (False, "Editor", "Select all.", "ctrl+a", True),
+        ):
+            with self.subTest(app=app, words=words, mac=on_mac), mock.patch.multiple(intent, MAC=on_mac, CMD="Super_L" if on_mac else "Control_L"), mock.patch.object(brain, "MAC", on_mac):
+                self.b.hands.desk = {"focus": {**EDITOR, "app": app}, "windows": []}
+                self.b.hands.look()
+                self.b.hands.front = self.b.hands.desk["focus"]
+                self.b.hands.did.clear(), said.clear(), self.asked.clear()
+                self.answers = [[json.dumps({"do": "key", "keys": keys}), '{"do":"done"}']]
+                self.b.events.put({"t": "text", "text": words})
+                self.until(lambda: self.asked and not self.b.busy and self.b.jobs.empty())
+                self.assertEqual(len(self.b.hands.did), sent)
+                self.assertEqual(f"{'Cmd' if on_mac else 'Ctrl'}+A doesn’t select all in {app}." in said, not sent, said)
+                self.assertEqual("tick" in said, sent)
+
     def test_thats_all_does_not_throw_a_request_away(self):
         closed = []
 

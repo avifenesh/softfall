@@ -44,6 +44,7 @@ from intent import (
     danger,
     norm,
     refuses,
+    selects_nothing,
 )
 from models import Trouble
 from planner import Planner, Talk, describe
@@ -526,6 +527,9 @@ class Brain:
         if kind not in ("open", "url", "window"):
             stays(self.hands.front, self.hands.desk)
         app = focus.get("app") or "this app"
+        if kind == "key" and selects_nothing(what.split("+"), app, talk.text):
+            self.say(f"{line.removeprefix('Pressing ')} doesn’t select all in {app}.")
+            raise Stopped("Failed: nothing was selected.")  # what else was asked for needs the selection
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
         # Enter on a button is a click on it, whatever the key is called.
         if kind == "key" and need != "ask" and what.split("+")[-1] in ("Return", "space") and (on := self.focused()):

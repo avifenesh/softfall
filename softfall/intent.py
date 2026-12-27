@@ -259,6 +259,25 @@ def copies(keys, app):
     return "Shift_L" in keys and keys[-1].lower() == "c" and not MAC and not re.search(r"xterm|rxvt", app, re.IGNORECASE)
 
 
+# These three have no such command on a Mac, so Cmd+A is lost there. Terminal, iTerm2, Ghostty and the others select with it.
+NO_SELECT = re.compile(r"kitty|alacritty|wezterm", re.IGNORECASE)
+SELECT_ALL = re.compile(
+    r"(?=.*\b(?:select|highlight|sélectionn|selecci|selecion|selezion|selecteer|selecteaz|(?:aus)?wähl|markier|marker|välj|zaznacz|valitse|vyb[er]|izberi|označi|odaberi|jelöl|kijelöl|επ[ιί]λ|выдел|выбер|виділ|ת?בחרי?|לבחור|ת?סמ(?:ן|ני)|לסמן))"
+    r".*\b(?:all|everything|whole|entire|alles?|tout|todo|tudo|tutto|wszystko|allt|alt|kaikki|všechno|vše|všetko|vse|sve|tot|mindent|όλα|вс[её]|усе|הכו?ל)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def selects_nothing(keys, app, words):
+    """Is this "select all" in a terminal that takes the keys for something else, or for nothing? Whoever names the keys gets them."""
+    if tuple(keys) != (CMD, "a") or not TERMINAL.search(app) or re.search(r"\b(?:cmd|command|ctrl|control)[ +-]+a\b", words, re.IGNORECASE):
+        return False
+    if MAC:
+        return bool(NO_SELECT.search(app))
+    # On Linux Ctrl+A goes to the start of the line, or is the prefix of tmux or screen. Only Warp selects with it.
+    return bool(SELECT_ALL.search(words)) and not re.search(r"warp", app, re.IGNORECASE)
+
+
 def danger(kind, what, app="", words=""):
     """What an action needs first: "ask" for a yes, "wait" for a moment to cancel, or "" for nothing.
 
