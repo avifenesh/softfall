@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 app=build/Softfall.app
-PINNED_COMPUTER_USE_MAC=1e45c3817b8273ea2c6e3ca558b7ef8ac8aa8690
+PINNED_COMPUTER_USE_MAC=fde4016f56aa098a90157e4f191cf05b949b8913
 if [ "${RELEASE:-0}" = "1" ] && [ -n "${COMPUTER_USE_MAC:-}" ]; then
   echo "RELEASE=1 refuses COMPUTER_USE_MAC overrides; unset COMPUTER_USE_MAC to build the pinned commit $PINNED_COMPUTER_USE_MAC." >&2
   exit 1

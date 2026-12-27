@@ -132,10 +132,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           missing=0
           for name in Softfall-mac-arm64.dmg Softfall-mac-arm64.dmg.sha256 Softfall-mac-arm64.zip Softfall-mac-arm64.zip.sha256; do
-            if ! printf '%s\n' "$assets" | grep -qx "$name"; then
+            if ! printf '%s\n' "$assets" | grep -Fxq "$name"; then
               missing=1
               break
             fi
@@ -206,13 +206,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
-          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-            dist/Softfall-mac-arm64.dmg \
-            dist/Softfall-mac-arm64.dmg.sha256 \
-            dist/Softfall-mac-arm64.zip \
-            dist/Softfall-mac-arm64.zip.sha256
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          has_asset() { grep -Fxq "$1" <<< "$assets"; }
+          stage=$(mktemp -d "$RUNNER_TEMP/softfall-upload.XXXXXX")
+          for name in Softfall-mac-arm64.dmg Softfall-mac-arm64.zip; do
+            if has_asset "$name"; then
+              if has_asset "$name.sha256"; then continue; fi
+              # Signing a new build changes its bytes. Hash the published copy.
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$name" -O "$stage/$name"
+            else
+              cp "dist/$name" "$stage/$name"
+            fi
+            (cd "$stage" && shasum -a 256 "$name" > "$name.sha256")
+            if has_asset "$name.sha256"; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$name.sha256" -O "$stage/published"
+              cmp "$stage/published" "$stage/$name.sha256" || { echo "Published checksum differs for $name" >&2; exit 1; }
+            fi
+            if ! has_asset "$name"; then
+              gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$stage/$name"
+            fi
+            if ! has_asset "$name.sha256"; then
+              gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$stage/$name.sha256"
+            fi
+          done
       - name: Clean up signing material
         if: always() && steps.check.outputs.skip != 'true'
         env:

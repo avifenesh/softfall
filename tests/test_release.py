@@ -1,5 +1,6 @@
 """What npm, cargo and the packages carry is what the folder holds, under one version."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from pathlib import Path
@@ -114,6 +116,55 @@ class Release(unittest.TestCase):
         self.assertIn('git rev-parse "refs/tags/v$version^{commit}"', publish_yml)
         for expected in ("pypi:", "crates:", "npm:", "mac:", "Softfall-mac-arm64.dmg", "Softfall-mac-arm64.zip", "sha256", "cargo publish", "npm publish", "gh-action-pypi-publish"):
             self.assertIn(expected, publish_yml)
+
+    def test_resume_partial_mac_upload(self):
+        publish = (root / ".github/workflows/publish.yml").read_text()
+        step = publish.split("- name: Attach macOS artifacts", 1)[1].split("- name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |", 1)[1])
+        # Reject duplicate uploads and serve the already-published bytes on download.
+        fake = """
+        gh() {
+            case "$2" in
+              view) ls -1 "$REMOTE" ;;
+              download) cp "$REMOTE/$7" "$9" ;;
+              upload)
+                shift 5
+                for file in "$@"; do
+                    dest="$REMOTE/$(basename "$file")"
+                    [ ! -e "$dest" ] || { echo "duplicate $dest" >&2; return 1; }
+                    cp "$file" "$dest"
+                done ;;
+              *) return 2 ;;
+            esac
+        }
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = Path(tmp, "remote")
+            remote.mkdir()
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            zip_name, dmg_name = ("Softfall-mac-arm64." + ext for ext in ("zip", "dmg"))
+            (remote / zip_name).write_bytes(b"already published")
+            for name in (zip_name, dmg_name):
+                (dist / name).write_bytes(b"new build")
+                digest = hashlib.sha256(b"new build").hexdigest()
+                (dist / (name + ".sha256")).write_text(f"{digest}  {name}\n")
+            env = dict(os.environ, REMOTE=str(remote), GITHUB_REPOSITORY="test/repo", TAG="v1", RUNNER_TEMP=tmp)
+            for _ in range(2):
+                got = subprocess.run(["bash", "-eu", "-c", fake + script], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertEqual((remote / zip_name).read_bytes(), b"already published")
+            self.assertEqual((remote / dmg_name).read_bytes(), b"new build")
+            for name in (zip_name, dmg_name):
+                digest = hashlib.sha256((remote / name).read_bytes()).hexdigest()
+                self.assertEqual((remote / (name + ".sha256")).read_text(), f"{digest}  {name}\n")
+
+            # A checksum without its matching binary must not be paired with a different build.
+            (remote / zip_name).unlink()
+            got = subprocess.run(["bash", "-eu", "-c", fake + script], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertNotEqual(got.returncode, 0)
+            self.assertIn("Published checksum differs", got.stderr)
+            self.assertFalse((remote / zip_name).exists())
 
     def test_direct_voice_venv_launchers(self):
         spec = importlib.util.spec_from_file_location("softfall_pip_launch", root / "launch/pip.py")
