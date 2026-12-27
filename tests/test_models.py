@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -689,6 +690,30 @@ class Processes(Base):
     def test_a_missing_helper_is_named(self):
         with self.assertRaisesRegex(models.Trouble, "computer-use-none is missing"):
             computer.Computer("/nowhere/computer-use-none")
+
+    def test_an_agent_is_found_where_its_installer_puts_it(self):
+        home = Path(self.dir.name)
+        places = {"stand-in-claude": ".local/bin", "stand-in-opencode": ".opencode/bin", "stand-in-bun": ".bun/bin", "stand-in-pi": ".pi/agent/bin"}
+
+        def put(folder, name):
+            at = home / folder / name
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.touch(mode=0o755)
+            return str(at)
+
+        def found():  # as a desktop starts it, with only the folders of the session
+            code = "import json, os, shutil, sys, settings; print(json.dumps([[shutil.which(x) for x in sys.argv[1:]], os.environ['PATH'].split(':')]))"
+            env = {"HOME": str(home), "PATH": f"{home}/session:/usr/bin:/bin", "PYTHONPATH": str(Path(settings.__file__).parent), "PYTHONDONTWRITEBYTECODE": "1"}
+            return json.loads(subprocess.run([sys.executable, "-c", code, *places], env=env, check=True, capture_output=True, text=True, timeout=30).stdout)
+
+        want = [put(folder, name) for name, folder in places.items()]
+        got, path = found()
+        self.assertEqual(got, want)
+        if settings.MAC:
+            self.assertIn("/usr/local/bin", path)  # npm's programs, with Node.js from nodejs.org
+        # What the session finds by itself is not taken from one of the added folders.
+        mine = [put("session", name) for name in list(places)[1:]]
+        self.assertEqual(found()[0], [want[0], *mine])
 
 
 if __name__ == "__main__":

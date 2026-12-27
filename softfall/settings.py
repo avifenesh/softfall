@@ -48,8 +48,11 @@ memory = people.with_name("memory.txt")  # what the person asked it to remember,
 welcome = people.with_name("welcome")  # how often it has said hello, or "done"
 
 MAC = sys.platform == "darwin"
-# A desktop starts programs without the shell's own folders, and that is where the agents often are.
-os.environ["PATH"] = ":".join(dict.fromkeys([f"{Path.home()}/.local/bin", *["/opt/homebrew/bin"] * MAC, *os.environ.get("PATH", "/usr/bin:/bin").split(":")]))
+# A desktop starts programs without the shell's own folders, and that is where the agents often are. The installers of OpenCode, Bun
+# and Pi have folders of their own, and Node.js puts npm's programs in /usr/local/bin on a Mac. Those come last: what is found without them stays.
+os.environ["PATH"] = ":".join(dict.fromkeys([
+    f"{Path.home()}/.local/bin", *["/opt/homebrew/bin"] * MAC, *os.environ.get("PATH", "/usr/bin:/bin").split(":"),
+    *(f"{Path.home()}/{x}/bin" for x in (".opencode", ".bun", ".pi/agent")), *["/usr/local/bin"] * MAC]))
 
 # An empty model means a quick one of that account.
 DEFAULTS = {
