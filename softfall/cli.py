@@ -355,7 +355,7 @@ def keys(app):
     kind = shortcut.desktop()
     if not kind or doctor.desktop() == "GNOME" or shortcut.there():
         return
-    start = "softfall" if packaged else f'/usr/bin/python3 "{app}/softfall/cli.py"'
+    start = command(app)
     spot = None if kind == "kde" else shortcut.place(start)
     if spot and not spot[0].exists():
         return  # the desktop runs on a default config, which a new file would replace
@@ -372,7 +372,8 @@ def keys(app):
 
 
 def command(app):
-    return "softfall" if shutil.which("softfall") else f"/usr/bin/python3 {app}/softfall/cli.py"
+    """What the desktop can start. It may not search the folder where this command is, unless a package brought it."""
+    return "softfall" if packaged else f'/usr/bin/python3 "{app}/softfall/cli.py"'
 
 
 # ---- the rest

@@ -177,6 +177,12 @@ class Setup(unittest.TestCase):
             again.greet()
             self.assertEqual(len(told), count)
 
+    def test_the_command_for_a_shortcut_is_one_the_desktop_finds(self):
+        with mock.patch.object(cli.shutil, "which", lambda name: f"/home/dana/.bun/bin/{name}"):
+            self.assertEqual(cli.command(Path("/home/dana/app")), '/usr/bin/python3 "/home/dana/app/softfall/cli.py"')
+            with mock.patch.object(cli, "packaged", True):
+                self.assertEqual(cli.command(Path("/usr/share/softfall")), "softfall")
+
     def test_another_agent_that_is_there_is_named(self):
         with mock.patch.object(doctor.shutil, "which", lambda name: "/bin/codex" if name == "codex" else None):
             with mock.patch.object(cli.models, "servers", list), mock.patch.object(cli.models, "signed_in", lambda name: True):

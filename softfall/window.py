@@ -1008,7 +1008,7 @@ class Window(Adw.ApplicationWindow):
         self.row(page, "Place", "It rests beside your pointer, or at a fixed place on your screen" if follows else "This desktop does not tell where the pointer is. Beside the pointer means the top here", self.place())
         self.row(page, "Say what it is doing", "A short line beside the orb, such as “Scrolling down”", self.switch("orb.captions"))
         if "GNOME" not in os.getenv("XDG_CURRENT_DESKTOP", ""):
-            command = label(shutil.which("softfall") and "softfall" or str(here / "overlay.py"), "fix")
+            command = label("softfall" if here.is_relative_to("/usr/share") else f'/usr/bin/python3 "{here}/overlay.py"', "fix")  # as in cli.command
             command.set_selectable(True)
             self.row(page, "Shortcut", "Give this command a key in your desktop’s own settings. It opens and closes the orb", command)
             return
