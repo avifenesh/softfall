@@ -1,5 +1,6 @@
 """The settings window. It edits settings.toml, and an open orb follows at once."""
 
+import contextlib
 import json
 import math
 import os
@@ -138,6 +139,9 @@ class Window(Adw.ApplicationWindow):
         except settings.Wrong as err:
             self.conf, wrong = settings.DEFAULTS, str(err)
         self.servers = None  # not looked for yet
+        self.mic_list, self._mic_checking, self._mic_proc, self._mic_timer, self._mic_closed = None, False, None, 0, False
+        self.connect("close-request", self._stop_mic_watch)
+        self.connect("destroy", self._stop_mic_watch)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=140, hexpand=True)
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["rail"], width_request=208)
         orb = Gtk.DrawingArea(content_width=58, content_height=58, halign=Gtk.Align.START, margin_start=4)
@@ -188,6 +192,8 @@ class Window(Adw.ApplicationWindow):
         self.stack.set_visible_child_name(key)
         if key == "checkup":
             self.check()
+        elif key == "voice":
+            self.refresh_mics()
 
     # ---- pieces
 
@@ -251,7 +257,8 @@ class Window(Adw.ApplicationWindow):
         focus = Gtk.EventControllerFocus()
         focus.connect("leave", keep)
         out.add_controller(focus)
-        self.connect("close-request", lambda _: out.get_root() and keep() or False)
+        hid = self.connect("close-request", lambda _: out.get_root() and keep() or False)
+        out.connect("destroy", lambda *_: self.disconnect(hid) if self.handler_is_connected(hid) else None)
         return out
 
     def scale(self, name, low, high, step, unit="", none=""):
@@ -276,11 +283,21 @@ class Window(Adw.ApplicationWindow):
 
         def keep():
             wait.clear()
+            if not out.get_root():
+                return GLib.SOURCE_REMOVE
             v = round(out.get_value(), 2)
             self.save(name, int(v) if v.is_integer() else v)
             return GLib.SOURCE_REMOVE
 
-        self.connect("close-request", lambda _: wait and keep() or False)
+        hid = self.connect("close-request", lambda _: wait and out.get_root() and keep() or False)
+
+        def cleanup(*_):
+            if wait:
+                GLib.source_remove(wait.pop())
+            if self.handler_is_connected(hid):
+                self.disconnect(hid)
+
+        out.connect("destroy", cleanup)
 
         def moved(_):
             tell()
@@ -387,6 +404,7 @@ class Window(Adw.ApplicationWindow):
         if self.is_active():
             background(doctor.loggedout, self.loggedout)
             self.inuse()
+            self.refresh_mics()
 
     def servers_found(self, found):
         """Say on the tile what runs here, once that is known."""
@@ -435,8 +453,20 @@ class Window(Adw.ApplicationWindow):
             if use == "harness":
                 self.row(box, "Command", "What starts the agent in ACP mode", self.entry("decider.command", "qwen --acp", shlex.split, shlex.join))
             if "url" in conf:
-                self.row(box, "Address", "One that answers at /systemone, such as llama-server" if use == "systemone" else "Empty means the one set for that model above", self.entry("decider.url", conf["url"]))
-                self.secret(box, lambda: decide.chosen(self.conf)[1])
+                aside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+                def keys(aside=aside):
+                    while child := aside.get_first_child():
+                        aside.remove(child)
+                    self.secret(aside, lambda: decide.chosen(self.conf)[1])
+
+                def save_url(name, value, keys=keys):
+                    self.save(name, value)
+                    keys()
+
+                self.row(box, "Address", "One that answers at /systemone, such as llama-server" if use == "systemone" else "Empty means the one set for that model above", self.entry("decider.url", conf["url"], write=save_url))
+                box.append(aside)
+                keys()
             hint = conf["model"] or ("The one it serves" if use == "systemone" else "The one it has loaded" if use == "local" else "Its own quick model")
             self.row(box, "Model", "The smaller the better", self.entry("decider.model", hint, width=250) if use == "systemone" else self.pick("decider.model", hint, self.small))
             if settings.EFFORTS[use]:
@@ -604,8 +634,30 @@ class Window(Adw.ApplicationWindow):
             get.set_visible(bool(now["page"]) and not there)
             get.set_uri(now["page"] or "https://")
 
-        def again(ok=True):
-            keep.set_label("Save" if ok is True else "Not saved")
+        reset_id = [0]
+
+        def restore_label():
+            reset_id[0] = 0
+            keep.set_label("Save")
+            keep.remove_css_class("main")
+            return GLib.SOURCE_REMOVE
+
+        def again(ok=True, saved=False):
+            if reset_id[0]:
+                GLib.source_remove(reset_id[0])
+                reset_id[0] = 0
+            if saved:
+                if ok is True:
+                    keep.set_label("Saved")
+                    keep.add_css_class("main")
+                    reset_id[0] = GLib.timeout_add(2000, restore_label)
+                else:
+                    keep.set_label("Not saved")
+                    keep.remove_css_class("main")
+                    reset_id[0] = GLib.timeout_add(3000, restore_label)
+            else:
+                keep.set_label("Save" if ok is True else "Not saved")
+                keep.remove_css_class("main")
             background(lambda: settings.about_key(conf()), show)
             then()
 
@@ -613,7 +665,7 @@ class Window(Adw.ApplicationWindow):
             text = secret.get_text().strip()
             if text:
                 secret.set_text("")
-                background(lambda: settings.save_key(conf(), text), again)
+                background(lambda: settings.save_key(conf(), text), lambda ok: again(ok, saved=True))
 
         keep.connect("clicked", store)
         secret.connect("activate", store)
@@ -664,26 +716,34 @@ class Window(Adw.ApplicationWindow):
         pop = Gtk.Popover(child=box, has_arrow=False)
         found.set_filter_func(lambda r: search.get_text().lower() in r.get_child().get_label().lower())
         search.connect("search-changed", lambda _: found.invalidate_filter())
+        gen = [0]
 
         def chosen(_, row):
             entry.set_text(row.get_child().get_label())
             self.save(name, entry.get_text())
             pop.popdown()
 
-        def show(names):
-            if isinstance(names, Exception) or not names:
-                note.set_label(str(names) if names else "It lists no models. Type the name instead.")
+        def show(mine, got):
+            if mine != gen[0]:
+                return
+            while row := found.get_first_child():
+                found.remove(row)
+            if isinstance(got, Exception) or not got:
+                note.set_label(str(got) if got else "It lists no models. Type the name instead.")
+                note.set_visible(True)
                 return
             note.set_visible(False)
-            for name in names:
-                found.append(Gtk.Label(label=name, xalign=0))
+            for item in got:
+                found.append(Gtk.Label(label=item, xalign=0))
 
         def load(_):
+            gen[0] += 1
+            mine = gen[0]
             while row := found.get_first_child():
                 found.remove(row)
             note.set_label("Loading…")
             note.set_visible(True)
-            background(lambda: names(conf()), show)
+            background(lambda: names(conf()), lambda got, mine=mine: show(mine, got))
 
         found.connect("row-activated", chosen)
         pop.connect("map", load)
@@ -700,7 +760,10 @@ class Window(Adw.ApplicationWindow):
         page.append(self.speech)
         self.hear(page)
         self.speaker(self.conf["speech"]["use"])
-        self.row(page, "Microphone", "", self.choice("voice.microphone", [("", "System default"), *doctor.microphones()]))
+        self.mic_box = Gtk.Box()
+        self.build_mics(doctor.microphones())
+        self.row(page, "Microphone", "", self.mic_box)
+        self.watch_mics()
         page.append(label("Who and when", "group"))
         self.row(page, "Answer to", "Softfall drops everything else before a model sees it, except right after a request", self.choice("voice.attention", [("smart", "Requests"), ("name", "“Softfall …” only"), ("all", "Every word")]))
         self.people = Gtk.Box(spacing=8)
@@ -715,6 +778,118 @@ class Window(Adw.ApplicationWindow):
         fine = self.fold(page)
         self.row(fine, "How alike a voice must sound", "From 0 to 1. Higher keeps more strangers out and may miss you", self.scale("voice.match", 0.1, 0.6, 0.01))
         self.row(fine, "Processor threads", "For speech recognition on this computer", self.scale("voice.threads", 1, 16, 1))
+
+    def build_mics(self, found):
+        """Rebuild the microphone dropdown only when connected devices change."""
+        if not isinstance(found, list) or found == self.mic_list:
+            return
+        self.mic_list = list(found)
+        while child := self.mic_box.get_first_child():
+            self.mic_box.remove(child)
+        now = self.value("voice.microphone")
+        options = [("", "System default"), *found]
+        if now and now not in [v for v, _ in options]:
+            options.append((now, "Disconnected microphone"))
+        dd = self.choice("voice.microphone", options)
+        dd.update_property([Gtk.AccessibleProperty.LABEL], ["Microphone"])
+        self.mic_box.append(dd)
+
+    def refresh_mics(self):
+        if self._mic_closed or self._mic_checking or not hasattr(self, "mic_box"):
+            return
+        self._mic_checking = True
+
+        def done(out):
+            self._mic_checking = False
+            if not self._mic_closed and isinstance(out, list):
+                self.build_mics(out)
+
+        background(doctor.microphones, done)
+
+    def watch_mics(self):
+        """Watch PipeWire/PulseAudio source plug/unplug events so the microphone menu updates live."""
+        if shutil.which("pactl"):
+            def monitor():
+                pending = [0]
+
+                def trigger():
+                    pending[0] = 0
+                    self.refresh_mics()
+                    return GLib.SOURCE_REMOVE
+
+                def bump():
+                    if pending[0]:
+                        GLib.source_remove(pending[0])
+                    pending[0] = GLib.timeout_add(300, trigger)
+                    return GLib.SOURCE_REMOVE
+
+                proc = None
+                try:
+                    if self._mic_closed:
+                        return
+                    proc = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                    if self._mic_closed:
+                        return
+                    self._mic_proc = proc
+                    for line in proc.stdout:
+                        if self._mic_closed:
+                            break
+                        low = line.lower()
+                        if ("source" in low or "card" in low) and any(k in low for k in ("new", "remove", "change")):
+                            GLib.idle_add(bump)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    if self._mic_proc is proc:
+                        self._mic_proc = None
+                    if proc is not None:
+                        if proc.poll() is None:
+                            with contextlib.suppress(OSError):
+                                proc.terminate()
+                        try:
+                            proc.wait(timeout=1)
+                        except Exception:
+                            with contextlib.suppress(OSError):
+                                proc.kill()
+                            with contextlib.suppress(Exception):
+                                proc.wait(timeout=1)
+                        if proc.stdout:
+                            with contextlib.suppress(OSError, ValueError):
+                                proc.stdout.close()
+
+            threading.Thread(target=monitor, daemon=True).start()
+        else:
+            def poll():
+                if self._mic_closed:
+                    self._mic_timer = 0
+                    return GLib.SOURCE_REMOVE
+                if self.is_active() and self.stack.get_visible_child_name() == "voice":
+                    self.refresh_mics()
+                return GLib.SOURCE_CONTINUE
+
+            self._mic_timer = GLib.timeout_add_seconds(3, poll)
+
+    def _stop_mic_watch(self, *_):
+        self._mic_closed = True
+        if self._mic_timer:
+            GLib.source_remove(self._mic_timer)
+            self._mic_timer = 0
+        proc, self._mic_proc = self._mic_proc, None
+        if proc is not None:
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=1)
+            if proc.stdout:
+                with contextlib.suppress(OSError, ValueError):
+                    proc.stdout.close()
+        return False
 
     def speaks(self, key):
         if key != self.conf["speech"]["use"]:
@@ -947,6 +1122,7 @@ class Window(Adw.ApplicationWindow):
                 return
             settings.reset()
             app = self.get_application()
+            self._stop_mic_watch()
             self.destroy()
             Window(app).present()
 
@@ -982,22 +1158,32 @@ class Window(Adw.ApplicationWindow):
 
     def lights(self):
         """Its colors as they move on screen, with what each one says."""
-        line = Gtk.Box(css_classes=["panel"], homogeneous=True)
+        grid = Gtk.Grid(css_classes=["panel"], column_homogeneous=True, row_spacing=14)
         moves = Gtk.Settings.get_default().get_property("gtk-enable-animations")
-        for state, name, more in (("listening", "Listening", {}), ("listening", "Hearing you", {"loud": 1}), ("thinking", "Thinking", {}), ("listening", "Acting", {"sharp": 1.0}), ("done", "Done", {}), ("hold", "Waits for you", {})):
+        states = (
+            ("listening", "Listening", {}), ("listening", "Hearing you", {"loud": 1}), ("thinking", "Thinking", {}),
+            ("listening", "Acting", {"sharp": 1.0}), ("done", "Done", {}), ("hold", "Waits for you", {}),
+            ("listening", "Watching", {"turn": True}), ("paused", "Paused", {}), ("muted", "Muted", {"slash": True}),
+        )
+        for i, (state, name, more) in enumerate(states):
             def draw(_, cr, w, h, state=state, more=more):
-                t = time.monotonic() % 1000 if moves else 0
+                t = time.monotonic() % 1000 if moves and not more.get("slash") else 0
                 loud = 0.35 + 0.3 * math.sin(t * 5) * math.sin(t * 1.3) if "loud" in more else 0
-                drop.paint(cr, w / 2 - 7 * more.get("sharp", 0), h / 2 - 10 * more.get("sharp", 0), 13, drop.colors(state), level=loud, sharp=more.get("sharp", 0.0), t=t)
+                turn = (-math.pi / 2 if not moves else t * 1.4) if more.get("turn") else None
+                drop.paint(
+                    cr, w / 2 - 7 * more.get("sharp", 0), h / 2 - 10 * more.get("sharp", 0), 13,
+                    drop.colors(state), level=loud, sharp=more.get("sharp", 0.0), t=t, turn=turn, slash=bool(more.get("slash")),
+                )
 
-            face = Gtk.DrawingArea(content_width=70, content_height=64)
+            face = Gtk.DrawingArea(content_width=70, content_height=60)
             face.set_draw_func(draw)
-            face.add_tick_callback(lambda w, _: w.queue_draw() or GLib.SOURCE_CONTINUE)
+            if not more.get("slash"):
+                face.add_tick_callback(lambda w, _: w.queue_draw() or GLib.SOURCE_CONTINUE)
             one = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             one.append(face)
             one.append(Gtk.Label(label=name, css_classes=["state"]))
-            line.append(one)
-        return line
+            grid.attach(one, i % 3, i // 3, 1, 1)
+        return grid
 
     def look(self, page):
         page.append(label("Orb", "title"))

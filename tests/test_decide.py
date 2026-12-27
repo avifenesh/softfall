@@ -124,6 +124,43 @@ class Asking(unittest.TestCase):
 
         self.assertTrue(self.decider(slow)[0].ask("x", lambda: None, longest=0.05))
 
+    def test_sf24_stopped_reconnects_cleanly_without_leaking_open_turn(self):
+        from hands import Stopped
+
+        closed, reconnected, said = [], [], []
+
+        class StubModel(models.Model):
+            def __init__(self):
+                super().__init__("claude", {}, "")
+
+            def send(self, message, picture):
+                pass
+
+            def piece(self, alive):
+                alive()
+                return ""
+
+            def close(self):
+                closed.append(self.open_turn)
+                self.open_turn = False
+
+        out = decide.Decider(SimpleNamespace(conf=conf(), log=lambda *_, **__: None, say=said.append))
+        model = StubModel()
+        out.model = model
+
+        def reconnect():
+            reconnected.append(1)
+            if out.model:
+                out.model.close()
+                out.model = None
+
+        out.connect = reconnect
+        with self.assertRaises(Stopped):
+            out.ask("WAIT FOR: done", lambda: (_ for _ in ()).throw(Stopped()))
+        self.assertEqual(reconnected, [1])
+        self.assertEqual(closed, [True])  # open_turn was True when interrupted and closed cleanly
+        self.assertEqual(said, [])  # Stopped is not reported as a broken model
+
 
 class Speech(unittest.TestCase):
     def test_what_was_held_is_not_told_to_the_planner_later(self):
@@ -188,7 +225,7 @@ class Speech(unittest.TestCase):
         jobs = []
         out.__dict__.update(watches=[], glancing=False, yielded=False, turn=0, deaf=False, carry="", keep=0, heard="", whose=None, asked=asked, wanted="", short=False, clear_now=False, stray=False, awaits=False, hears=True, shell=SimpleNamespace(send=lambda **_: None), spoke=0.0, shown="", showing=False, board=threading.Lock(), hush=0.0, took=-1e9, lost=("", 0.0), busy=False, holding=False, jobs=queue.Queue(), intent=Intent(), talk=Talk(), muted=False, vouched=(0, False))
         out.conf, out.acted = conf(), time.monotonic() - ago
-        out.unfinished, out.do, out.note = (lambda *_: False), (lambda job, talk: jobs.append(talk)), (lambda *_: None)
+        out.unfinished, out.do, out.note = (lambda *_, **__: False), (lambda job, talk: jobs.append(talk)), (lambda *_: None)
         out.hear(text, True, who)
         return jobs
 

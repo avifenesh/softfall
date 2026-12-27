@@ -58,6 +58,61 @@ class Service(unittest.TestCase):
         self.assertIn("multipart/form-data; boundary=", headers["Content-Type"])
         for part in (b'name="model"\r\n\r\nears\r\n', b'name="language"\r\n\r\nen\r\n', b'filename="speech.wav"', b"\r\n\r\nRIFF a recording\r\n--"):
             self.assertIn(part, body)
+        self.assertNotIn(b'name="prompt"', body)
+
+    def test_hints_are_passed_and_bounded_for_transcriptions(self):
+        # 50 terms exceeds both 32-term and 240-char limits
+        many_hints = ["Softfall", "pytest", "softfall", "SpeechAnalyzer\n", *[f"LongIdentifierName{i:03d}" for i in range(50)]]
+        formatted = speech.format_hints(many_hints)
+        terms = [t.strip() for t in formatted.split(",") if t.strip()]
+        self.assertLessEqual(len(terms), 32)
+        self.assertLessEqual(len(formatted), 240)
+        self.assertNotIn("\n", formatted)
+        self.assertEqual(terms[:3], ["Softfall", "pytest", "SpeechAnalyzer"])
+
+        # Short-term list strictly enforces <=32 terms even when total chars < 240
+        short_many = [f"t{i}" for i in range(60)]
+        formatted_short = speech.format_hints(short_many)
+        self.assertEqual(len(formatted_short.split(", ")), 32)
+        self.assertLessEqual(len(formatted_short), 240)
+
+        # OpenAI / Groq / Mistral compatible /audio/transcriptions receives bounded prompt via reread & transcribe
+        with mock.patch.object(settings, "found_key", lambda _: ("not-a-real-key", "keyring")):
+            reader = speech.Reader(conf(use="openai", url=self.url, model="whisper-large-v3-turbo", language="en"))
+            try:
+                got1 = reader.reread(SOUND, lambda: None, hints=many_hints)
+                got2 = reader.transcribe(SOUND, lambda: None, hints=["Softfall", "pytest"])
+            finally:
+                reader.close()
+            got3 = speech.transcribe(conf(use="openai", url=self.url, model="voxtral-mini-transcribe-3-1"), SOUND, hints=["Softfall", "Omer"])
+        self.assertEqual((got1, got2, got3), ("Write to Dana.", "Write to Dana.", "Write to Dana."))
+        self.assertEqual(len(self.got), 3)
+        self.assertIn(f'name="prompt"\r\n\r\n{formatted}\r\n'.encode(), self.got[0][2])
+        self.assertIn(b'name="prompt"\r\n\r\nSoftfall, pytest\r\n', self.got[1][2])
+        self.assertIn(b'name="prompt"\r\n\r\nSoftfall, Omer\r\n', self.got[2][2])
+
+    def test_agent_audio_rereads_receive_bounded_hints(self):
+        seen_messages = []
+        fake_agent = mock.Mock(up=lambda: True)
+
+        def fake_ask(message, alive, audio):
+            seen_messages.append(message)
+            yield "Run pytest on Softfall."
+
+        fake_agent.ask.side_effect = fake_ask
+        reader = speech.Reader(conf(use="codex", model="audio-model", language="en"))
+        many_hints = ["Softfall", "pytest", *[f"ExtraSymbol{i:03d}" for i in range(50)]]
+        with mock.patch.object(speech, "make", return_value=fake_agent):
+            out1 = reader.reread(SOUND, lambda: None, hints=many_hints)
+            out2 = reader.transcribe(SOUND, lambda: None, hints=None)
+            reader.close()
+        self.assertEqual((out1, out2), ("Run pytest on Softfall.", "Run pytest on Softfall."))
+        self.assertIn("Possible terms on screen: ", seen_messages[0])
+        hint_part = seen_messages[0].split("Possible terms on screen: ", 1)[1].rstrip(".")
+        self.assertLessEqual(len(hint_part), 240)
+        self.assertLessEqual(len(hint_part.split(", ")), 32)
+        self.assertIn("Softfall", hint_part)
+        self.assertNotIn("Possible terms on screen:", seen_messages[1])
 
     def test_what_is_wrong_is_said(self):
         with self.assertRaisesRegex(Trouble, "No speech model is chosen"):
@@ -279,14 +334,25 @@ class Reading(test_brain.Words):
                 self.until(lambda: self.asked)
                 self.assertIn("Dana", self.asked[0])
 
-    def test_typing_or_a_new_setting_does_not_lose_a_sentence(self):
-        for then in (lambda: self.b.events.put({"t": "text", "text": "Explain what this page is about."}), self.b.drop):
-            self.asked.clear()
-            self.sent.clear()
-            self.busy_with_a_reading()
-            then()
-            self.until(lambda: "Friday" in " ".join(self.asked))
-            self.hold.set()
+    def test_typing_or_drop_discards_pending_unread_sentence(self):
+        # Typed override discards the pending unread spoken sentence and runs the typed request.
+        self.asked.clear()
+        self.sent.clear()
+        self.busy_with_a_reading()
+        self.b.events.put({"t": "text", "text": "Explain what this page is about."})
+        self.until(lambda: "Explain" in " ".join(self.asked))
+        self.hold.set()
+        time.sleep(0.15)
+        self.assertNotIn("Friday", " ".join(self.asked))
+
+        # drop() discards pending unread speech rather than executing it.
+        self.asked.clear()
+        self.sent.clear()
+        self.busy_with_a_reading()
+        self.b.drop()
+        self.hold.set()
+        time.sleep(0.15)
+        self.assertEqual(self.asked, [])
 
 
 class Found(unittest.TestCase):
@@ -359,6 +425,108 @@ class Found(unittest.TestCase):
         self.assertEqual((got["planner"], got["behavior"]["safe_word"]), ("claude", "marmalade"))
         with self.assertRaises(settings.Wrong):
             settings.check("planner", "claude", "auto")
+
+
+class ReaderLifecycle(unittest.TestCase):
+    """Closing a Reader synchronizes with in-flight make() and read()."""
+
+    def test_close_sets_closed_and_blocks_future_use(self):
+        made = mock.Mock(up=lambda: True)
+        with mock.patch.object(speech, "make", return_value=made) as factory:
+            reader = speech.Reader(conf(use="openai", model="ears"))
+            with reader.lock:  # re-entrant with Brain.reading()'s lock usage
+                reader.ready()
+            self.assertIs(reader.model, made)
+            reader.close()
+            self.assertTrue(reader.closed)
+            self.assertIsNone(reader.model)
+            made.close.assert_called_once()
+            with self.assertRaises(Trouble):
+                reader.ready()
+            with self.assertRaises(Trouble):
+                reader.read(SOUND, lambda: None)
+            self.assertEqual(factory.call_count, 1)
+
+    def test_close_during_inflight_make_cleans_up_immediately(self):
+        in_make, release, made = threading.Event(), threading.Event(), mock.Mock(up=lambda: True)
+
+        def slow_make(_):
+            in_make.set()
+            release.wait(5)
+            return made
+
+        reader = speech.Reader(conf(use="openai", model="ears"))
+        errors = []
+        with mock.patch.object(speech, "make", side_effect=slow_make):
+            def run_read():
+                try:
+                    reader.read(SOUND, lambda: None)
+                except Exception as err:
+                    errors.append(err)
+
+            t_read = threading.Thread(target=run_read)
+            t_read.start()
+            self.assertTrue(in_make.wait(5))
+            t_close = threading.Thread(target=reader.close)
+            t_close.start()
+            end = time.monotonic() + 2
+            while not reader.closed and time.monotonic() < end:
+                time.sleep(0.005)
+            self.assertTrue(reader.closed)
+            release.set()
+            t_read.join(5)
+            t_close.join(5)
+        self.assertFalse(t_read.is_alive())
+        self.assertFalse(t_close.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], Trouble)
+        made.close.assert_called_once()
+        self.assertIsNone(reader.model)
+
+    def test_close_waits_for_inflight_read_without_attribute_error(self):
+        in_ask, release = threading.Event(), threading.Event()
+        made = mock.Mock(up=lambda: True)
+
+        def slow_ask(*_):
+            in_ask.set()
+            release.wait(5)
+            yield "hello world"
+
+        made.ask.side_effect = slow_ask
+        reader = speech.Reader(conf(use="openai", model="ears"))
+        out = []
+        with mock.patch.object(speech, "make", return_value=made):
+            t_read = threading.Thread(target=lambda: out.append(reader.read(SOUND, lambda: None)))
+            t_read.start()
+            self.assertTrue(in_ask.wait(5))
+            t_close = threading.Thread(target=reader.close)
+            t_close.start()
+            time.sleep(0.05)
+            # While ask() is running under reader.lock, close() must not null reader.model.
+            self.assertIs(reader.model, made)
+            release.set()
+            t_read.join(5)
+            t_close.join(5)
+        self.assertEqual(out, ["hello world"])
+        self.assertTrue(reader.closed)
+        self.assertIsNone(reader.model)
+        made.close.assert_called_once()
+
+    def test_failed_read_drops_model_without_permanently_closing_reader(self):
+        first = mock.Mock(up=lambda: True)
+        first.ask.side_effect = Trouble("timeout")
+        second = mock.Mock(up=lambda: True)
+        second.ask.return_value = iter(["recovered"])
+        reader = speech.Reader(conf(use="openai", model="ears"))
+        with mock.patch.object(speech, "make", side_effect=[first, second]):
+            with self.assertRaisesRegex(Trouble, "timeout"):
+                reader.read(SOUND, lambda: None)
+            self.assertFalse(reader.closed)
+            self.assertIsNone(reader.model)
+            first.close.assert_called_once()
+            self.assertEqual(reader.read(SOUND, lambda: None), "recovered")
+            reader.close()
+            second.close.assert_called_once()
 
 
 class Explained(unittest.TestCase):

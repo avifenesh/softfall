@@ -1,8 +1,10 @@
 """Settings, keys, both API shapes and what may run before the sentence ends, against stand-ins."""
 
+import gc
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,6 +153,19 @@ class Apis(Base):
         with self.assertRaisesRegex(models.Trouble, "https"):
             self.ask(m)
 
+    def test_uppercase_https_allows_key(self):
+        m = self.model("openai")
+        m.conf["url"] = "HTTPS://api.openai.com/v1"
+        self.assertEqual(m.headers()["Authorization"], "Bearer not-a-real-key")
+        m.conf["url"] = "HTTP://api.openai.com/v1"
+        with self.assertRaisesRegex(models.Trouble, "https"):
+            m.headers()
+        seen = []
+        with unittest.mock.patch.object(models, "look", side_effect=lambda url, secret="": seen.append((url, secret)) or {"name": "A", "url": url, "model": "m", "locked": False, "models": ["m"]}):
+            models.serving({**settings.DEFAULTS["local"], "url": "HTTPS://example.com/v1", "model": "m"}, "tok")
+            models.serving({**settings.DEFAULTS["local"], "url": "HTTP://example.com/v1", "model": "m"}, "tok")
+        self.assertEqual(seen, [("HTTPS://example.com/v1", "tok"), ("HTTP://example.com/v1", "")])
+
 
 class File(Base):
     def test_a_comment_behind_a_value_stays(self):
@@ -256,6 +272,71 @@ class File(Base):
         settings.reset()
         self.assertEqual(settings.load(), settings.DEFAULTS)
         self.assertIn("pi", settings.path.with_suffix(".toml.old").read_text())
+
+    def test_punctuation_only_safe_word_is_rejected(self):
+        for bad in ("!!!", "...", "   ", "---", "'''", "+++", "___", ",.?!"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(settings.Wrong, "safe word"):
+                settings.save("behavior.safe_word", bad)
+            settings.path.write_text(f'[behavior]\nsafe_word = {json.dumps(bad)}\n')
+            with self.subTest(load=bad), self.assertRaisesRegex(settings.Wrong, "safe word"):
+                settings.load()
+        settings.path.write_text('[behavior]\nsafe_word = "שלום"\n')
+        self.assertEqual(settings.load()["behavior"]["safe_word"], "שלום")
+
+    def test_found_key_requires_zero_exit(self):
+        bad_cmd = [sys.executable, "-c", "print('login expired'); raise SystemExit(1)"]
+        ok_cmd = [sys.executable, "-c", "print('secret-token')"]
+        conf = {**settings.DEFAULTS["openai"], "key_cmd": bad_cmd}
+        self.assertEqual(settings.found_key(conf), ("", "key_cmd"))
+        self.assertEqual(settings.key(conf), "")
+        self.assertEqual(settings.found_key({**conf, "key_cmd": ok_cmd}), ("secret-token", "key_cmd"))
+        # Keyring CLI non-zero exit with stdout must not be treated as a key.
+        fake = subprocess.CompletedProcess(["security"], 1, stdout="err: item not found\n", stderr="")
+        with unittest.mock.patch("subprocess.run", return_value=fake), unittest.mock.patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("OPENAI_API_KEY", None)
+            self.assertEqual(settings.found_key(settings.DEFAULTS["openai"]), ("", ""))
+
+    def test_address_and_save_key_reject_unsafe_hosts(self):
+        for bad in ('https://x"-a"y/v1', "https://x'y/v1", r"https://x\y/v1", "https://a b/v1", "https://a\nb/v1", "https://a\x00b/v1"):
+            with self.subTest(bad=bad):
+                self.assertFalse(settings.address(bad))
+                with unittest.mock.patch("subprocess.run") as run:
+                    for mac in (True, False):
+                        with unittest.mock.patch.object(settings, "MAC", mac):
+                            self.assertFalse(settings.save_key({"url": bad}, "tok"))
+                    run.assert_not_called()
+        for ok in ("HTTPS://api.openai.com/v1", "https://api.openai.com/v1", "http://[::1]:8080/v1"):
+            self.assertTrue(settings.address(ok), ok)
+        with unittest.mock.patch.object(settings, "MAC", True), unittest.mock.patch("subprocess.run") as run:
+            self.assertFalse(settings.save_key({"url": "https://api.openai.com/v1"}, "tok\x00bad"))
+            run.assert_not_called()
+
+    def test_save_replaces_subtables_and_dotted_keys(self):
+        settings.path.write_text(
+            '[local]\nmodel = "x"\n\n[local.extra]\ntemperature = 0\n\n'
+            '[local.extra.chat_template_kwargs]\nenable_thinking = false\n\n'
+            '# How it listens.\n[voice]\npause = 0.4\n'
+        )
+        settings.save("local.extra", {"temperature": 0.5})
+        got = settings.load()
+        self.assertEqual(got["local"]["extra"], {"temperature": 0.5})
+        self.assertEqual((got["local"]["model"], got["voice"]["pause"]), ("x", 0.4))
+        self.assertIn("# How it listens.", settings.path.read_text())
+
+        # Subtable without an explicit parent [local] header.
+        settings.path.write_text('[local.extra]\ntemperature = 0\n')
+        settings.save("local.extra", {"temperature": 0.2})
+        self.assertEqual(settings.load()["local"]["extra"], {"temperature": 0.2})
+
+        # Dotted keys inside [openai] and settings.move() over [openai.extra].
+        settings.path.write_text('[openai]\nurl = "https://api.openai.com/v1"\nextra.temperature = 0\nextra.top_p = 0.9\n')
+        settings.save("openai.extra", {"temperature": 0.3})
+        self.assertEqual(settings.load()["openai"]["extra"], {"temperature": 0.3})
+
+        settings.path.write_text('[openai]\nurl = "https://api.openai.com/v1"\n\n[openai.extra]\ntemperature = 0\n')
+        settings.move("openai", settings.APIS["Groq"])
+        got = settings.load()
+        self.assertEqual((got["openai"]["url"], got["openai"]["extra"]), (settings.APIS["Groq"], {}))
 
 
 class Early(unittest.TestCase):
@@ -616,14 +697,19 @@ class Processes(Base):
             raise Stop
 
         c = computer.Computer(*self.program(self.HELPER))
-        self.addCleanup(c.proc.kill)
+        self.addCleanup(c.close)
         c.alive = alive
         began = time.monotonic()
         c.call("type_text", text="a part")
         self.assertGreater(time.monotonic() - began, 0.35)  # it waited for the part to end
+        proc = c.proc
         with self.assertRaises(Stop):
             c.call("type_text", text="stuck")
-        self.assertIsNotNone(c.proc.wait(1))
+        self.assertIsNone(c.proc)
+        self.assertFalse(c.ready)
+        self.assertIsNotNone(proc.returncode)
+        self.assertTrue(proc.stdin.closed)
+        self.assertTrue(proc.stdout.closed)
         self.assertLess(time.monotonic() - began, 5)
 
     def test_a_long_text_goes_in_parts(self):
@@ -638,17 +724,39 @@ class Processes(Base):
         return [sys.executable, str(path)]
 
     def test_an_agent_is_ready_early_and_leaves_nothing_behind(self):
-        model = models.connect({"planner": "harness", "harness": {"command": self.program(self.AGENT), "model": "", "effort": ""}}, "rules")
-        model.warming.join(5)
-        child = int("".join(model.ask("hello", lambda: None)))
-        self.assertTrue(model.up())
-        model.close()
-        end = time.monotonic() + 3
-        while time.monotonic() < end and self.runs(child):
-            time.sleep(0.02)
-        self.assertFalse(self.runs(child))
-        model.proc.wait()
-        self.assertFalse(model.up())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            model = models.connect({"planner": "harness", "harness": {"command": self.program(self.AGENT), "model": "", "effort": ""}}, "rules")
+            model.warming.join(5)
+            child = int("".join(model.ask("hello", lambda: None)))
+            self.assertTrue(model.up())
+            model.close()
+            self.assertIsNotNone(model.proc.returncode)
+            self.assertTrue(model.proc.stdin.closed)
+            self.assertTrue(model.proc.stdout.closed)
+            end = time.monotonic() + 3
+            while time.monotonic() < end and self.runs(child):
+                time.sleep(0.02)
+            self.assertFalse(self.runs(child))
+            self.assertFalse(model.up())
+            model.close()  # idempotent
+            del model
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+
+    def test_program_close_fallback_sigkill_on_wait_timeout(self):
+        p = object.__new__(models.Program)
+        p._closed = False
+        p._listener = None
+        proc = unittest.mock.Mock(pid=999999, stdin=unittest.mock.Mock(), stdout=unittest.mock.Mock())
+        proc.wait.side_effect = [subprocess.TimeoutExpired("x", 1), -9]
+        p.proc = proc
+        with unittest.mock.patch("os.killpg"):
+            p.close()
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.wait.call_count, 2)
+        proc.stdin.close.assert_called_once()
+        proc.stdout.close.assert_called_once()
 
     @staticmethod
     def runs(pid):
@@ -664,20 +772,32 @@ class Processes(Base):
             return False
 
     def test_the_desktop_helper_is_replaced(self):
-        c = computer.Computer(*self.program(self.HELPER))
-        first = c.call("x")["pid"]
-        with self.assertRaises(models.Trouble):
-            c.call("die")
-        second = c.call("x")["pid"]
-        c.LONGEST = 0.2
-        with self.assertRaisesRegex(models.Trouble, "does not answer"):
-            c.call("hang")
-        c.LONGEST = 5
-        self.assertEqual(len({first, second, c.call("x")["pid"]}), 3)
-        c.proc.kill()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            c = computer.Computer(*self.program(self.HELPER))
+            try:
+                first = c.call("x")["pid"]
+                with self.assertRaises(models.Trouble):
+                    c.call("die")
+                self.assertIsNone(c.proc)
+                self.assertFalse(c.ready)
+                second = c.call("x")["pid"]
+                c.LONGEST = 0.2
+                with self.assertRaisesRegex(models.Trouble, "does not answer"):
+                    c.call("hang")
+                self.assertIsNone(c.proc)
+                self.assertFalse(c.ready)
+                c.LONGEST = 5
+                self.assertEqual(len({first, second, c.call("x")["pid"]}), 3)
+            finally:
+                c.close()
+            del c
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
     def test_a_stop_does_not_wait_for_the_helper(self):
         c = computer.Computer(*self.program(self.HELPER))
+        self.addCleanup(c.close)
 
         def stopped():
             raise models.Trouble("stopped")
@@ -685,7 +805,73 @@ class Processes(Base):
         c.alive = stopped
         with self.assertRaisesRegex(models.Trouble, "stopped"):
             c.call("hang")
-        c.proc.kill()
+
+    def test_interrupted_initialize_tears_down_and_recovers(self):
+        strict_helper = """
+            import json, os, sys, time
+            initialized = False
+            for line in sys.stdin:
+                m = json.loads(line)
+                method = m.get("method")
+                if method == "initialize":
+                    time.sleep(0.15)
+                    print(json.dumps({"id": m["id"], "result": {"capabilities": {}}}), flush=True)
+                elif method == "notifications/initialized":
+                    initialized = True
+                elif "id" in m:
+                    if not initialized:
+                        print(json.dumps({"id": m["id"], "error": {"code": -32002, "message": "not initialized"}}), flush=True)
+                    else:
+                        print(json.dumps({"id": m["id"], "result": {"structuredContent": {"pid": os.getpid()}}}), flush=True)
+        """
+
+        class Stop(Exception):
+            pass
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            c = computer.Computer(*self.program(strict_helper))
+            try:
+                self.assertTrue(c.ready)
+                c.close()
+                self.assertFalse(c.ready)
+                self.assertIsNone(c.proc)
+                c.alive = lambda: (_ for _ in ()).throw(Stop())
+                with self.assertRaises(Stop):
+                    c.call("ping")
+                self.assertFalse(c.ready)
+                self.assertIsNone(c.proc)
+                c.alive = lambda: None
+                got = c.call("ping")
+                self.assertTrue(c.ready)
+                self.assertIn("pid", got)
+            finally:
+                c.close()
+            del c
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+
+    def test_jsonrpc_error_message_is_preserved(self):
+        err_helper = """
+            import json, sys
+            for line in sys.stdin:
+                m = json.loads(line)
+                name = (m.get("params") or {}).get("name")
+                if m.get("method") == "initialize":
+                    print(json.dumps({"id": m["id"], "result": {"capabilities": {}}}), flush=True)
+                elif name == "rpc_err":
+                    print(json.dumps({"id": m["id"], "error": {"code": -32602, "message": "invalid coordinates"}}), flush=True)
+                elif name == "tool_err":
+                    print(json.dumps({"id": m["id"], "result": {"isError": True, "content": [{"type": "text", "text": "password field"}]}}), flush=True)
+        """
+        c = computer.Computer(*self.program(err_helper))
+        self.addCleanup(c.close)
+        with self.assertRaises(computer.Refused) as rpc_err:
+            c.call("rpc_err")
+        self.assertEqual(rpc_err.exception.why, "invalid coordinates")
+        with self.assertRaises(computer.Refused) as tool_err:
+            c.call("tool_err")
+        self.assertEqual(tool_err.exception.why, "password field")
 
     def test_a_missing_helper_is_named(self):
         with self.assertRaisesRegex(models.Trouble, "computer-use-none is missing"):
@@ -714,6 +900,336 @@ class Processes(Base):
         # What the session finds by itself is not taken from one of the added folders.
         mine = [put("session", name) for name in list(places)[1:]]
         self.assertEqual(found()[0], [want[0], *mine])
+
+
+class HttpResilience(Base):
+    """Persistent HTTP keep-alive, reconnect on stale socket, multi-line SSE, 200 JSON errors, and cancel-aware retries."""
+
+    def setUp(self):
+        super().setUp()
+        models._http_pool.close_all()
+        self.addCleanup(models._http_pool.close_all)
+        os.environ["SOFTFALL_TEST_KEY"] = "not-a-real-key"
+
+    def _start_server(self, handler_cls):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def _openai(self, port, base="/v1"):
+        conf = {**settings.load(), "planner": "openai"}
+        conf["openai"] = {**conf["openai"], "url": f"http://127.0.0.1:{port}{base}", "key_env": "SOFTFALL_TEST_KEY", "model": "some"}
+        return models.connect(conf, "rules")
+
+    def test_keep_alive_reuses_connection_and_reconnects_on_drop(self):
+        peers = []
+        drop_next = [False]
+
+        class KeepAliveHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(n)
+                peers.append(self.client_address)
+                if drop_next[0]:
+                    drop_next[0] = False
+                    self.close_connection = True
+                    return  # drops socket abruptly without sending status line -> RemoteDisconnected
+                body = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = self._start_server(KeepAliveHandler)
+        m = self._openai(server.server_port)
+        self.assertEqual("".join(m.ask("one", lambda: None)), "ok")
+        self.assertEqual("".join(m.ask("two", lambda: None)), "ok")
+        # Both sequential requests reused the exact same TCP connection (same client peer port).
+        self.assertEqual(len(peers), 2)
+        self.assertEqual(peers[0], peers[1])
+
+        # Now server drops the pooled keep-alive socket; Http reconnects transparently and succeeds.
+        drop_next[0] = True
+        self.assertEqual("".join(m.ask("three", lambda: None)), "ok")
+        self.assertEqual(len(peers), 4)
+        self.assertEqual(peers[2], peers[0])  # attempted reuse of pooled socket first
+        self.assertNotEqual(peers[3], peers[0])  # reconnected on fresh socket
+
+    def test_multiline_sse_and_non_sse_200_json_errors(self):
+        mode = ["multiline"]
+
+        class SseHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if mode[0] == "multiline":
+                    body = (
+                        b": keepalive ping\r\n"
+                        b"event: delta\r\n"
+                        b'data: {"choices":[{"delta":\r\n'
+                        b'data: {"content":"hello "}}]}\r\n'
+                        b"\r\n"
+                        b'data: {"choices":[{"delta":{"content":"world"},"finish_reason":"stop"}]}\r\n'
+                        b"\r\n"
+                    )
+                    ctype = "text/event-stream"
+                elif mode[0] == "json_ctype_error":
+                    body = json.dumps({"error": {"message": "upstream overloaded"}}).encode()
+                    ctype = "application/json"
+                elif mode[0] == "raw_json_error":
+                    body = json.dumps({"error": {"message": "silent gateway failure"}}).encode()
+                    ctype = "text/event-stream"
+                else:
+                    body = b'data: {"choices":[{"delta":{"content":"a"}}]}\ndata: {"choices":[{"delta":{"content":"b"}}]}\ndata: [DONE]\n'
+                    ctype = "text/event-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = self._start_server(SseHandler)
+        m = self._openai(server.server_port)
+        self.assertEqual("".join(m.ask("hi", lambda: None)), "hello world")
+
+        mode[0] = "adjacent"
+        self.assertEqual("".join(m.ask("hi", lambda: None)), "ab")
+
+        mode[0] = "json_ctype_error"
+        with self.assertRaisesRegex(models.Trouble, "upstream overloaded"):
+            list(m.ask("hi", lambda: None))
+
+        mode[0] = "raw_json_error"
+        with self.assertRaisesRegex(models.Trouble, "silent gateway failure"):
+            list(m.ask("hi", lambda: None))
+
+    def test_retries_transient_statuses_and_respects_cancel(self):
+        statuses = []
+        calls = [0]
+
+        class FlakyHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                calls[0] += 1
+                code = statuses.pop(0) if statuses else 200
+                if code != 200:
+                    body = b"temporarily busy"
+                    self.send_response(code)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = b'data: {"choices":[{"delta":{"content":"recovered"}}]}\n\ndata: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = self._start_server(FlakyHandler)
+        m = self._openai(server.server_port)
+
+        # Succeeds after 2 transient failures (429, 503) -> 3 total attempts.
+        statuses[:] = [429, 503]
+        calls[0] = 0
+        with unittest.mock.patch.object(models.Http, "RETRY_DELAYS", (0.02, 0.04)):
+            self.assertEqual("".join(m.ask("hi", lambda: None)), "recovered")
+        self.assertEqual(calls[0], 3)
+
+        # Exhausts max 2 retries (3 total attempts) on persistent 529 and raises Trouble.
+        statuses[:] = [529, 529, 529, 200]
+        calls[0] = 0
+        with unittest.mock.patch.object(models.Http, "RETRY_DELAYS", (0.02, 0.04)):
+            with self.assertRaisesRegex(models.Trouble, "529"):
+                list(m.ask("hi", lambda: None))
+        self.assertEqual(calls[0], 3)
+
+        # Cancel-aware via alive(): stops during retry backoff without issuing retry 2.
+        class Cancelled(Exception):
+            pass
+
+        statuses[:] = [503, 503, 200]
+        calls[0] = 0
+        cancel_at = time.monotonic() + 0.05
+
+        def alive():
+            if time.monotonic() >= cancel_at:
+                raise Cancelled()
+
+        began = time.monotonic()
+        with unittest.mock.patch.object(models.Http, "RETRY_DELAYS", (0.5, 1.0)):
+            with self.assertRaises(Cancelled):
+                list(m.ask("hi", alive))
+        self.assertLess(time.monotonic() - began, 0.4)
+        self.assertEqual(calls[0], 1)
+
+
+class Ipv6Discovery(Base):
+    """Local server discovery probes both 127.0.0.1 and ::1."""
+
+    def setUp(self):
+        super().setUp()
+        keep = dict(models.PORTS)
+        self.addCleanup(lambda: (models.PORTS.clear(), models.PORTS.update(keep)))
+        models.PORTS.clear()
+
+    def test_discovers_ipv6_only_local_server(self):
+        class V6Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "qwen-v6", "owned_by": "vllm"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        class IPv6HTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        try:
+            server = IPv6HTTPServer(("::1", 0), V6Handler)
+        except OSError:
+            self.skipTest("IPv6 loopback unavailable")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        models.PORTS[server.server_port] = "A server"
+        found = models.servers()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["name"], "vLLM")
+        self.assertEqual(found[0]["model"], "qwen-v6")
+        self.assertIn("[::1]", found[0]["url"])
+
+
+class PoolTests(unittest.TestCase):
+    """ModelPool 1-deep background pre-warming, non-blocking discard, failure safety, and clean shutdown."""
+
+    def test_prewarms_and_hands_off_immediately_with_background_replacement(self):
+        created = []
+        warmed = []
+        closed = []
+
+        class FakeModel:
+            def __init__(self, idx):
+                self.idx = idx
+                self.is_up = True
+
+            def warm(self):
+                warmed.append(self.idx)
+
+            def up(self):
+                return self.is_up
+
+            def close(self):
+                closed.append(self.idx)
+                self.is_up = False
+
+        def factory():
+            idx = len(created) + 1
+            m = FakeModel(idx)
+            created.append(m)
+            return m
+
+        pool = models.ModelPool(factory)
+        self.addCleanup(pool.close)
+        # Wait for initial background pre-warm to finish.
+        end = time.monotonic() + 2.0
+        while not warmed and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(warmed, [1])
+
+        m1 = pool.acquire()
+        self.assertEqual(m1.idx, 1)
+        # Replacement #2 is scheduled in background immediately.
+        end = time.monotonic() + 2.0
+        while len(warmed) < 2 and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(warmed, [1, 2])
+
+        # discard() closes m1 asynchronously without blocking caller.
+        close_started = threading.Event()
+        release_close = threading.Event()
+
+        def slow_close():
+            close_started.set()
+            release_close.wait(2.0)
+            closed.append(m1.idx)
+
+        m1.close = slow_close
+        began = time.monotonic()
+        pool.discard(m1)
+        self.assertLess(time.monotonic() - began, 0.1)
+        self.assertTrue(close_started.wait(1.0))
+        release_close.set()
+
+        # acquire() grabs pre-warmed #2 and schedules #3.
+        m2 = pool.acquire()
+        self.assertEqual(m2.idx, 2)
+        end = time.monotonic() + 2.0
+        while len(warmed) < 3 and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(warmed, [1, 2, 3])
+
+        # close() shuts down standby #3 and waits for discards cleanly.
+        pool.close()
+        self.assertIn(1, closed)
+        self.assertIn(3, closed)
+        pool.close()  # idempotent
+        with self.assertRaises(models.Trouble):
+            pool.acquire()
+
+    def test_calls_start_when_warm_is_absent_and_recovers_from_factory_failure(self):
+        started = []
+        fail = [True]
+
+        class StartOnly:
+            def start(self):
+                started.append(1)
+
+            def close(self):
+                pass
+
+        def factory():
+            if fail[0]:
+                raise models.Trouble("temporary outage")
+            return StartOnly()
+
+        pool = models.ModelPool(factory)
+        self.addCleanup(pool.close)
+        # Background pre-warm failed safely without crashing.
+        end = time.monotonic() + 1.0
+        while pool._warming and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertFalse(pool._warming)
+        with self.assertRaisesRegex(models.Trouble, "temporary outage"):
+            pool.acquire()
+
+        # Once factory recovers, acquire() succeeds and calls start().
+        fail[0] = False
+        m = pool.acquire()
+        self.assertIsInstance(m, StartOnly)
+        self.assertGreaterEqual(len(started), 1)
+        pool.close()
 
 
 if __name__ == "__main__":

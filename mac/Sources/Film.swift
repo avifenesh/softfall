@@ -3,19 +3,44 @@ import ScreenCaptureKit
 import SwiftUI
 
 /// Tests only: with SOFTFALL_FILM set to a file, the session is filmed from open to close. SOFTFALL_FILM_BOX is "x,y,w,h".
-final class Film: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
-    private var stream: SCStream?, out: SCRecordingOutput?
+final class Film {
+    private var stopper: (() -> Void)?
 
     static func wanted() -> Film? {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["SOFTFALL_FILM"] else { return nil }
+        guard #available(macOS 15.0, *) else {
+            NSLog("Softfall film: recording requires macOS 15.0 or newer.")
+            return nil
+        }
         let film = Film(), box = (env["SOFTFALL_FILM_BOX"] ?? "").split(separator: ",").compactMap { Double($0) }
-        Task { do { try await film.start(path, box) } catch { NSLog("Softfall film: \(error)") } }
+        let recorder = FilmRecorder()
+        film.stopper = { recorder.stop() }
+        Task { do { try await recorder.start(path, box) } catch { NSLog("Softfall film: \(error)") } }
         return film
     }
 
-    private func start(_ path: String, _ box: [Double]) async throws {
+    func stop() {
+        stopper?()
+        stopper = nil
+    }
+}
+
+@available(macOS 15.0, *)
+private final class FilmRecorder: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
+    private let lock = NSLock()
+    private var stopped = false, stream: SCStream?, out: SCRecordingOutput?
+
+    private var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func start(_ path: String, _ box: [Double]) async throws {
+        guard !isStopped else { return }
         let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard !isStopped else { return }
         guard let screen = all.displays.first(where: { $0.frame.origin == .zero }) ?? all.displays.first else { return }
         let r = box.count == 4 ? CGRect(x: box[0], y: box[1], width: box[2], height: box[3]) : CGRect(origin: .zero, size: screen.frame.size)
         let filter = SCContentFilter(display: screen, excludingWindows: []), conf = SCStreamConfiguration()
@@ -29,8 +54,19 @@ final class Film: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
         how.outputFileType = .mp4
         let s = SCStream(filter: filter, configuration: conf, delegate: self), o = SCRecordingOutput(configuration: how, delegate: self)
         try s.addRecordingOutput(o)
+        guard !isStopped else { return }
         try await s.startCapture()
-        (stream, out) = (s, o)
+        let shouldStop: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if stopped { return true }
+            stream = s
+            out = o
+            return false
+        }()
+        if shouldStop {
+            try? await s.stopCapture()
+        }
     }
 
     func recordingOutputDidStartRecording(_: SCRecordingOutput) {
@@ -38,7 +74,20 @@ final class Film: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
         try? "\(at)".write(toFile: (ProcessInfo.processInfo.environment["SOFTFALL_FILM"] ?? "") + ".start", atomically: true, encoding: .utf8)
     }
 
-    func stop() { let s = stream; Task { try? await s?.stopCapture(); withExtendedLifetime(self) {} } }
+    func stop() {
+        let s: SCStream? = {
+            lock.lock()
+            defer { lock.unlock() }
+            stopped = true
+            let current = stream
+            stream = nil
+            out = nil
+            return current
+        }()
+        if let s {
+            Task { try? await s.stopCapture(); withExtendedLifetime(self) {} }
+        }
+    }
 }
 
 /// Tests only: every kind of mark, and the orb when it is muted and when it watches.
@@ -81,7 +130,7 @@ private struct DropSample: NSViewRepresentable {
 /// Tests only: "Softfall --pictures FOLDER" draws every window, dark and light, without showing one.
 enum Pictures {
     static func take(_ folder: String) {
-        let sizes = ["Permissions": CGSize(width: 520, height: 470), "Model": CGSize(width: 1000, height: 1240), "Listening": CGSize(width: 1000, height: 1300), "Checkup": CGSize(width: 1000, height: 960)]
+        let sizes = ["Permissions": CGSize(width: 520, height: 530), "Model": CGSize(width: 1000, height: 1240), "Listening": CGSize(width: 1000, height: 1300), "Checkup": CGSize(width: 1000, height: 960)]
         var left: [() -> Void] = []
         for (scheme, look) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             for page in ["Model", "Listening", "Acting", "You", "Orb", "Checkup", "Permissions", "Marks"] {
@@ -89,6 +138,7 @@ enum Pictures {
                     let size = sizes[page] ?? CGSize(width: 1000, height: 840)
                     let view = page == "Marks" ? AnyView(VStack { MarksSample(); DropSample().frame(width: 940, height: 300) }.background(.white)) : page == "Permissions" ? AnyView(PermissionsView(start: {})) : AnyView(SettingsView(changedKey: {}, page: page))
                     let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme == "dark" ? .dark : .light)), w = NSWindow(contentRect: CGRect(origin: CGPoint(x: -20000, y: -20000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+                    host.sizingOptions = []
                     w.appearance = NSAppearance(named: look)
                     w.isReleasedWhenClosed = false
                     w.contentView = host
@@ -188,10 +238,14 @@ enum Rehearsal {
         check(far(stage.drop.at, CGPoint(x: field.midX, y: field.midY)) < 1, "it is at the field")
         picture("5-typing")
         stage.ahead([])
+        stage.lean(1)
+        wait(0.12)
         stage.glide(send, 260, tap: false)
         stage.hold(4000, send)
         stage.say("Clicking Send · Esc to cancel", 4000)
         wait(1)
+        stage.extendHold(3000)
+        wait(0.1)
         picture("6-asking")
         stage.state("acting")
         stage.glide(send, 190, tap: true)

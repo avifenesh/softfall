@@ -4,22 +4,27 @@ Claude Code, Codex, OpenCode and Pi use the login they already have. They are st
 without tools, ahead of time, so nobody waits for them to load. The rest is plain HTTP.
 """
 
+import atexit
 import concurrent.futures
 import contextlib
 import http.client
+import inspect
 import json
 import math
 import os
 import queue
+import random
 import re
 import shutil
 import signal
+import ssl
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 
 import settings
@@ -50,6 +55,33 @@ TEXT_ONLY = re.compile(
     r"|not a (?:multi-?modal|vision)|at most 0 image",
     re.IGNORECASE,
 )
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+STDERR_KEY = re.compile(
+    r"\b(error|err|fatal|auth|login|logged|token|key|unauthoriz|forbid|denied|invalid|unknown|flag|option|usage|missing|failed|quota|limit|refused|not found)\b",
+    re.IGNORECASE,
+)
+
+_vision_lock = threading.Lock()
+_text_only_cache = set()
+
+
+def _remember_text_only(key):
+    if key:
+        with _vision_lock:
+            _text_only_cache.add(key)
+
+
+def _is_text_only(key):
+    if not key:
+        return False
+    with _vision_lock:
+        return key in _text_only_cache
+
+
+def clear_vision_cache():
+    """Clear the cached text-only model records for CLI/ACP adapters."""
+    with _vision_lock:
+        _text_only_cache.clear()
 
 
 class Refused(Trouble):
@@ -65,9 +97,12 @@ class Model:
     SILENT = 120  # seconds without a sign of life before a request is given up
 
     def __init__(self, name, conf, system):
+        self.kind = name
         self.name, self.conf, self.system = NAMES[name], conf, system
         self.events, self.open_turn = queue.Queue(), False
         self.came = ""  # what arrived of the answer and was not handed out yet
+        self.blind = False
+        self.reads_only = False  # it said that it takes no pictures
 
     def warm(self):
         """Do what takes time before the first question comes."""
@@ -128,29 +163,147 @@ class Model:
 class Program(Model):
     """An agent on this machine, talking JSON lines."""
 
+    STDERR_LIMIT = 8192
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._stderr_buf = bytearray()
+        self._stderr_lock = threading.Lock()
+        self._stderr_listener = None
+        self._skip_one_turn_end = False
+        if self._uses_vision() and _is_text_only(self._vision_key()):
+            self.blind = self.reads_only = True
+
+    def _uses_vision(self):
+        return self.__class__.__module__ != "speech"
+
+    def _vision_key(self):
+        return (self.kind, self.conf.get("model") or "", tuple(self.conf.get("command") or ()))
+
     def start(self, cmd, **env):
         home.mkdir(parents=True, exist_ok=True)
+        self._closed = False
+        self._stderr_buf = bytearray()
+        self._stderr_lock = threading.Lock()
         try:
             self.proc = subprocess.Popen(
-                cmd, cwd=home, env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                cmd, cwd=home, env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 start_new_session=True,  # so that close() reaches what it starts itself
             )
         except OSError:
             raise Trouble(f"{self.name} isn’t installed.") from None
-        threading.Thread(target=self.listen, daemon=True).start()
+        self._stderr_listener = threading.Thread(target=self._drain_stderr, args=(self.proc,), daemon=True)
+        self._stderr_listener.start()
+        self._listener = threading.Thread(target=self.listen, args=(self.proc,), daemon=True)
+        self._listener.start()
 
-    def listen(self):
-        for line in self.proc.stdout:
-            if line.startswith("{"):
-                with contextlib.suppress(ValueError):  # a line of its log
-                    self.events.put(json.loads(line))
-        self.events.put(Trouble(self.name + " stopped. Check that you are logged in."))
+    def _drain_stderr(self, proc):
+        stream = getattr(proc, "stderr", None)
+        if not stream:
+            return
+        try:
+            while True:
+                chunk = stream.read(1024)
+                if not chunk:
+                    break
+                raw = chunk.encode("utf-8", errors="replace") if isinstance(chunk, str) else bytes(chunk)
+                with self._stderr_lock:
+                    self._stderr_buf.extend(raw)
+                    if len(self._stderr_buf) > self.STDERR_LIMIT:
+                        del self._stderr_buf[:-self.STDERR_LIMIT]
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+    def stderr_text(self):
+        """Captured stderr bytes (up to 8 KB ring buffer), decoded as UTF-8."""
+        lock = getattr(self, "_stderr_lock", None)
+        buf = getattr(self, "_stderr_buf", None)
+        if lock is None or buf is None:
+            return ""
+        with lock:
+            return bytes(buf).decode("utf-8", errors="replace")
+
+    def _stderr_summary(self, limit=200):
+        raw = ANSI_RE.sub("", self.stderr_text())
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if not lines:
+            return ""
+        chosen = next((line for line in reversed(lines) if STDERR_KEY.search(line)), lines[-1])
+        return chosen[:limit]
+
+    def _stopped_message(self):
+        detail = self._stderr_summary()
+        return f"{self.name} stopped: {detail}" if detail else self.name + " stopped. Check that you are logged in."
+
+    def listen(self, proc=None):
+        proc = proc or self.proc
+        try:
+            for line in proc.stdout:
+                if line.startswith("{"):
+                    with contextlib.suppress(ValueError):  # a line of its log
+                        self.events.put(json.loads(line))
+        except (OSError, ValueError):
+            pass
+        finally:
+            if proc.stdout:
+                with contextlib.suppress(OSError, ValueError):
+                    proc.stdout.close()
+        stderr_listener = getattr(self, "_stderr_listener", None)
+        if stderr_listener and stderr_listener is not threading.current_thread():
+            stderr_listener.join(timeout=0.3)
+        self.events.put(Trouble(self._stopped_message()))
 
     def write(self, **msg):
         try:
             print(json.dumps(msg), file=self.proc.stdin, flush=True)
-        except OSError:
-            raise Trouble(self.name + " stopped. Check that you are logged in.") from None
+        except (OSError, ValueError):
+            raise Trouble(self._stopped_message()) from None
+
+    def _drain_turn_end(self):
+        """Drop any trailing turn-end marker already queued right after an error event."""
+        kept = []
+        while True:
+            try:
+                e = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(e, dict) and (e.get("type") == "agent_end" or e.get("method") == "turn/completed"):
+                self._skip_one_turn_end = False
+                continue
+            kept.append(e)
+        for e in kept:
+            self.events.put(e)
+
+    def ask(self, message, alive, picture=None):
+        if not self._uses_vision():
+            yield from super().ask(message, alive, picture)
+            return
+        if self.blind:
+            picture = None
+        if not picture:
+            yield from super().ask(message, alive, None)
+            return
+        emitted = False
+        was_briefed = getattr(self, "briefed", None)
+        try:
+            for line in super().ask(message, alive, picture):
+                emitted = True
+                yield line
+        except Trouble as err:
+            if emitted or not TEXT_ONLY.search(str(err)):
+                raise
+            self.blind = self.reads_only = True
+            _remember_text_only(self._vision_key())
+            self.open_turn, self.came = False, ""
+            if was_briefed is False:
+                self.briefed = False
+            self._drain_turn_end()
+            if not self.up():
+                raise
+            yield from super().ask(message, alive, None)
 
     def refuse(self):
         """It was told to answer in words. If it reaches for a tool, it goes."""
@@ -158,11 +311,40 @@ class Program(Model):
         raise Trouble(f"{self.name} tried to use its own tools, so I stopped it.")
 
     def up(self):
-        return self.proc.poll() is None
+        return getattr(self, "proc", None) is not None and self.proc.poll() is None
 
     def close(self):
-        with contextlib.suppress(OSError):
-            os.killpg(self.proc.pid, signal.SIGKILL)
+        proc = getattr(self, "proc", None)
+        if not proc:
+            return
+        if proc.stdin:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.close()
+        if not getattr(self, "_closed", False):
+            self._closed = True
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+        me = threading.current_thread()
+        listener = getattr(self, "_listener", None)
+        if listener and listener is not me:
+            listener.join(timeout=1)
+        stderr_listener = getattr(self, "_stderr_listener", None)
+        if stderr_listener and stderr_listener is not me:
+            stderr_listener.join(timeout=1)
+        if proc.stdout:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdout.close()
+        stderr = getattr(proc, "stderr", None)
+        if stderr:
+            with contextlib.suppress(OSError, ValueError):
+                stderr.close()
 
 
 class Claude(Program):
@@ -196,6 +378,8 @@ class Rpc(Program):
 
     def warm(self):
         """Opening a session takes seconds, so it happens before anybody waits for it."""
+        if self.warming is not None:
+            return
 
         def job():
             try:
@@ -230,6 +414,12 @@ class Rpc(Program):
         self.ready(alive)
         yield from super().ask(message, alive, picture)
 
+    def close(self):
+        super().close()
+        warming = getattr(self, "warming", None)
+        if warming and warming is not threading.current_thread():
+            warming.join(timeout=1)
+
 
 class Codex(Rpc):
     OFF = ("shell_tool", "unified_exec", "apps", "plugins", "memories", "multi_agent", "collaboration_modes", "goals", "code_mode_host",
@@ -240,7 +430,11 @@ class Codex(Rpc):
         super().__init__(*args)
         self.thread = None
         self.start(["codex", "app-server", *(x for f in self.OFF for x in ("--disable", f)), "-c", 'web_search="disabled"', "-c", "notify=[]"])
-        self.hello = self.request("initialize", clientInfo={"name": "softfall", "version": settings.VERSION})
+        try:
+            self.hello = self.request("initialize", clientInfo={"name": "softfall", "version": settings.VERSION})
+        except BaseException:
+            self.close()
+            raise
 
     def models(self, alive=lambda: None):
         self.reply(self.hello, alive)
@@ -255,6 +449,12 @@ class Codex(Rpc):
         if self.thread:
             return
         model = self.pick(self.models(alive))
+        if self._uses_vision():
+            chosen = next((m for m in getattr(self, "listed", ()) if m.get("model") == model), None)
+            mods = (chosen or {}).get("inputModalities")
+            if mods and "image" not in mods:
+                self.blind = self.reads_only = True
+                _remember_text_only(self._vision_key())
         servers = self.reply(self.request("config/read"), alive)["config"].get("mcp_servers") or {}
         self.thread = self.reply(self.request(
             "thread/start", cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=model,
@@ -270,12 +470,17 @@ class Codex(Rpc):
         p = e.get("params") or {}
         match e.get("method"):
             case "item/agentMessage/delta":
+                self._skip_one_turn_end = False
                 return p["delta"]
             case "item/started" if p["item"]["type"] not in self.WORDS:
                 self.refuse()
             case "error" if not p.get("willRetry"):
+                self._skip_one_turn_end = True
                 raise Trouble(f"Codex: {p['error']['message'][:160]}")
             case "turn/completed":
+                if self._skip_one_turn_end:
+                    self._skip_one_turn_end = False
+                    return ""
                 return None
         if "error" in e and "id" in e:
             raise Trouble(f"Codex: {str(e['error'].get('message'))[:160]}")
@@ -292,7 +497,11 @@ class Harness(Rpc):
         super().__init__(*args)
         self.session, self.briefed = None, False
         self.launch()
-        self.hello = self.request("initialize", protocolVersion=1, clientCapabilities={}, clientInfo={"name": "softfall", "version": settings.VERSION})
+        try:
+            self.hello = self.request("initialize", protocolVersion=1, clientCapabilities={}, clientInfo={"name": "softfall", "version": settings.VERSION})
+        except BaseException:
+            self.close()
+            raise
 
     def launch(self):
         if not self.conf["command"]:
@@ -303,6 +512,11 @@ class Harness(Rpc):
 
     def open(self, alive=lambda: None):
         self.can = (self.reply(self.hello, alive) or {}).get("agentCapabilities") or {}
+        if self._uses_vision():
+            prompt_caps = self.can.get("promptCapabilities")
+            if isinstance(prompt_caps, dict) and prompt_caps.get("image") is False:
+                self.blind = self.reads_only = True
+                _remember_text_only(self._vision_key())
         self.session = self.reply(self.request("session/new", cwd=str(home), mcpServers=[]), alive)
         return {o["id"]: o for o in self.session.get("configOptions") or []}
 
@@ -370,50 +584,313 @@ class Pi(Program):
     def read(self, e):
         if e["type"] == "message_update":
             new = e["assistantMessageEvent"]
-            return new["delta"] if new["type"] == "text_delta" else ""
+            if new["type"] == "text_delta":
+                self._skip_one_turn_end = False
+                return new["delta"]
+            return ""
         if e["type"] == "message_end" and e["message"].get("stopReason") == "error":
+            self._skip_one_turn_end = True
             raise Trouble(f"Pi: {str(e['message'].get('errorMessage'))[:160]}")
         if e["type"] == "response" and not e.get("success", True):
             raise Trouble(f"Pi: {str(e.get('error'))[:160]}")
-        return None if e["type"] == "agent_end" else ""
+        if e["type"] == "agent_end":
+            if self._skip_one_turn_end:
+                self._skip_one_turn_end = False
+                return ""
+            return None
+        return ""
+
+
+class _RequestCancelled(Exception):
+    pass
+
+
+_RECONNECT_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    http.client.CannotSendRequest,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    ssl.SSLEOFError,
+    ssl.SSLZeroReturnError,
+)
+
+
+def _sleep_cancelable(delay, alive=None, cancel=None):
+    """Sleep up to delay seconds in short slices while checking alive() and cancel."""
+    end = time.monotonic() + max(0.0, delay)
+    while True:
+        if alive is not None:
+            alive()
+        if cancel is not None and cancel.is_set():
+            return False
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return True
+        time.sleep(min(0.02, rem))
+
+
+class _HttpPool:
+    """Thread-safe persistent HTTP/1.1 connection pool keyed by (scheme, host, port)."""
+
+    MAX_PER_KEY = 4
+    IDLE_TTL = 60.0
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle = {}
+        self._ssl_ctx = ssl.create_default_context()
+
+    def _make(self, scheme, host, port, timeout):
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    def acquire(self, scheme, host, port, timeout=60):
+        key = (scheme, host, port)
+        now = time.monotonic()
+        stale = []
+        reused = None
+        with self._lock:
+            bucket = self._idle.get(key)
+            while bucket:
+                conn, ts = bucket.pop()
+                if conn.sock is None or now - ts > self.IDLE_TTL:
+                    stale.append(conn)
+                else:
+                    reused = conn
+                    break
+        for conn in stale:
+            with contextlib.suppress(Exception):
+                conn.close()
+        if reused is not None:
+            reused.timeout = timeout
+            if reused.sock is not None:
+                with contextlib.suppress(OSError):
+                    reused.sock.settimeout(timeout)
+            return reused, True
+        return self._make(scheme, host, port, timeout), False
+
+    def release(self, key, conn):
+        if conn is None or conn.sock is None:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+            return
+        drop = None
+        with self._lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) >= self.MAX_PER_KEY:
+                drop = bucket.pop(0)[0]
+            bucket.append((conn, time.monotonic()))
+        if drop is not None:
+            with contextlib.suppress(Exception):
+                drop.close()
+
+    def close_all(self):
+        with self._lock:
+            conns = [c for bucket in self._idle.values() for c, _ in bucket]
+            self._idle.clear()
+        for conn in conns:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
+class _PooledResponse:
+    """Context-managed HTTPResponse wrapper returning healthy keep-alive connections to _HttpPool."""
+
+    def __init__(self, pool, key, conn, resp):
+        self._pool = pool
+        self._key = key
+        self._conn = conn
+        self._resp = resp
+        self._done = False
+
+    @property
+    def status(self):
+        return self._resp.status
+
+    @property
+    def code(self):
+        return self._resp.status
+
+    @property
+    def headers(self):
+        return self._resp.headers
+
+    def getheader(self, name, default=None):
+        return self._resp.getheader(name, default)
+
+    def read(self, amt=None):
+        return self._resp.read(amt)
+
+    def readline(self, limit=-1):
+        return self._resp.readline(limit)
+
+    def __iter__(self):
+        return iter(self._resp)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def close(self):
+        if self._done:
+            return
+        self._done = True
+        resp, conn = self._resp, self._conn
+        conn_hdr = (resp.getheader("Connection") or "").lower()
+        reusable = self._pool is not None and not resp.will_close and "close" not in conn_hdr
+        if reusable and not resp.isclosed() and resp.length == 0:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                resp.read()
+        if reusable and resp.isclosed() and conn.sock is not None:
+            self._pool.release(self._key, conn)
+        else:
+            with contextlib.suppress(Exception):
+                resp.close()
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
+_http_pool = _HttpPool()
+atexit.register(_http_pool.close_all)
+_request_state = threading.local()
 
 
 class Http(Model):
     LAST = re.compile(rb'\[DONE\]|message_stop|"finish_reason": ?"|"error"')  # how a whole answer ends
+    RETRY_STATUSES = (408, 429, 502, 503, 504, 529)
+    RETRY_DELAYS = (0.25, 0.75)
+    NO_RETRY_429 = re.compile(r"insufficient_quota|credit balance is too low|billing", re.IGNORECASE)
 
     def __init__(self, *args):
         super().__init__(*args)
-        self.messages, self.secret, self.closed, self.blind = [], None, False, False
-        self.reads_only = False  # it said that it takes no pictures
+        self.messages, self.secret, self.closed = [], None, False
         self.seen = None  # the newest picture, and which message brought it
+        self._ask_cancel = None
+        self._ask_alive = None
 
     def headers(self):
         if self.secret is None:
             self.secret = settings.key(self.conf)
+        if isinstance(self.secret, str) and ("\r" in self.secret or "\n" in self.secret):
+            self.secret = self.secret.splitlines()[0].strip()
         url = self.conf["url"]
-        if self.secret and not url.startswith("https://") and settings.account(self.conf) not in settings.LOOP:
-            raise Trouble("I only send a key over https.")
+        if not url.lower().startswith("https://") and settings.account(self.conf).lower() not in settings.LOOP:
+            raise Trouble("I only connect over https, or http on this machine.")
         return {"Content-Type": "application/json", **(self.auth(self.secret) if self.secret else {})}
 
-    def open(self, path, body=None, **headers):
-        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body else None
-        req = urllib.request.Request(self.conf["url"].rstrip("/") + path, data, self.headers() | headers)
+    def _open_conn(self, method, scheme, host, port, target, data, req_headers, timeout=60):
+        use_proxy = None
+        if host.lower() not in settings.LOOP and not urllib.request.proxy_bypass(host):
+            use_proxy = urllib.request.getproxies().get(scheme)
+        if use_proxy:
+            p = urllib.parse.urlsplit(use_proxy if "://" in use_proxy else f"http://{use_proxy}")
+            phost, pport = p.hostname or "", p.port or (443 if p.scheme == "https" else 8080)
+            if scheme == "https":
+                conn = http.client.HTTPSConnection(phost, pport, timeout=timeout, context=_http_pool._ssl_ctx)
+                conn.set_tunnel(host, port)
+                req_target = target
+            else:
+                conn = http.client.HTTPConnection(phost, pport, timeout=timeout)
+                req_target = f"http://{host}:{port}{target}"
+            try:
+                conn.request(method, req_target, body=data, headers=req_headers)
+                resp = conn.getresponse()
+                return _PooledResponse(None, None, conn, resp)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.close()
+                raise
+        key = (scheme, host.lower(), port)
+        conn, reused = _http_pool.acquire(scheme, host.lower(), port, timeout=timeout)
         try:
-            return (near if settings.account(self.conf) in settings.LOOP else direct).open(req, timeout=60)
-        except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
+            conn.request(method, target, body=data, headers=req_headers)
+            resp = conn.getresponse()
+            return _PooledResponse(_http_pool, key, conn, resp)
+        except _RECONNECT_ERRORS:
+            with contextlib.suppress(Exception):
+                conn.close()
+            if not reused:
+                raise
+            # Stale pooled keep-alive socket was dropped by peer; reconnect once transparently.
+            fresh = _http_pool._make(scheme, host.lower(), port, timeout)
+            try:
+                fresh.request(method, target, body=data, headers=req_headers)
+                resp = fresh.getresponse()
+                return _PooledResponse(_http_pool, key, fresh, resp)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    fresh.close()
+                raise
+        except Exception:
+            with contextlib.suppress(Exception):
+                conn.close()
+            raise
+
+    def open(self, path, body=None, alive=None, **headers):
+        alive_fn = alive if alive is not None else getattr(_request_state, "alive", None)
+        cancel_ev = getattr(_request_state, "cancel", None)
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+        method = "POST" if data is not None else "GET"
+        url = self.conf["url"].rstrip("/") + path
+        parts = urllib.parse.urlsplit(url)
+        scheme = (parts.scheme or "http").lower()
+        host = parts.hostname or ""
+        port = parts.port or (443 if scheme == "https" else 80)
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        req_headers = {"Connection": "keep-alive", **self.headers(), **headers}
+        if data is not None:
+            req_headers.setdefault("Content-Length", str(len(data)))
+        max_attempts = 1 + len(self.RETRY_DELAYS)
+        for attempt in range(max_attempts):
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise _RequestCancelled
+            if alive_fn is not None:
+                alive_fn()
+            try:
+                res = self._open_conn(method, scheme, host, port, target, data, req_headers, timeout=60)
+            except (OSError, http.client.HTTPException):
+                raise Trouble(f"I can’t reach {settings.account(self.conf)}.") from None
+            status = res.status
+            if 200 <= status < 300:
+                return res
+            raw_err = b""
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                raw_err = res.read(300)
+            res.close()
+            if 300 <= status < 400:
+                raise Trouble(f"{self.name} redirected ({status}).") from None
+            if status in (401, 403):
                 raise Trouble(f"{self.name} refused the key." if self.secret else f"{self.name} needs a key. Add it in settings.") from None
-            why = f"{self.name} answered {err.code}: {err.read(300).decode(errors='replace')[:160]}"
-            if err.code in (408, 429, 502, 503, 504, 529):
+            text_err = raw_err.decode(errors="replace")
+            why = f"{self.name} answered {status}: {text_err[:160]}"
+            if status in self.RETRY_STATUSES:
+                can_retry = attempt < len(self.RETRY_DELAYS) and not (status == 429 and self.NO_RETRY_429.search(text_err))
+                if can_retry:
+                    delay = self.RETRY_DELAYS[attempt] * random.uniform(0.8, 1.2)
+                    if not _sleep_cancelable(delay, alive_fn, cancel_ev):
+                        raise _RequestCancelled from None
+                    continue
                 raise Trouble(why) from None  # busy or out of credit, which says nothing about the picture
             raise Refused(why) from None
-        except (OSError, http.client.HTTPException):
-            raise Trouble(f"I can’t reach {settings.account(self.conf)}.") from None
+        raise Trouble(f"I can’t reach {settings.account(self.conf)}.")
 
     def ask(self, message, alive, picture=None):
+        alive()
         self.events = queue.Queue()  # an answer nobody waits for any more goes nowhere
         self.open_turn = False
-        yield from super().ask(message, alive, picture)
+        cancel = threading.Event()
+        self._ask_cancel = cancel
+        self._ask_alive = None  # never invoke caller's thread-local alive() from the fetch worker thread
+        try:
+            yield from super().ask(message, alive, picture)
+        finally:
+            cancel.set()
 
     def send(self, message, picture):
         self.messages += [{"role": "user", "content": message}, {"role": "assistant", "content": ""}]
@@ -424,7 +901,8 @@ class Http(Model):
         if self.seen and not self.blind:
             at, picture = self.seen
             seen = [*plain[:at], {"role": "user", "content": self.content(plain[at]["content"], picture)}, *plain[at + 1:]]
-        threading.Thread(target=self.fetch, args=(self.events, plain, seen), daemon=True).start()
+        cancel = self._ask_cancel
+        threading.Thread(target=self.fetch, args=(self.events, plain, seen, None, cancel), daemon=True).start()
 
     def answer_to(self, plain, seen):
         if not self.conf["model"]:
@@ -442,21 +920,128 @@ class Http(Model):
         self.reads_only = bool(TEXT_ONLY.search(why))
         return res
 
-    def fetch(self, events, plain, seen):
+    def _emit_json_body(self, raw_body, events):
         try:
-            whole = False
+            obj = json.loads(raw_body)
+        except ValueError:
+            raise Trouble(f"{self.name}: {raw_body.decode(errors='replace').strip()[:160]}") from None
+        if isinstance(obj, dict):
+            if obj.get("error"):
+                events.put(obj)
+                return
+            choices = obj.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0].get("message"), dict):
+                msg_content = choices[0]["message"].get("content")
+                if isinstance(msg_content, str):
+                    events.put({"choices": [{"delta": {"content": msg_content}}]})
+                    events.put({"end": True})
+                    return
+            content = obj.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        events.put({"type": "content_block_delta", "delta": {"type": "text_delta", "text": block.get("text", "")}})
+                events.put({"end": True})
+                return
+        raise Trouble(f"{self.name}: {raw_body.decode(errors='replace').strip()[:160]}")
+
+    @staticmethod
+    def _is_terminal_event(obj):
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("type") == "message_stop" or obj.get("error"):
+            return True
+        choices = obj.get("choices")
+        return bool(isinstance(choices, list) and choices and isinstance(choices[0], dict) and choices[0].get("finish_reason"))
+
+    def fetch(self, events, plain, seen, alive=None, cancel=None):
+        _request_state.alive = alive
+        _request_state.cancel = cancel
+        try:
             with self.answer_to(plain, seen) as res:
+                ctype = (res.getheader("Content-Type") or "").lower()
+                if "application/json" in ctype and "event-stream" not in ctype:
+                    raw_body = res.read(2_000_000)
+                    if self.closed or events is not self.events:
+                        return
+                    self._emit_json_body(raw_body, events)
+                    return
+                whole = False
+                saw_sse = False
+                data_lines = []
+                non_sse = bytearray()
+
+                def flush_event():
+                    nonlocal whole
+                    if not data_lines:
+                        return
+                    payload = b"\n".join(data_lines)
+                    data_lines.clear()
+                    stripped = payload.strip()
+                    if not stripped:
+                        return
+                    if stripped == b"[DONE]":
+                        whole = True
+                        return
+                    whole = whole or bool(self.LAST.search(payload))
+                    try:
+                        obj = json.loads(payload)
+                    except ValueError:
+                        parts = [p.strip() for p in payload.split(b"\n") if p.strip()]
+                        if len(parts) <= 1:
+                            raise
+                        for part in parts:
+                            if part == b"[DONE]":
+                                whole = True
+                            else:
+                                obj = json.loads(part)
+                                if self._is_terminal_event(obj):
+                                    whole = True
+                                events.put(obj)
+                        return
+                    if self._is_terminal_event(obj):
+                        whole = True
+                    events.put(obj)
+
                 for raw in res:
                     if self.closed or events is not self.events:
                         return
-                    whole = whole or bool(self.LAST.search(raw))
-                    if raw.startswith(b"data:") and b"[DONE]" not in raw:
-                        events.put(json.loads(raw[5:]))
+                    line = raw.rstrip(b"\r\n")
+                    if not line:
+                        flush_event()
+                        continue
+                    if line.startswith(b":"):
+                        saw_sse = True
+                        continue
+                    if line.startswith(b"data:"):
+                        saw_sse = True
+                        val = line[5:]
+                        if val.startswith(b" "):
+                            val = val[1:]
+                        data_lines.append(val)
+                        continue
+                    if line.startswith((b"event:", b"id:", b"retry:")):
+                        saw_sse = True
+                        continue
+                    if not saw_sse and len(non_sse) < 65536:
+                        non_sse.extend(raw)
+                flush_event()
+                if not saw_sse and non_sse:
+                    self._emit_json_body(bytes(non_sse), events)
+                    return
             events.put({"end": True} if whole else Trouble(f"{self.name} broke off."))
+        except _RequestCancelled:
+            return
         except Trouble as err:
             events.put(err)
         except (OSError, ValueError, http.client.HTTPException):
             events.put(Trouble(f"{self.name} broke off."))
+        except Exception as err:
+            if cancel is None or not cancel.is_set():
+                events.put(err)
+        finally:
+            _request_state.alive = None
+            _request_state.cancel = None
 
     def read(self, e):
         if "end" in e:
@@ -470,12 +1055,16 @@ class Http(Model):
     def models(self):
         try:
             with self.open("/models") as res:
-                return talkers(json.load(res)["data"])
+                got = json.load(res)
+                listed = got["data"] if isinstance(got, dict) else got
+                return talkers(listed)
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             raise Trouble(f"{settings.account(self.conf)} does not list its models. Type the name instead.") from None
 
     def close(self):
         self.closed = True
+        if self._ask_cancel is not None:
+            self._ask_cancel.set()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -508,26 +1097,42 @@ class SystemOne(Http):
         return {"Authorization": "Bearer " + secret}
 
     def ask(self, message, alive, picture=None):
+        alive()
         kind, state = message.split(": ", 1)
         what, state = state.split("\n\n", 1) if kind == "WAIT FOR" else ("", state)
         ask, yes, no = self.ASK[kind]
         question = {"type": "choice", "instructions": ask.format(what), "criteria": {"pass": yes, "hold": no}}
         body = {**({"model": self.conf["model"]} if self.conf["model"] else {}), "state": state, "questions": {"next": question}, **self.conf["extra"]}
         self.events = queue.Queue()
-        threading.Thread(target=self.fetch_answer, args=(self.events, body), daemon=True).start()
-        yield self.next(alive)
-
-    def fetch_answer(self, events, body):
+        cancel = threading.Event()
+        self._ask_cancel = cancel
+        threading.Thread(target=self.fetch_answer, args=(self.events, body, None, cancel), daemon=True).start()
         try:
-            with self.open("/systemone", body) as res:
+            yield self.next(alive)
+        finally:
+            cancel.set()
+
+    def fetch_answer(self, events, body, alive=None, cancel=None):
+        _request_state.alive = alive
+        _request_state.cancel = cancel
+        try:
+            with self.open("/systemone", body, alive=alive) as res:
                 word = json.load(res)["answers"]["next"]["choice"]
             if word not in ("pass", "hold"):
                 raise ValueError
             events.put(word)
+        except _RequestCancelled:
+            return
         except Trouble as err:
             events.put(err)
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             events.put(Trouble(f"{self.name} gave no answer I can read."))
+        except Exception as err:
+            if cancel is None or not cancel.is_set():
+                events.put(err)
+        finally:
+            _request_state.alive = None
+            _request_state.cancel = None
 
 
 class OpenAI(Http):
@@ -568,7 +1173,8 @@ def look(url, secret=""):
             return json.loads(res.read(8_000_000))
 
     try:
-        listed = get(url + "/models")["data"] or []  # Ollama without a model says null
+        raw_models = get(url + "/models")
+        listed = (raw_models.get("data") if isinstance(raw_models, dict) else raw_models) or []  # Ollama without a model says null
         out["models"] = talkers(listed)
         out["hears"] = [m["id"] for m in listed if isinstance(m["id"], str) and HEARS.search(m["id"])]
         if listed:
@@ -590,10 +1196,17 @@ def look(url, secret=""):
     return out
 
 
+def _probe_port(port):
+    path = PATHS.get(port, "/v1")
+    return look(f"http://127.0.0.1:{port}{path}") or look(f"http://[::1]:{port}{path}")
+
+
 def servers():
     """Every model server that answers on this machine."""
+    if not PORTS:
+        return []
     with concurrent.futures.ThreadPoolExecutor(len(PORTS)) as pool:
-        return [s for s in pool.map(lambda port: look(f"http://127.0.0.1:{port}{PATHS.get(port, '/v1')}"), PORTS) if s]
+        return [s for s in pool.map(_probe_port, PORTS) if s]
 
 
 def asleep(there):
@@ -611,7 +1224,7 @@ def serving(conf, secret=""):
     """The server these settings mean, and the model to use there."""
     want = conf["model"]
     if conf["url"]:
-        secret = secret if conf["url"].startswith("https://") or settings.account(conf) in settings.LOOP else ""
+        secret = secret if conf["url"].lower().startswith("https://") or settings.account(conf) in settings.LOOP else ""
         found = look(conf["url"], secret) or {"name": "A server", "url": conf["url"], "model": "", "locked": False, "models": None}  # it lists none, which does not mean that it has none
         if not want and not found["model"]:
             raise Trouble(f"The server at {conf['url']} needs a key. Add it in settings." if found["locked"] else f"No model answers at {conf['url']}.")
@@ -756,3 +1369,186 @@ def available(conf):
         return model.models()
     finally:
         model.close()
+
+
+_live_pools = weakref.WeakSet()
+_live_pools_lock = threading.Lock()
+
+
+def _close_live_pools():
+    with _live_pools_lock:
+        pools = list(_live_pools)
+    for pool in pools:
+        with contextlib.suppress(Exception):
+            pool.close()
+
+
+atexit.register(_close_live_pools)
+
+
+class ModelPool:
+    """Maintains a 1-deep background pre-warmed fresh model instance for zero-cold-start handoff."""
+
+    def __init__(self, factory, prewarm=True):
+        self._factory = factory
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._standby = None
+        self._warming = False
+        self._warm_thread = None
+        self._discarding = set()
+        self._closed = False
+        self._last_error = None
+        with _live_pools_lock:
+            _live_pools.add(self)
+        if prewarm:
+            self._schedule_warm()
+
+    @staticmethod
+    def _prepare(model):
+        warm = getattr(model, "warm", None)
+        if callable(warm):
+            warm()
+            return
+        start = getattr(model, "start", None)
+        if callable(start):
+            try:
+                sig = inspect.signature(start)
+                required = [
+                    p for p in sig.parameters.values()
+                    if p.default is inspect.Parameter.empty
+                    and p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                ]
+                if not required:
+                    start()
+            except (ValueError, TypeError):
+                start()
+
+    @staticmethod
+    def _alive(model):
+        up = getattr(model, "up", None)
+        if callable(up):
+            try:
+                if not up():
+                    return False
+            except Exception:
+                return False
+        return True
+
+    @staticmethod
+    def _safe_close(model):
+        if model is None:
+            return
+        close = getattr(model, "close", None)
+        if callable(close):
+            with contextlib.suppress(Exception):
+                close()
+
+    def _create(self):
+        model = self._factory()
+        try:
+            self._prepare(model)
+        except Exception:
+            self._safe_close(model)
+            raise
+        return model
+
+    def _schedule_warm(self):
+        with self._lock:
+            if self._closed or self._warming or self._standby is not None:
+                return
+            self._warming = True
+            t = threading.Thread(target=self._warm_worker, daemon=True)
+            self._warm_thread = t
+            t.start()
+
+    def _warm_worker(self):
+        model, err = None, None
+        try:
+            model = self._create()
+        except Exception as exc:
+            err = exc
+        extra = None
+        with self._lock:
+            self._warming = False
+            if self._warm_thread is threading.current_thread():
+                self._warm_thread = None
+            if err is not None:
+                self._last_error = err
+            elif self._closed or self._standby is not None or not self._alive(model):
+                extra = model
+            else:
+                self._standby = model
+                self._last_error = None
+            self._cond.notify_all()
+        if extra is not None:
+            self._safe_close(extra)
+
+    def acquire(self):
+        """Return a ready pre-warmed instance immediately and schedule replacement warming in background."""
+        stale = None
+        with self._lock:
+            if self._closed:
+                raise Trouble("Model pool is closed.")
+            while self._standby is None and self._warming and not self._closed:
+                self._cond.wait()
+            if self._closed:
+                raise Trouble("Model pool is closed.")
+            if self._standby is not None:
+                candidate, self._standby = self._standby, None
+                if self._alive(candidate):
+                    model = candidate
+                else:
+                    stale = candidate
+                    model = None
+            else:
+                model = None
+        if stale is not None:
+            self.discard(stale)
+        if model is None:
+            model = self._create()
+            with self._lock:
+                if self._closed:
+                    self._safe_close(model)
+                    raise Trouble("Model pool is closed.")
+        self._schedule_warm()
+        return model
+
+    def discard(self, model):
+        """Close a used model cleanly on a background thread without blocking the caller."""
+        if model is None:
+            return
+
+        def job():
+            try:
+                self._safe_close(model)
+            finally:
+                with self._lock:
+                    self._discarding.discard(threading.current_thread())
+
+        t = threading.Thread(target=job, daemon=True)
+        with self._lock:
+            self._discarding.add(t)
+        t.start()
+
+    def close(self):
+        """Shut down the pool and any pre-warmed standby cleanly."""
+        with self._lock:
+            self._closed = True
+            standby, self._standby = self._standby, None
+            warm_thread = self._warm_thread
+            discarding = list(self._discarding)
+            self._cond.notify_all()
+        self._safe_close(standby)
+        me = threading.current_thread()
+        if warm_thread and warm_thread is not me:
+            warm_thread.join(timeout=2.0)
+        with self._lock:
+            leftover, self._standby = self._standby, None
+            discarding.extend(t for t in self._discarding if t not in discarding)
+        self._safe_close(leftover)
+        for t in discarding:
+            if t is not me:
+                t.join(timeout=2.0)
+        with _live_pools_lock:
+            _live_pools.discard(self)

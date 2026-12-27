@@ -146,6 +146,32 @@ final class SheetView: NSView {
         }
     }
 
+    /// Smoothly extend an active countdown ring when the user gets grace time to finish answering.
+    func extendCount(_ seconds: Double, fraction: CGFloat) {
+        guard let path = ring.path else { return }
+        let dur = max(0.05, seconds)
+        let clamped = min(1, max(0.05, fraction))
+        let from = ring.presentation()?.strokeEnd ?? 0
+        now {
+            ring.removeAnimation(forKey: "run")
+            for l in [track, ring] { l.path = path; l.opacity = 1 }
+            ring.strokeEnd = 0
+            if still {
+                let run = CABasicAnimation(keyPath: "strokeEnd")
+                (run.fromValue, run.toValue, run.duration) = (clamped, 0, dur)
+                ring.add(run, forKey: "run")
+            } else {
+                let rise = min(0.18, dur * 0.15)
+                let anim = CAKeyframeAnimation(keyPath: "strokeEnd")
+                anim.values = [from, clamped, 0]
+                anim.keyTimes = [0, NSNumber(value: rise / dur), 1]
+                anim.duration = dur
+                anim.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .linear)]
+                ring.add(anim, forKey: "run")
+            }
+        }
+    }
+
     /// The target lights up before the cursor is there. After a click a wave leaves from it.
     func aim(_ r: CGRect?, _ ms: Double) {
         guard let r else { return }
@@ -221,6 +247,41 @@ final class MarksView: NSView {
         if marks.allSatisfy({ CACurrentMediaTime() - $0.born > 0.5 }) { link?.invalidate(); link = nil }
     }
 
+    /// Nudge a candidate pill vertically away from already-placed pills so stacked Guide Mode notes stay legible.
+    private func placePill(_ candidate: CGRect, in screen: CGRect, placed: [CGRect]) -> CGRect {
+        let gap: CGFloat = 6
+        var r = candidate
+        r.origin.x = max(screen.minX + 8, min(r.minX, screen.maxX - r.width - 8))
+        r.origin.y = max(screen.minY + 8, min(r.minY, screen.maxY - r.height - 8))
+        let initialY = r.origin.y
+        func hits(_ rect: CGRect) -> [CGRect] {
+            placed.filter { rect.minX < $0.maxX + gap && rect.maxX + gap > $0.minX && rect.minY < $0.maxY + gap && rect.maxY + gap > $0.minY }
+        }
+        var collided = hits(r)
+        var tries = 0
+        while !collided.isEmpty, tries < 12 {
+            let nextY = (collided.map(\.maxY).max() ?? r.maxY) + gap
+            if nextY + r.height > screen.maxY - 8 { break }
+            r.origin.y = nextY
+            collided = hits(r)
+            tries += 1
+        }
+        if !collided.isEmpty {
+            r.origin.y = initialY
+            collided = hits(r)
+            tries = 0
+            while !collided.isEmpty, tries < 12 {
+                let nextY = (collided.map(\.minY).min() ?? r.minY) - r.height - gap
+                if nextY < screen.minY + 8 { break }
+                r.origin.y = nextY
+                collided = hits(r)
+                tries += 1
+            }
+        }
+        r.origin.y = max(screen.minY + 8, min(r.minY, screen.maxY - r.height - 8))
+        return r
+    }
+
     override func draw(_: CGRect) {
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
         cg.translateBy(x: -origin.x, y: -origin.y)
@@ -228,6 +289,7 @@ final class MarksView: NSView {
         cg.setLineJoin(.round)
         let screen = CGRect(origin: origin, size: bounds.size)
         var edge = screen.minY + 96
+        var placed: [CGRect] = []
         for m in marks {
             let k = still ? 1 : 1 - pow(1 - min(1, max(0, CGFloat(CACurrentMediaTime() - m.born) / 0.38)), 3)
             let r = m.at ?? .zero, path = CGMutablePath()
@@ -253,12 +315,24 @@ final class MarksView: NSView {
                 cg.strokePath()
             }
             if m.text.isEmpty || m.at == nil && !first { continue }
+            // A mark on another screen keeps its words there. If anchor lies outside all screens, fall back to primary.
+            if let at = m.at {
+                let anchor = m.shape == "note" || m.shape == "arrow" ? at.origin : CGPoint(x: at.midX, y: at.midY)
+                if !screen.contains(anchor) {
+                    let topY = NSScreen.screens.first?.frame.maxY ?? 0
+                    let onAnyScreen = NSScreen.screens.contains {
+                        CGRect(x: $0.frame.minX, y: topY - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height).contains(anchor)
+                    }
+                    if onAnyScreen || !first { continue }
+                }
+            }
             let words = NSAttributedString(string: m.text, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor(red: 0.957, green: 0.96, blue: 0.973, alpha: k)])
             let size = words.boundingRect(with: CGSize(width: 300, height: 600), options: [.usesLineFragmentOrigin]).size
             var pill = CGRect(x: 0, y: 0, width: ceil(size.width) + 24, height: ceil(size.height) + 14)
             if m.at == nil {
                 pill.origin = CGPoint(x: screen.maxX - pill.width - 24, y: edge)
-                edge += pill.height + 8
+                pill = placePill(pill, in: screen, placed: placed)
+                edge = max(edge, pill.maxY + 8)
             } else {
                 switch m.shape {
                 case "note": pill.origin = r.origin
@@ -266,15 +340,31 @@ final class MarksView: NSView {
                 default: pill.origin = CGPoint(x: r.midX - pill.width / 2, y: r.maxY + r.height * 0.1 + 16)
                 }
                 if pill.maxY > screen.maxY - 8 { pill.origin.y = r.minY - pill.height - 16 }
-                pill.origin.x = max(screen.minX + 8, min(pill.minX, screen.maxX - pill.width - 8))
+                pill = placePill(pill, in: screen, placed: placed)
             }
-            // A mark on another screen keeps its words there.
-            if let at = m.at, !screen.contains(at.origin) { continue }
+            placed.append(pill)
             let c = min(13, pill.height / 2)
             cg.addPath(CGPath(roundedRect: pill, cornerWidth: c, cornerHeight: c, transform: nil))
             cg.setFillColor(CGColor(red: 0.07, green: 0.075, blue: 0.094, alpha: 0.96 * k))
             cg.fillPath()
             words.draw(with: CGRect(x: pill.minX + 12, y: pill.minY + 7, width: ceil(size.width), height: ceil(size.height)), options: [.usesLineFragmentOrigin])
+        }
+        if first, !marks.isEmpty {
+            let earliest = marks.map(\.born).min() ?? 0
+            let k = still ? 1 : 1 - pow(1 - min(1, max(0, CGFloat(CACurrentMediaTime() - earliest) / 0.38)), 3)
+            let hint = NSAttributedString(string: "Clear marks · say “clear”", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor(red: 0.90, green: 0.92, blue: 0.96, alpha: 0.80 * k)])
+            let size = hint.boundingRect(with: CGSize(width: 280, height: 60), options: [.usesLineFragmentOrigin]).size
+            let raw = CGRect(x: screen.maxX - ceil(size.width) - 44, y: screen.maxY - ceil(size.height) - 34, width: ceil(size.width) + 20, height: ceil(size.height) + 10)
+            let pill = placePill(raw, in: screen, placed: placed)
+            let c = min(11, pill.height / 2), path = CGPath(roundedRect: pill, cornerWidth: c, cornerHeight: c, transform: nil)
+            cg.addPath(path)
+            cg.setFillColor(CGColor(red: 0.07, green: 0.075, blue: 0.094, alpha: 0.72 * k))
+            cg.fillPath()
+            cg.addPath(path)
+            cg.setLineWidth(1)
+            cg.setStrokeColor(CGColor(red: 0.56, green: 0.85, blue: 1, alpha: 0.22 * k))
+            cg.strokePath()
+            hint.draw(with: CGRect(x: pill.minX + 10, y: pill.minY + 5, width: ceil(size.width), height: ceil(size.height)), options: [.usesLineFragmentOrigin])
         }
     }
 }
@@ -305,7 +395,8 @@ final class Stage: NSObject, NSTextFieldDelegate {
     private let gone = DropView(frame: CGRect(x: 0, y: 0, width: TRAVEL, height: TRAVEL)), over = SheetView(frame: .zero)
     private let orb: Floating, traveller: Floating, button: Floating, sheet: Floating, caption: Floating, words = NSTextField(wrappingLabelWithString: "")
     private var entry: Floating?, field: NSTextField?, low = false, menu = false, hush: DispatchWorkItem?, link: CADisplayLink?, pictured = 0.0, pose: Pose?, seen = CGPoint(x: -1, y: -1)
-    private var goal: CGRect?, holdEnd = 0.0, holdTime = 1.0  // the control in hand, and the countdown
+    private var goal: CGRect?, holdEnd = 0.0, holdTime = 1.0, holdFrom: CGFloat = 0, holdExtendAt = 0.0  // the control in hand, and the countdown
+    private var nod: (begin: Double, way: CGFloat)?  // scroll-nod vertical lean
     private var drawn: [[String: Any]] = [], sheets: [Floating] = [], spot = "pointer"
 
     /// A screen that comes or goes moves the edges the orb and the drawings hang on.
@@ -344,6 +435,8 @@ final class Stage: NSObject, NSTextFieldDelegate {
         over.clear()
         drop.stay()
         goal = nil
+        nod = nil
+        holdExtendAt = 0
         for w in [sheet, traveller, button] { w.orderOut(nil) }
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; orb.animator().alphaValue = 0 }, completionHandler: { if self.link == nil { self.orb.orderOut(nil) } })
     }
@@ -384,27 +477,49 @@ final class Stage: NSObject, NSTextFieldDelegate {
         drop.point(p, CGPoint(x: p.x + (p.x + 44 > area.maxX ? -25 : 25), y: p.y + (p.y + 46 > area.maxY ? -25 : 27)), now)
     }
 
+    private func holdLeft(_ now: Double) -> CGFloat? {
+        guard drop.state == "hold" else { return nil }
+        let target = CGFloat(min(1, max(0, (holdEnd - now) / holdTime)))
+        if !still, holdExtendAt > 0, now - holdExtendAt < 0.18 {
+            let k = CGFloat(1 - pow(1 - (now - holdExtendAt) / 0.18, 3))
+            return holdFrom + (target - holdFrom) * k
+        }
+        return target
+    }
+
     @objc func frame_() {
         guard link != nil else { return }
         let now = CACurrentMediaTime(), was = drop.away ? drop.at : drop.home, leaned = drop.lean
         drop.frozen = menu || entry != nil
         if !drop.fixed { follow(now) }
         let moves = drop.step(now), here = drop.away ? drop.at : drop.home
+        var down: CGFloat = 0
+        if drop.away, let n = nod {
+            let k = (now - n.begin) / 0.41
+            if k < 1 {
+                down = 22 * n.way * sin(.pi * CGFloat(max(0, k)))
+            } else {
+                nod = nil
+            }
+        } else if !drop.away {
+            nod = nil
+        }
         // At rest the drop only breathes, which needs few pictures, and none when it is muted.
         let clicks = menu || drop.armed && (drop.fixed || !drop.away)  // the menu hangs on the button
         let new = Pose(state: drop.state, home: drop.home, at: drop.at, away: drop.away, clicks: clicks, r: drop.r, ticking: now - drop.ticked < 0.76)
-        if !moves, new == pose, pictured > 0, still || drop.state == "muted" || now - pictured < 0.066 { return }
+        if !moves, nod == nil, new == pose, pictured > 0, still || drop.state == "muted" || now - pictured < 0.066 { return }
         (pictured, pose) = (now, new)
-        let left = drop.state == "hold" && goal == nil ? CGFloat(max(0, (holdEnd - now) / holdTime)) : nil
+        let left = goal == nil ? holdLeft(now) : nil
         center(orb, drop.home)
         home.look = drop.fixed || !drop.away ? drop.look(now, away: false, left: left) : nil
         if drop.away {
-            center(traveller, drop.at)
+            center(traveller, CGPoint(x: drop.at.x, y: drop.at.y + down))
             gone.look = drop.look(now, away: true, left: left)
             if !traveller.isVisible { traveller.orderFrontRegardless() }
         } else if traveller.isVisible {
             traveller.orderOut(nil)
             goal = nil
+            nod = nil
         }
         if clicks { center(button, drop.home) }
         if clicks != button.isVisible { clicks ? button.orderFrontRegardless() : button.orderOut(nil) }
@@ -480,10 +595,39 @@ final class Stage: NSObject, NSTextFieldDelegate {
     func tick() { drop.ticked = CACurrentMediaTime() }
 
     func hold(_ ms: Double, _ at: CGRect?) {
-        (holdTime, holdEnd) = (max(0.001, ms / 1000), CACurrentMediaTime() + ms / 1000)
-        if at == nil { goal = nil }
+        (holdTime, holdEnd, holdFrom, holdExtendAt) = (max(0.001, ms / 1000), CACurrentMediaTime() + ms / 1000, 0, 0)
+        goal = at
+        if let at { cover(CGPoint(x: at.midX, y: at.midY)) }
         state("hold")
         if let goal { over.count(goal, ms / 1000) }
+        if caption.isVisible { settle() }
+    }
+
+    func extendHold(_ ms: Double) {
+        guard drop.state == "hold", ms > 0 else { return }
+        let now = CACurrentMediaTime(), sec = max(0.001, ms / 1000)
+        holdFrom = holdLeft(now) ?? 0
+        holdExtendAt = now
+        holdTime = max(holdTime, sec)
+        holdEnd = now + sec
+        if goal != nil { over.extendCount(sec, fraction: CGFloat(min(1, sec / holdTime))) }
+        if caption.isVisible, !words.attributedStringValue.string.isEmpty {
+            hush?.cancel()
+            caption.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.08; caption.animator().alphaValue = 1 }
+            let fade = DispatchWorkItem { [caption] in
+                NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; caption.animator().alphaValue = 0 }, completionHandler: { if caption.alphaValue == 0 { caption.orderOut(nil) } })
+            }
+            hush = fade
+            DispatchQueue.main.asyncAfter(deadline: .now() + sec, execute: fade)
+        }
+        pictured = 0
+    }
+
+    func lean(_ way: Double) {
+        guard !still, way != 0 else { return }
+        nod = (CACurrentMediaTime(), way > 0 ? 1 : -1)
+        pictured = 0
     }
 
     /// The sheet lies over the screen with this place on it.
@@ -519,7 +663,7 @@ final class Stage: NSObject, NSTextFieldDelegate {
     // ---- typing a request
 
     func ask() {
-        guard entry == nil else { return }
+        if entry != nil { dismiss(); return }
         let pill = Pill(0.94, 18), f = NSTextField(string: "")
         f.placeholderAttributedString = NSAttributedString(string: "Tell Softfall what to do", attributes: [.foregroundColor: NSColor(white: 1, alpha: 0.45), .font: NSFont.systemFont(ofSize: 14)])
         f.font = .systemFont(ofSize: 14)

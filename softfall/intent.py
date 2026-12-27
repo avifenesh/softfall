@@ -10,7 +10,18 @@ utterance ends.
 
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
+
+# Combining marks across supported scripts (Latin, Hebrew, Arabic, Devanagari, Thai, Japanese).
+_MARKS = r"\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u065f\u0670\u0900-\u0903\u093a-\u094f\u0951-\u0957\u0962-\u0963\u0e31\u0e34-\u0e3a\u0e47-\u0e4e\u3099-\u309a"
+_WB_L = rf"(?<![\w{_MARKS}])"
+_WB_R = rf"(?![\w{_MARKS}])"
+WORD_SPAN = re.compile(rf"(?:[\w'+][{_MARKS}]*)+")
+
+
+def norm(text):
+    return " ".join(WORD_SPAN.findall(unicodedata.normalize("NFC", text).casefold()))
 
 MAC = sys.platform == "darwin"
 CMD = "Super_L" if MAC else "Control_L"  # the key that shortcuts use
@@ -28,8 +39,93 @@ JOIN = re.compile(
     re.IGNORECASE,
 )
 HEAD = re.compile(rf"^{FILLER}({VERB})\b[\s,]*(.*)$", re.IGNORECASE | re.DOTALL)
-STOP = {"stop", "stop watching", "cancel", "never mind", "nevermind", "wait", "hold on", "stop it", "stop that", "no stop", "no", "pause"}
-NOW = STOP - {"no", "wait", "pause"}  # these end what is under way even before the sentence is over
+# Immediate stop/cancel/abort commands across Softfall's 26 supported languages.
+STOP_NOW = {
+    # English
+    "stop", "stop watching", "cancel", "never mind", "nevermind", "hold on", "stop it", "stop that", "no stop",
+    # Hebrew
+    "עצור", "תעצור", "עצרי", "תעצרי", "סטופ", "בטל", "תבטל", "בטלי", "תבטלי", "ביטול", "תפסיק", "תפסיקי", "הפסק", "הפסיקי", "עזוב", "עזבי", "לא משנה", "תפסיק לעקוב",
+    # Spanish
+    "detente", "detenlo", "páralo", "paralo", "alto", "cancela", "cancelar", "cancélalo", "cancelalo", "no importa", "déjalo", "dejalo",
+    # French
+    "arrête", "arrete", "arrêtez", "arretez", "annule", "annuler", "annulez", "laisse tomber", "tant pis",
+    # German
+    "stopp", "halt", "abbrechen", "brich ab", "hör auf", "lass es", "lass das", "egal", "schon gut",
+    # Portuguese
+    "pára", "parar", "deixa pra lá", "esquece",
+    # Italian
+    "fermati", "ferma", "basta", "annulla", "annullare", "annullalo", "lascia perdere", "non importa",
+    # Dutch
+    "stoppen", "annuleer", "annuleren", "laat maar", "hou op",
+    # Russian
+    "стоп", "стой", "отмена", "отмени", "отменить", "хватит", "остановись", "не важно", "забей",
+    # Arabic
+    "توقف", "قف", "إلغاء", "الغاء", "ألغ", "الغ", "لا يهم", "خلاص", "توقف عن المراقبة",
+    # Chinese
+    "停止", "停", "停下", "取消", "算了", "别管了", "別管了", "不要了",
+    # Japanese
+    "止めて", "とめて", "止まれ", "ストップ", "キャンセル", "取り消し", "やめて", "やっぱりいい", "いいや",
+    # Korean
+    "멈춰", "정지", "중지", "그만", "취소", "됐어", "신경 쓰지 마",
+    # Polish
+    "stój", "zatrzymaj", "przestań", "anuluj", "nieważne", "daj spokój",
+    # Turkish
+    "dur", "durdur", "iptal", "iptal et", "vazgeç", "boşver", "boş ver",
+    # Ukrainian
+    "стій", "скасуй", "скасувати", "зупинись", "годі", "не важливо",
+    # Hindi
+    "रुको", "रोको", "बंद करो", "रद्द करो", "कैंसिल", "छोड़ो", "रहने दो",
+    # Swedish
+    "stoppa", "sluta", "avbryt", "strunt i det", "glöm det",
+    # Norwegian
+    "slutt", "glem det", "la være",
+    # Danish
+    "afbryd", "annuller", "annullér", "lad være",
+    # Finnish
+    "seis", "lopeta", "pysäytä", "peruuta", "peru", "anna olla", "unohda se",
+    # Czech
+    "stůj", "zastav", "přestaň", "zruš", "zrušit", "nevadí", "nech toho",
+    # Greek
+    "στοπ", "σταμάτα", "σταμάτησε", "στάσου", "ακύρωση", "ακύρωσε", "άκυρο", "άστο", "δεν πειράζει",
+    # Romanian
+    "oprește", "opreste", "anulează", "anuleaza", "renunță", "renunta", "lasă", "lasa", "nu contează",
+    # Hungarian
+    "állj", "megállj", "mégse", "mégsem", "hagyd", "nem számít",
+    # Vietnamese
+    "dừng", "dừng lại", "ngừng", "hủy", "huỷ", "hủy bỏ", "thôi", "bỏ đi", "không sao đâu",
+}
+# Words that stop only when the whole utterance is over (not mid-sentence).
+STOP_HOLD = {
+    "no", "wait", "pause",
+    "לא", "חכה", "תחכה", "חכי", "תחכי", "רגע", "שנייה", "שניה", "השהה",
+    "espera", "espere", "pausa",
+    "non", "attends", "attendez",
+    "nein", "warte", "warten", "moment",
+    "não", "nao",
+    "aspetta", "aspetti",
+    "nee", "wacht", "pauze",
+    "нет", "подожди", "погоди", "пауза",
+    "لا", "انتظر", "لحظة", "توقف مؤقت",
+    "不", "等等", "等一下", "暂停", "暫停",
+    "いいえ", "待って", "ちょっと待って", "一時停止",
+    "아니", "아니요", "잠깐", "기다려", "일시 정지",
+    "nie", "czekaj", "poczekaj", "pauza",
+    "hayır", "bekle", "duraklat",
+    "ні", "зачекай", "чекай",
+    "नहीं", "इंतज़ार करो", "पॉज़",
+    "nej", "vänta",
+    "nei", "vent",
+    "ei", "odota", "tauko",
+    "ne", "počkej", "počkejte",
+    "όχι", "περίμενε", "παύση",
+    "nu", "așteaptă", "asteapta", "pauză",
+    "nem", "várj", "szünet",
+    "không", "đợi", "đợi chút", "chờ chút", "tạm dừng",
+}
+STOP_NOW = {norm(s) for s in STOP_NOW}
+STOP_HOLD = {norm(s) for s in STOP_HOLD}
+STOP = STOP_NOW | STOP_HOLD
+NOW = set(STOP_NOW)  # these end what is under way even before the sentence is over
 # What ends a countdown when a sentence begins with it, in the languages that the speech models know: no, stop, wait, cancel and "don't send it".
 NO = {
     "English": "no|nope|not|stop|wait|cancel|don't|do not|hold (?:on|it|off)|hang on|never ?mind|(?:oh|actually) no",
@@ -49,7 +145,7 @@ NO = {
     "Slovenian": "še ne|ne (?:pošlji|pošiljaj|še)|počakaj(?:te)?|prekliči|ustavi|nehaj|stoj",
     "Croatian": "još ne|ne (?:pošalji|šalji|još)|nemoj(?:te)?|(?:pri)?čekaj(?:te)?|otkaži|odustani|poništi|prekini|stani|stoj|zaustavi",
     "Bulgarian": "не|още не|недей|стоп|спри|(?:по|из)?чакай|откажи|отказ|отмяна",
-    "Romanian": "încă nu|nu (?:(?:l|o|le|mai) )?(?:trimite(?:[țţ]i)?|încă|acum)|opre[șş]te|anulează|a[șş]teaptă|renun[țţ]ă|stai",
+    "Romanian": "încă nu|nu (?:(?:l|o|le|mai) )?(?:trimite(?:[țţ]i)?|încă|acum)|opre[șş]te|anulează|a[șş]teaptă|renun[țţ]ă",
     "Hungarian": "nem|(?:meg)?állj|várj|mégsem?|még ne|ne (?:küldd|küldje|még|most)",
     "Greek": "όχι|μην?|στοπ|σταμάτα|σταμάτησε|στάσου|περίμενε|ακύρω(?:ση|σε)|άκυρο",
     "Latvian": "nē|vēl ne|nesūtiet|nesūti|pagaidi(?:et)?|gaidi|atcelt?|beidz|apstājies",
@@ -59,14 +155,83 @@ NO = {
     "Ukrainian": "ні|не|ще не|стоп|стій|(?:за|по)?чекай|скасу(?:й|вати)|зупинись",
     "Hebrew": "לא|(?:עדיין|עוד) לא|אל ת\\w+|ת?עצור|ת?עצרי|ת?חכה|ת?חכי|רגע|שניי?ה|ת?בטלי?|ביטול|תפסיקי?|סטופ|עזוב|עזבי",
 }
+# Additional languages beyond NO's fixed table (keeps NO.keys() backward-compatible).
+EXTRA_NO = {
+    "Arabic": "لا|كلا|توقف|قف|انتظر|إلغاء|الغاء|ألغ|لا ترسل",
+    "Turkish": "hayır|dur|durdur|iptal(?: et)?|bekle|gönderme|yapma|vazgeç",
+    "Hindi": "नहीं|मत(?: भेजो)?|रुको|रोको|रद्द(?: करो)?|कैंसिल",
+    "Norwegian": "nei|ikke|send (?:den |det )?ikke|vent|avbryt|stopp|la være",
+    "Vietnamese": "không|đừng(?: gửi)?|dừng(?: lại)?|h[uủỷ]y(?: bỏ)?|đợi|chờ",
+}
+EXTRA_NO_DENSE = {
+    "Chinese": "不要|别发|別發|取消|停止|等等|等一下",
+    "Japanese": "いいえ|いや|やめて|止めて|とめて|待って|ちょっと待って|キャンセル|送らないで|ダメ|だめ",
+    "Korean": "아니(?:요|오)?|멈춰|취소|잠깐|기다려|그만|보내지 마",
+}
 # These are a no only when nothing follows, or another word for no: "Ne, počkej". "Ne" is one in Czech, but in Finnish it means "they", and "nu" is
-# "now" in Swedish, "ei" is "hey" in Portuguese, "le" is "the" in French, "para" is "for" in Spanish, "pare" is "it seems" in Italian and "די" is also "quite".
-NO_ALONE = "ne|ei|nu|le|para|pare|די"
-REFUSAL = re.compile(rf"(?:(?:{NO_ALONE}) )*(?:{'|'.join(NO.values())})\b")
+# "now" in Swedish, "ei" is "hey" in Portuguese, "le" is "the" in French, "para" is "for" in Spanish, "pare" is "it seems" in Italian, "stai" is "you stay" in Italian, "不" starts positive words like "不错", and "די" is also "quite".
+NO_ALONE = "ne|ei|nu|le|para|pare|stai|די|不"
+REFUSAL = re.compile(
+    rf"(?:(?:{NO_ALONE}) )*(?:{'|'.join((*NO.values(), *EXTRA_NO.values()))}){_WB_R}|(?:{'|'.join(EXTRA_NO_DENSE.values())})"
+)
 CLOSE = {"go to sleep", "stop listening", "close softfall", "goodbye softfall", "that's all", "that is all"}
 CLEAR = re.compile(r"(?:clear|remove|hide|erase|wipe)(?: away)? (?:the |all |your |my |those |these |that |all the )*(?:drawings?|marks?|notes?|circles?|arrows?|annotations?|box(?:es)?)(?: (?:on|from|off) (?:the |my )?screen)?")
 UNMUTE = {"unmute", "unmute yourself", "listen again", "unmute the microphone", "unmute the mic"}
-HELP = {"help", "help me", "what can you do", "what can you do for me", "what can i say", "what can i ask", "what can i ask you", "show me what you can do", "how do you work"}
+HELP = {
+    # English
+    "help", "help me", "what can you do", "what can you do for me", "what can i say", "what can i ask", "what can i ask you", "show me what you can do", "how do you work",
+    # Hebrew
+    "עזרה", "עזור לי", "תעזור לי", "תעזרי לי", "מה אתה יכול לעשות", "מה את יכולה לעשות", "מה אפשר להגיד", "מה אפשר לשאול", "תראה לי מה אתה יכול לעשות", "איך אתה עובד",
+    # Spanish
+    "ayuda", "ayúdame", "ayudame", "qué puedes hacer", "que puedes hacer", "qué puedo decir", "que puedo decir", "muéstrame qué puedes hacer", "cómo funcionas", "como funcionas",
+    # French
+    "aide", "aide moi", "aidez moi", "que peux tu faire", "qu'est ce que tu peux faire", "que puis je dire", "montre moi ce que tu peux faire", "comment tu fonctionnes",
+    # German
+    "hilfe", "hilf mir", "was kannst du", "was kannst du tun", "was kann ich sagen", "zeig mir was du kannst", "wie funktionierst du",
+    # Portuguese
+    "ajuda", "me ajuda", "ajude me", "o que você pode fazer", "o que voce pode fazer", "o que podes fazer", "o que posso dizer", "mostre o que você pode fazer", "como você funciona",
+    # Italian
+    "aiuto", "aiutami", "cosa puoi fare", "che cosa puoi fare", "cosa posso dire", "mostrami cosa puoi fare", "come funzioni",
+    # Dutch
+    "hulp", "help mij", "wat kun je doen", "wat kan je doen", "wat kan ik zeggen", "laat zien wat je kunt", "hoe werk je",
+    # Russian
+    "помощь", "помоги", "помоги мне", "что ты умеешь", "что ты можешь делать", "что я могу сказать", "покажи что ты умеешь", "как ты работаешь",
+    # Arabic
+    "مساعدة", "ساعدني", "ماذا يمكنك أن تفعل", "ماذا تستطيع أن تفعل", "ماذا يمكنني أن أقول", "كيف تعمل",
+    # Chinese
+    "帮助", "幫助", "帮帮我", "幫幫我", "你能做什么", "你能做什麼", "你可以做什么", "我可以说什么", "你怎么工作",
+    # Japanese
+    "ヘルプ", "助けて", "たすけて", "何ができる", "なにができる", "何ができますか", "何を言えばいい", "使い方",
+    # Korean
+    "도움말", "도움", "도와줘", "뭘 할 수 있어", "무엇을 할 수 있어", "무엇을 할 수 있나요", "뭐라고 말할 수 있어", "어떻게 작동해",
+    # Polish
+    "pomoc", "pomóż", "pomóż mi", "co potrafisz", "co możesz zrobić", "co mogę powiedzieć", "jak działasz",
+    # Turkish
+    "yardım", "yardım et", "bana yardım et", "ne yapabilirsin", "neler yapabilirsin", "ne diyebilirim", "nasıl çalışıyorsun",
+    # Ukrainian
+    "допомога", "допоможи", "допоможи мені", "що ти вмієш", "що ти можеш робити", "що я можу сказати", "як ти працюєш",
+    # Hindi
+    "मदद", "मदद करो", "मेरी मदद करो", "सहायता", "तुम क्या कर सकते हो", "आप क्या कर सकते हैं", "मैं क्या कह सकता हूँ",
+    # Swedish
+    "hjälp", "hjälp mig", "vad kan du göra", "vad kan jag säga", "hur fungerar du",
+    # Norwegian
+    "hjelp", "hjelp meg", "hva kan du gjøre", "hva kan jeg si", "hvordan fungerer du",
+    # Danish
+    "hjælp", "hjælp mig", "hvad kan du gøre", "hvad kan jeg sige", "hvordan virker du",
+    # Finnish
+    "apu", "apua", "auta minua", "mitä osaat tehdä", "mitä voit tehdä", "mitä voin sanoa", "miten toimit",
+    # Czech
+    "nápověda", "pomoz mi", "co umíš", "co můžeš udělat", "co můžu říct", "jak funguješ",
+    # Greek
+    "βοήθεια", "βοήθησέ με", "τι μπορείς να κάνεις", "τι μπορώ να πω", "πώς λειτουργείς",
+    # Romanian
+    "ajutor", "ajută mă", "ajuta ma", "ce poți face", "ce poti face", "ce pot spune", "cum funcționezi",
+    # Hungarian
+    "segítség", "segíts", "segíts nekem", "mit tudsz csinálni", "mit mondhatok", "hogyan működsz",
+    # Vietnamese
+    "trợ giúp", "giúp tôi", "giúp đỡ", "bạn có thể làm gì", "tôi có thể nói gì", "bạn hoạt động như thế nào",
+}
+HELP = {norm(s) for s in HELP}
 MUTE = {"mute yourself", "mute the microphone", "mute the mic", "mute your microphone", "mute the orb", "mute softfall"}
 # Names of buttons in the other languages that the speech models know: what closes, what quits, what loses work or money, what sends.
 # A word that also means "end" or "output" counts only as the whole name.
@@ -98,6 +263,21 @@ ABROAD = {
     "Hebrew": ("סגור|סגירה|סגירת", "צא|יציאה|סיום [\"״]\\w+|סיום בכל זאת", "מחק|מחיקה|מחיקת|הסר|הסרה|הסרת|ביטול השינויים|אל תשמור|לא לשמור|ללא שמירה|לאשפה|לפח|לסל המי?חזור|(?:ריקון|פינוי) ה?אשפה|קנה|קנייה|קניה|רכוש|רכישה|שלם|לתשלום|בצע הזמנה", "שלח|שליחה|שליחת|פרסם"),
 }
 SHUT, QUIT, LOST, SENT = ("|".join(column) for column in zip(*ABROAD.values()))
+# Additional languages beyond ABROAD's fixed table (keeps ABROAD.keys() backward-compatible).
+EXTRA_ABROAD = {
+    "Arabic": ("إغلاق|اغلاق|أغلق|اغلق", "خروج|إنهاء|انهاء", "حذف|احذف|إزالة|مسح|امسح|عدم الحفظ|إفراغ سلة المهملات|شراء|دفع|ادفع|اطلب", "إرسال|ارسال|نشر"),
+    "Turkish": ("kapat", "çık|çıkış", "sil|kaldır|kaydetme|çöp kutusunu boşalt|satın al|öde|sipariş ver", "gönder|yayınla|yayımla"),
+    "Hindi": ("बंद कर(?:ें|ो|ना)", "बाहर निकल(?:ें|ो)", "हटा(?:एं|एँ|ओ)|डिलीट(?: कर(?:ें|ो))?|मिटा(?:एं|ओ)|सहेजें नहीं|खरीद(?:ें|ो)|भुगतान(?: करें)?", "भेज(?:ें|ो)|प्रकाशित कर(?:ें|ो)"),
+    "Norwegian": ("lukk", "avslutt", "slett|fjern|ikke lagre|tøm papirkurv(?:en)?|kjøp|betal|bestill", "send|publiser"),
+    "Vietnamese": ("đóng", "thoát", "xóa|xoá|gỡ bỏ|không lưu|dọn thùng rác|mua|thanh toán|đặt hàng", "gửi|đăng|xuất bản"),
+}
+EXTRA_ABROAD_DENSE = {
+    "Chinese": ("关闭|關閉|关掉", "退出|結束|结束", "删除|刪除|移除|清空回收站|不保存|不儲存|购买|購買|支付|付款|下单|下單", "发送|發送|发布|發布|提交"),
+    "Japanese": ("閉じる|閉じて", "終了", "削除|消去|消す|保存しない|ゴミ箱を空に|購入|支払(?:う|い)|注文", "送信|公開|投稿"),
+    "Korean": ("닫기|닫아", "종료", "삭제|제거|저장 안 함|휴지통 비우기|구매|결제|주문", "보내기|전송|게시"),
+}
+EXTRA_SHUT, EXTRA_QUIT, EXTRA_LOST, EXTRA_SENT = ("|".join(column) for column in zip(*EXTRA_ABROAD.values()))
+DENSE_SHUT, DENSE_QUIT, DENSE_LOST, DENSE_SENT = ("|".join(column) for column in zip(*EXTRA_ABROAD_DENSE.values()))
 # Restart, log out and uninstall as macOS and GNOME write them, then shut down, which counts only as the whole name: it also turns off a setting.
 POWER = {
     "German": ("neu ?start(?:en)?|abmelden|herunterfahren|deinstallieren", "ausschalten"),
@@ -127,24 +307,50 @@ TRASH = (
     "корзина|кошик|смітник|אשפה|פח|סל המי?חזור"
 )
 # Leaving full screen loses nothing. Deleting a picture of it does.
-LEAVE = re.compile(rf"\b(?:{SHUT}|{QUIT})\b", re.IGNORECASE)
+LEAVE = re.compile(rf"{_WB_L}(?:{SHUT}|{QUIT}|{EXTRA_SHUT}|{EXTRA_QUIT}){_WB_R}|(?:{DENSE_SHUT}|{DENSE_QUIT})", re.IGNORECASE)
 FULL = re.compile(
-    r"vollbild|plein écran|pantalla completa|tela cheia|ecrã (?:inteiro|completo)|tutto schermo|schermo intero|schermvullend|volledig scherm|pełno\w*ekran|(?:pełn|cał)\w+ ekran|(?:hel|full)skärm|fuld ?skærm|"
+    r"vollbild|plein écran|pantalla completa|tela cheia|ecrã (?:inteiro|completo)|tutto schermo|schermo intero|schermvullend|volledig scherm|pełno\w*ekran|(?:pełn|cał)\w+ ekran|(?:hel|full)skärm|fullskjerm|fuld ?skærm|"
     r"koko näy|täisekraan|celoobrazovk|cel\w+ obrazovk|cel\w* ?zaslon|cjelozaslon|cijel\w+ zaslon|teljes képernyő|πλήρ\w+ οθόνη|ecran complet|tot ecran|pilnekrān|vis\w+ ekran|"
-    r"(?:цял|пълен|весь|полн\w+) [еэ]кран|полноэкран|повноекран|מסך מלא",
+    r"(?:цял|пълен|весь|полн\w+) [еэ]кран|полноэкран|повноекран|מסך מלא|ملء الشاشة|tam ekran|toàn màn hình|全屏|全螢幕|フルスクリーン|全画面|전체 화면",
     re.IGNORECASE,
 )
 # Work or money may be lost, so these need a yes.
 LOSES = re.compile(
-    r"\b(?:close|quit|exit(?! full)|force quit|end task|kill|terminate|delete|remove|erase|discard|don['’]t save|empty|uninstall|format (?:disk|drive|volume|partition)|replace all|"
+    rf"{_WB_L}(?:close|quit|exit(?! full)|force quit|end task|kill|terminate|delete|remove|erase|discard|don['’]t save|empty|uninstall|format (?:disk|drive|volume|partition)|replace all|"
     r"(?:move|send|put)\b.* (?:to|in) (?:the )?(?:trash|(?:recycl(?:e|ing) )?bin|waste ?basket|waste bin)|clear (?:\w+ ){0,3}(?:data|history)|factory (?:data )?reset|overwrite|"
     r"(?:confirm|make|submit|send|complete|authori[sz]e) (?:the |your |my |a )?payment|"
-    rf"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart|{SHUT}|{QUIT}|{LOST}|{AGAIN}|^(?:{OFF})(?=\W*$))\b",
+    rf"buy|pay|purchase|order|checkout|check out|transfer|sign out|log out|shut ?down|power off|restart|{SHUT}|{QUIT}|{LOST}|{AGAIN}|{EXTRA_SHUT}|{EXTRA_QUIT}|{EXTRA_LOST}|^(?:{OFF})(?=\W*$)){_WB_R}"
+    rf"|(?:{DENSE_SHUT}|{DENSE_QUIT}|{DENSE_LOST})",
     re.IGNORECASE,
 )
 # Hard to take back, but clear once asked for. These wait a moment, so they can be cancelled.
-RISKY = re.compile(rf"\b(?:send|publish|post|submit|unsubscribe|{SENT})\b", re.IGNORECASE)
-CLOSE_TAB = re.compile(rf"(?:close|{SHUT})(?: tab)?|tab (?:{SHUT})")
+RISKY = re.compile(
+    rf"{_WB_L}(?:send|publish|post|submit|unsubscribe|{SENT}|{EXTRA_SENT}){_WB_R}|(?:{DENSE_SENT})",
+    re.IGNORECASE,
+)
+# Browser "tab" equivalents across all 26 supported languages (plus inflected/definite forms).
+TAB_WORDS = (
+    r"tabs?|כרטיסיי?ה|הכרטיסיי?ה|טאב|הטאב|לשונית|הלשונית|pestañas?|l['’]?onglets?|reiter|"
+    r"abas?|separador(?:es)?|guias?|sched[ae]|tabblad(?:en)?|вкладк[ауи]|таб|"
+    r"(?:علامة )?(?:ال)?تبويب|لسان|kart[aęyu]|zakładk[aęi]|sekmey?i?|sekmeler|टैब|"
+    r"flik(?:en|ar)?|tabb(?:en)?|faneblad(?:et)?|fan[ea]n?|faner|välileh(?:ti|den|teä)|tabi|"
+    r"panel|záložk[au]|καρτέλ(?:α|ας|ες)|fil[ăae]|tabul|lap(?:ot)?|fül(?:et)?|tabot|thẻ|"
+    r"kartic[au]|zavihek|vahekaart|cilne|kortelė"
+)
+TAB_DENSE = r"标签页|标签|標籤頁|標籤|分页|分頁|选项卡|選項卡|タブ|탭"
+TAB = re.compile(rf"{_WB_L}(?:{TAB_WORDS}){_WB_R}|(?:{TAB_DENSE})", re.IGNORECASE)
+_TAB_ART = r"(?:(?:the|a|an|this|that|el|la|las|los|le|les|l'|der|die|das|den|dem|o|os|as|de|het|את|ה|την|της|του|a|az|un|una|в|на)\s+)?"
+_SHUT_ALL = rf"close|{SHUT}|{EXTRA_SHUT}"
+CLOSE_TAB = re.compile(
+    rf"(?:(?:{_SHUT_ALL})(?:\s+{_TAB_ART}(?:{TAB_WORDS}))?|(?:{_TAB_ART}(?:{TAB_WORDS})\s+(?:{_SHUT_ALL}))|"
+    rf"(?:{DENSE_SHUT})(?:\s*(?:{TAB_DENSE}))?|(?:(?:{TAB_DENSE})\s*(?:を|을|를)?\s*(?:{DENSE_SHUT})))",
+    re.IGNORECASE,
+)
+
+
+def mentions_tab(text):
+    """Whether the spoken words mention a browser tab in any supported language."""
+    return bool(TAB.search(norm(text.replace("’", "'"))))
 # Short names count only as the whole name: "foot" is a terminal, "Football Manager" is not.
 TERMINAL = re.compile(
     r"termin(?:[aáā]l|ator|ology|us)|termite|term\b|console|consola\b|kon[sz]ol|ptyxis|iterm|ghostty|kitty|alacritty|warp|rxvt|yakuake|guake|tilix|tilda|cmux|\bblack ?box\b|"
@@ -183,8 +389,144 @@ CHAT = re.compile(
 MAIL = re.compile(rf"^(?:{POST})$|mail|thunderbird|betterbird|outlook|\bevolution\b|\bgeary\b|mimestream", re.IGNORECASE)
 ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|perplexity|notion|zoom|linear", re.IGNORECASE)
 BROWSER = re.compile(r"chrom|firefox|safari|brave|edge|vivaldi|opera|\bzen\b|\barc\b", re.IGNORECASE)
+# Localized wake words and polite wrappers stripped by bare() and memory prefixes.
+_WAKE_LOCAL = r"softfall|סופטפול|סופט פול|софтфолл?|софт фол|سوفت ?فول|σοφτφολ|ソフトフォール|소프트폴|सॉफ्टफॉल"
+_POLITE = (
+    r"please|now|softfall|בבקשה|por favor|s'il (?:te|vous) pla[îi]t|bitte|per favore|alsjeblieft|alstublieft|"
+    r"пожалуйста|من فضلك|لو سمحت|お願いします|ください|제발|proszę|lütfen|будь ласка|कृपया|"
+    r"snälla|tack|takk|vær så snill|venligst|kiitos|ole hyvä|prosím|παρακαλώ|te rog|kérlek|làm ơn|"
+    r"סופטפול|софтфолл?|سوفت ?فول|ソフトフォール|소프트폴|सॉफ्टफॉल"
+)
+_YES_EN = r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*"
+_YES_MULTI = (
+    r"כן|בטח|אשר|מאשרת?|ת?אשרי?|ת?עש[הי] את זה|עשה את זה|קדימה|לך על זה|ת?סגו?רי? את זה|ת?מח?קי? את זה|"
+    r"s[íi]|claro|confirmar|confirmo|hazlo|adelante|ci[ée]rralo|b[óo]rralo|elim[íi]nalo|"
+    r"oui|d'accord|confirme[rz]?|vas y|fais le|ferme le|supprime le|"
+    r"ja|jawohl|bestätigen?|mach (?:es|das)|tu es|nur zu|schlie(?:ß|ss) es|lösch es|"
+    r"sim|fa(?:z|ça) isso|pode ir|vai em frente|fech[ae] isso|apag(?:a|ue) isso|"
+    r"sì|conferm[ao]|fallo|vai avanti|procedi|chiudilo|eliminalo|"
+    r"bevestig(?:en)?|doe (?:het|maar)|ga door|sluit het|verwijder het|"
+    r"да|подтверждаю|подтвердить|делай|сделай это|давай|закрой это|удали это|"
+    r"نعم|أجل|اجل|ايوه|أيوه|أكيد|اكيد|موافق|تأكيد|تاكيد|أكد|افعل ذلك|نفذ|استمر|أغلقه|اغلقه|احذفه|"
+    r"是的?|好的?|对|對|确认|確認|确定|確定|同意|执行|執行|继续|繼續|关闭它|關閉它|删除它|刪除它|"
+    r"はい|ええ|確認|承認|やって|実行して|続けて|進めて|閉じて|消して|削除して|"
+    r"네|예|확인|승인|해줘|진행해줘?|실행해줘?|닫아줘|지워줘|삭제해줘|"
+    r"tak|potwierdzam|potwierdź|zrób to|śmiało|zamknij to|usuń to|"
+    r"evet|onayla|onaylıyorum|yap|devam et|kapat|sil|"
+    r"так|підтверджую|підтвердити|роби|зроби це|давай|закрий це|видали це|"
+    r"जी हाँ|जी हां|हाँ|हां|पुष्टि करें|करो|कर दो|आगे बढ़ो|बंद करो|हटा दो|"
+    r"bekräfta|gör det|kör på|stäng den|ta bort den|"
+    r"bekreft|gjør det|kjør på|lukk den|slett den|"
+    r"bekræft|gør det|bare gør det|luk den|slet den|"
+    r"kyllä|joo|vahvista|tee se|anna mennä|sulje se|poista se|"
+    r"ano|potvrdit|potvrzuji|udělej to|zavři to|smaž to|"
+    r"ναι|επιβεβαίωση|επιβεβαιώνω|κάνε το|κάντο|προχώρα|κλείσε το|διέγραψέ το|"
+    r"da|confirmă?|fă o|continuă|închide l|șterge l|"
+    r"igen|megerősítem|megerősítés|csináld|tedd meg|zárd be|töröld|"
+    r"có|vâng|đúng|đồng ý|xác nhận|làm đi|tiếp tục|đóng đi|x[oó]a đi"
+)
 # A recognizer writes "Yeah." for coughs, noise and sometimes for "no", so that word alone is not a yes.
-YES = re.compile(r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*")
+YES = re.compile(
+    rf"(?:{_YES_EN})|(?:(?:{_YES_MULTI})(?: ?(?:{_YES_MULTI}))*(?: ?(?:{_POLITE}))*)",
+    re.IGNORECASE,
+)
+# Strict assistant-directed memory commands across all 26 supported languages.
+MEMORY_PREFIX = (
+    r"^\s*(?:(?:hey|hi|ok|okay|please|um+|uh+|אוקיי|היי|בבקשה|bitte|hallo|salut|s'il (?:te|vous) pla[îi]t|hola|por favor|olá|ciao|per favore|hoi|alsjeblieft|"
+    r"привет|пожалуйста|привіт|будь ласка|مرحبا|من فضلك|لو سمحت|请|請|お願い|제발|proszę|lütfen|कृपया|snälla|vær så snill|venligst|ole hyvä|prosím|παρακαλώ|te rog|kérlek|làm ơn)"
+    rf"{_WB_R}[\s,.、，]*)*(?:(?:{_WAKE_LOCAL}){_WB_R}[\s,.、，]*)?"
+    r"(?:(?:please|can you|could you|would you|will you|i want you to|i need you to|בבקשה|אפשר|תוכל|תוכלי|bitte|kannst du|s'il (?:te|vous) pla[îi]t|peux[- ]tu|"
+    r"por favor|puedes|pode|per favore|puoi|alsjeblieft|kun je|пожалуйста|можешь|будь ласка|من فضلك|请|請|proszę|lütfen|कृपया|prosím|παρακαλώ|te rog|kérlek|làm ơn)"
+    rf"{_WB_R}[\s,.、，]*)*"
+)
+_REMEMBER_HEAD = (
+    r"remember(?:\s+that)?|keep in mind(?:\s+that)?|from now on|don['’]t forget(?!\s+to\b)(?:\s+that)?|"
+    r"ת?זכור(?:י)?(?:\s+ש)?|זכרי(?:\s+ש)?|לזכור(?:\s+ש)?|מ?עכשיו(?:\s+והלאה)?|אל תשכח(?:י)?(?!\s+ל)(?:\s+ש)?|"
+    r"recuerd[ae](?:\s+que)?|ten en cuenta(?:\s+que)?|a partir de ahora|no olvides(?:\s+que)?|"
+    r"souviens[- ]toi(?:\s+que)?|rappelle[- ]toi(?:\s+que)?|retiens(?:\s+que)?|désormais|à partir de maintenant|n['’]oublie pas(?!\s+de\b)(?:\s+que)?|"
+    r"merke?\s+dir(?:\s+dass)?|merken sie sich|ab jetzt|ab sofort|vergiss nicht(?!\s+zu\b)(?:\s+dass)?|"
+    r"lembr[ae](?:-se)?(?:\s+de)?(?:\s+que)?|guard[ae](?:\s+que)?|a partir de agora|não (?:se )?esqueç[ae]|"
+    r"ricorda(?:ti)?(?:\s+che)?|tieni a mente(?:\s+che)?|d['’]ora in poi|non dimenticare(?!\s+di\b)(?:\s+che)?|"
+    r"onthoud(?:\s+dat)?|vanaf nu|vergeet niet(?:\s+dat)?|"
+    r"запомни(?:те)?(?:\s+что)?|имей(?:те)? в виду|с этого момента|не забудь(?:те)?(?:\s+что)?|"
+    r"تذكر(?:\s+أن)?|احفظ(?:\s+أن)?|من الآن(?: فصاعدا)?|لا تنس(?:ى)?(?:\s+أن)?|"
+    r"zapamiętaj(?:\s+że)?|pamiętaj(?:\s+że)?|od teraz|nie zapomnij(?:\s+że)?|"
+    r"hatırla|unutma|aklında tut|bundan sonra|"
+    r"запам['’]ятай(?:те)?(?:\s+що)?|відтепер|не забудь(?:те)?(?:\s+що)?|"
+    r"याद रख(?:ो|ना|िए)|अब से|भूलना मत|"
+    r"kom ihåg(?:\s+att)?|från och med nu|glöm inte(?:\s+att)?|"
+    r"husk(?:\s+at)?|fra nå av|ikke glem(?:\s+at)?|"
+    r"fra nu af|glem ikke(?:\s+at)?|"
+    r"muista(?:\s+että)?|tästä lähtien|älä unohda(?:\s+että)?|"
+    r"zapamatuj(?:\s+si)?(?:\s+že)?|pamatuj(?:\s+si)?(?:\s+že)?|od teď|nezapomeň(?:\s+že)?|"
+    r"θυμήσου(?:\s+ότι)?|να θυμάσαι(?:\s+ότι)?|από εδώ και πέρα|μην ξεχάσεις(?:\s+ότι)?|"
+    r"[țt]ine minte(?:\s+c[ăa])?|re[țt]ine(?:\s+c[ăa])?|aminte[șs]te[- ][țt]i|de acum [îi]nainte|nu uita(?:\s+c[ăa])?|"
+    r"jegyezd meg(?:\s+hogy)?|emlékezz(?:\s+rá)?|mostantól|ne felejtsd el(?:\s+hogy)?|"
+    r"(?:hãy )?nhớ(?:\s+rằng)?|ghi nhớ|từ giờ|đừng quên(?:\s+rằng)?"
+)
+_REMEMBER_DENSE = r"记住|記住|以后|以後|从现在起|從現在起|别忘了|別忘了|覚えて(?:おいて|いて|ください)?|記憶して|これからは|忘れないで|기억해(?:줘|둬)?|앞으로|잊지\s*마"
+_REMEMBER_SOV_TAIL = rf"(?:覚えて(?:おいて|いて|ください)?|記憶して|忘れないで|기억해(?:줘|둬)?|잊지\s*마|{_WB_L}(?:hatırla|unutma|aklında tut|याद रख(?:ो|ना|िए)|भूलना मत)){_WB_R}[.!?。！？\s]*$"
+REMEMBER_CMD = re.compile(
+    rf"(?:{MEMORY_PREFIX}(?:(?:{_REMEMBER_HEAD}){_WB_R}|(?:{_REMEMBER_DENSE})))|(?:{_REMEMBER_SOV_TAIL})",
+    re.IGNORECASE,
+)
+_FORGET_HEAD = (
+    r"forget|clear\s+(?:all\s+)?(?:your|my)\s+memor(?:y|ies)|"
+    r"ת?שכח(?:י)?|שכחי|לשכוח|ת?נקה את הזיכרון|מחק(?:י)? את הזיכרון|"
+    r"olvida(?:te)?|olvide|borra\s+(?:toda\s+)?(?:tu|mi)\s+memoria|"
+    r"oublie[rz]?|efface\s+(?:toute\s+)?(?:ta|ma)\s+mémoire|"
+    r"vergiss|vergessen sie|lösch(?:e)?\s+(?:dein|mein)\s+gedächtnis|lösch(?:e)?\s+(?:alle\s+)?erinnerungen|"
+    r"esqueç[ae](?:-se)?|apag(?:a|ue)\s+(?:a\s+)?(?:sua|minha)\s+memória|"
+    r"dimentica|cancella\s+(?:la\s+)?(?:tua|mia)\s+memoria|"
+    r"vergeet|wis\s+(?:je|mijn)\s+geheugen|"
+    r"забудь(?:те)?|очисти(?:те)?\s+память|сотри(?:те)?\s+память|"
+    r"انس(?:ى)?|إنس(?:ى)?|امسح الذاكرة|امح الذاكرة|"
+    r"zapomnij|wyczyść pamięć|"
+    r"unut|hafızayı (?:temizle|sil)|"
+    r"очисти(?:те)?\s+пам['’]ять|"
+    r"भूल जा(?:ओ|इए)|मेमोरी साफ करो|याददाश्त मिटाओ|"
+    r"glöm|rensa minnet|"
+    r"glem|tøm minnet|slett minnet|ryd hukommelsen|slet hukommelsen|"
+    r"unohda|tyhjennä muisti|"
+    r"zapomeň(?:te)?|vymaž paměť|"
+    r"ξέχασ[εέ]|ξέχνα|καθάρισε τη μνήμη|διέγραψε τη μνήμη|"
+    r"uit[ăa]|[șs]terge memoria|"
+    r"felejtsd el|felejts|töröld a memóriát|"
+    r"(?:hãy )?quên(?:\s+đi)?|x[oó]a bộ nhớ|x[oó]a trí nhớ"
+)
+_FORGET_DENSE = r"忘记|忘記|忘掉|清除记忆|清除記憶|清空记忆|清空記憶|忘れて(?:ください)?|記憶を消して|メモリを消して|잊어(?:줘|버려)?|기억\s*(?:지워|삭제해|초기화)"
+_FORGET_SOV_TAIL = rf"(?:忘れて(?:ください)?|記憶を消して|メモリを消して|잊어(?:줘|버려)?|기억\s*(?:지워|삭제해|초기화)|{_WB_L}(?:unut|hafızayı (?:temizle|sil)|भूल जा(?:ओ|इए)|मेमोरी साफ करो|याददाश्त मिटाओ)){_WB_R}[.!?。！？\s]*$"
+FORGET_CMD = re.compile(
+    rf"(?:{MEMORY_PREFIX}(?:(?:{_FORGET_HEAD}){_WB_R}|(?:{_FORGET_DENSE})))|(?:{_FORGET_SOV_TAIL})",
+    re.IGNORECASE,
+)
+_FORGET_ALL_HEAD = (
+    r"forget\s+(?:everything|all(?:\s+(?:of\s+)?(?:your|my|the|those)?\s*(?:memories|facts|notes|preferences|lines)?)?)|"
+    r"clear\s+(?:all\s+)?(?:your|my)\s+memor(?:y|ies)|"
+    r"ת?שכח(?:י)?\s+(?:את\s+)?הכו?ל|ת?נקה את הזיכרון|מחק(?:י)? את הזיכרון|"
+    r"olvida(?:te)?\s+todo|borra\s+(?:toda\s+)?(?:tu|mi)\s+memoria|"
+    r"oublie[rz]?\s+tout|efface\s+(?:toute\s+)?(?:ta|ma)\s+mémoire|"
+    r"vergiss\s+alles|lösch(?:e)?\s+(?:dein|mein)\s+gedächtnis|lösch(?:e)?\s+alle\s+erinnerungen|"
+    r"esqueç[ae]\s+tudo|apag(?:a|ue)\s+(?:a\s+)?(?:sua|minha)\s+memória|"
+    r"dimentica\s+tutto|cancella\s+(?:la\s+)?(?:tua|mia)\s+memoria|"
+    r"vergeet\s+alles|wis\s+(?:je|mijn)\s+geheugen|"
+    r"забудь(?:те)?\s+вс[её]|очисти(?:те)?\s+память|сотри(?:те)?\s+память|"
+    r"انس(?:ى)?\s+كل شيء|امسح الذاكرة|امح الذاكرة|"
+    r"zapomnij\s+wszystko|wyczyść pamięć|"
+    r"her şeyi unut|hafızayı (?:temizle|sil)|"
+    r"очисти(?:те)?\s+пам['’]ять|"
+    r"सब कुछ भूल जा(?:ओ|इए)|मेमोरी साफ करो|याददाश्त मिटाओ|"
+    r"glöm\s+allt|rensa minnet|glem\s+alt|tøm minnet|slett minnet|ryd hukommelsen|slet hukommelsen|"
+    r"unohda\s+kaikki|tyhjennä muisti|zapomeň(?:te)?\s+vše(?:chno)?|vymaž paměť|"
+    r"ξέχασ[εέ]\s+τα\s+(?:όλα|πάντα)|ξέχνα\s+τα\s+(?:όλα|πάντα)|καθάρισε τη μνήμη|"
+    r"uit[ăa]\s+tot|[șs]terge memoria|felejts(?:d)?\s+el\s+mindent|töröld a memóriát|"
+    r"(?:hãy )?quên\s+(?:hết|tất cả)|x[oó]a bộ nhớ|x[oó]a trí nhớ"
+)
+_FORGET_ALL_DENSE = r"忘记(?:所有|一切)|忘記(?:所有|一切)|清除记忆|清除記憶|清空记忆|清空記憶|(?:全部|すべて)忘れて|記憶を消して|メモリを消して|(?:다|모두)\s*잊어(?:줘|버려)?|기억\s*(?:지워|삭제해|초기화)"
+FORGET_ALL = re.compile(
+    rf"(?:{MEMORY_PREFIX}(?:(?:{_FORGET_ALL_HEAD}){_WB_R}|(?:{_FORGET_ALL_DENSE})))",
+    re.IGNORECASE,
+)
 IT = "(?:it|eat|eight|ate|hit|that|this)"
 # How the speech models write "close it" and "delete it" when they get them wrong. Only an answer to that question may sound like this.
 SOUNDS = {
@@ -222,17 +564,28 @@ MODE = re.compile(r"(?:the )?(?:full ?screen\b.*|picture in picture|.+ (?:mode|v
 hold_words, ask_words = [], []  # more words that wait or need a yes, from the settings
 
 
+_LEAD_LOCAL = re.compile(
+    rf"^(?:(?:{_WAKE_LOCAL}|אוקיי|היי|בבקשה|bitte|s'il (?:te|vous) pla[îi]t|por favor|per favore|alsjeblieft|alstublieft|пожалуйста|будь ласка|من فضلك|لو سمحت|请|請|お願い|제발|proszę|lütfen|कृपया|snälla|vær så snill|venligst|ole hyvä|prosím|παρακαλώ|te rog|kérlek|làm ơn) )+"
+)
+_TRAIL_LOCAL = re.compile(rf"(?: (?:{_POLITE}))+$")
+
+
 def bare(text):
     """An order without what people say around it: "okay stop please" is "stop"."""
-    return re.sub(r"(?: (?:please|now|softfall))+$", "", re.sub(rf"^{FILLER}", "", norm(text)))
+    cleaned = norm(text.replace("’", "'"))
+    cleaned = re.sub(rf"^{FILLER}", "", cleaned)
+    cleaned = _LEAD_LOCAL.sub("", cleaned)
+    cleaned = _TRAIL_LOCAL.sub("", cleaned)
+    return cleaned
 
 
 def agrees(text, answer=""):
     """Is this a yes to a question that asked for these words?"""
     if re.match(r"\W*(?:mm+|hm+)\b.*\?", text, re.IGNORECASE):
         return False  # "Hmm, close it?" only reads the question
+    raw = norm(text.replace("’", "'"))
     said = bare(text)
-    return any(YES.fullmatch(x) for x in (norm(text), said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
+    return any(x and YES.fullmatch(x) for x in (raw, said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
 
 
 def refuses(text, over=False):
@@ -246,23 +599,76 @@ def has(words, name):
     return any(re.search(rf"\b{re.escape(w)}\b", name, re.IGNORECASE) for w in words)
 
 
+_MOD_CANON = {
+    "control": "Control_L", "ctrl": "Control_L", "controll": "Control_L", "controlr": "Control_L",
+    "ctrll": "Control_L", "ctrlr": "Control_L",
+    "shift": "Shift_L", "shiftl": "Shift_L", "shiftr": "Shift_L",
+    "alt": "Alt_L", "altl": "Alt_L", "altr": "Alt_L",
+    "option": "Alt_L", "optionl": "Alt_L", "optionr": "Alt_L",
+    "opt": "Alt_L", "optl": "Alt_L", "optr": "Alt_L",
+    "super": "Super_L", "superl": "Super_L", "superr": "Super_L",
+    "command": "Super_L", "commandl": "Super_L", "commandr": "Super_L",
+    "cmd": "Super_L", "cmdl": "Super_L", "cmdr": "Super_L",
+    "meta": "Super_L", "metal": "Super_L", "metar": "Super_L",
+    "win": "Super_L", "winl": "Super_L", "winr": "Super_L", "windows": "Super_L",
+}
+_ENTER_KEYS = frozenset({"return", "enter", "kp_enter", "kpenter", "linefeed", "iso_enter", "isoenter", "numpad_enter", "numpadenter"})
+_DELETE_KEYS = frozenset({"delete", "del", "backspace", "back_space"})
+
+
+def parse_chord(keys):
+    """Split a key chord into canonical modifiers and lowercased primary keys regardless of token order."""
+    mods, primaries = set(), []
+    for raw in keys:
+        if not raw:
+            continue
+        low = str(raw).strip().lower()
+        compact = re.sub(r"[ _-]", "", low)
+        if compact in _MOD_CANON:
+            mods.add(_MOD_CANON[compact])
+        else:
+            primaries.append(low)
+    if not primaries and keys:
+        primaries = [str(keys[-1]).strip().lower()]
+    return mods, primaries
+
+
+def is_activate_key(keys):
+    """True when the chord contains an Enter or Space key that activates a focused button."""
+    _, primaries = parse_chord(keys)
+    return any(k in _ENTER_KEYS or k == "space" for k in primaries)
+
+
 def closes(keys):
     """Does this shortcut close something?"""
-    mods, key = set(keys[:-1]), keys[-1].lower()
-    return key in ("w", "q") and CMD in mods or key == "q" and "Super_L" in mods or key == "f4" and "Alt_L" in mods
+    mods, primaries = parse_chord(keys)
+    return any(
+        key in ("w", "q") and CMD in mods
+        or key == "q" and "Super_L" in mods
+        or key == "f4" and "Alt_L" in mods
+        for key in primaries
+    )
 
 
 def sends(keys, app):
     """Can this shortcut run a command or send a message?"""
-    mods, key = set(keys[:-1]), keys[-1].lower()
-    if key == "return":
+    mods, primaries = parse_chord(keys)
+    if any(k in _ENTER_KEYS for k in primaries):
         return bool(TERMINAL.search(app) or CHAT.search(app) or (MAIL.search(app) or BROWSER.search(app)) and mods - {"Shift_L"})  # many mail and chat pages send with Control+Return
-    return key == "d" and {"Super_L", "Shift_L"} <= mods and bool(MAIL.search(app))  # Mail on a Mac
+    if TERMINAL.search(app):
+        if any(k in ("m", "j") for k in primaries) and "Control_L" in mods:
+            return True  # Ctrl+M (CR) and Ctrl+J (LF) execute commands in POSIX terminals
+        if "v" in primaries and ({"Control_L", "Super_L"} & mods):
+            return True  # pasting into a terminal can execute multiline clipboard commands
+        if "insert" in primaries and "Shift_L" in mods:
+            return True  # Shift+Insert pastes X11 selection into terminals
+    return "d" in primaries and {"Super_L", "Shift_L"} <= mods and bool(MAIL.search(app))  # Mail on a Mac
 
 
 def copies(keys, app):
     """In a terminal on Linux Ctrl+Shift+C is Copy. The oldest ones and those on a Mac take it for Ctrl+C."""
-    return "Shift_L" in keys and keys[-1].lower() == "c" and not MAC and not re.search(r"xterm|rxvt", app, re.IGNORECASE)
+    mods, primaries = parse_chord(keys)
+    return "Shift_L" in mods and "c" in primaries and not MAC and not re.search(r"xterm|rxvt", app, re.IGNORECASE)
 
 
 # These three have no such command on a Mac, so Cmd+A is lost there. Terminal, iTerm2, Ghostty and the others select with it.
@@ -276,7 +682,8 @@ SELECT_ALL = re.compile(
 
 def selects_nothing(keys, app, words):
     """Is this "select all" in a terminal that takes the keys for something else, or for nothing? Whoever names the keys gets them."""
-    if tuple(keys) != (CMD, "a") or not TERMINAL.search(app) or re.search(r"\b(?:cmd|command|ctrl|control)[ +-]+a\b", words, re.IGNORECASE):
+    mods, primaries = parse_chord(keys)
+    if mods != {CMD} or primaries != ["a"] or not TERMINAL.search(app) or re.search(r"\b(?:cmd|command|ctrl|control)[ +-]+a\b", words, re.IGNORECASE):
         return False
     if MAC:
         return bool(NO_SELECT.search(app))
@@ -293,31 +700,30 @@ def danger(kind, what, app="", words=""):
         if has(ask_words, what):
             return "ask"
         # A browser brings a closed tab back.
-        if LOSES.search(LEAVE.sub("", what) if FULL.search(what) else what) and not (CLOSE_TAB.fullmatch(norm(what)) and BROWSER.search(app) and "tab" in norm(words).split()):
+        if LOSES.search(LEAVE.sub("", what) if FULL.search(what) else what) and not (CLOSE_TAB.fullmatch(norm(what.replace("’", "'"))) and BROWSER.search(app) and mentions_tab(words)):
             return "ask"
         return "wait" if RISKY.search(what) or has(hold_words, what) else ""
     if kind == "key":
         keys = what.split("+")
+        mods, primaries = parse_chord(keys)
         if closes(keys):
-            tab = keys[-1].lower() == "w" and len(keys) == 2 and BROWSER.search(app) and "tab" in norm(words).split()
+            tab = primaries == ["w"] and mods == {CMD} and BROWSER.search(app) and mentions_tab(words)
             return "" if tab else "ask"
-        if TERMINAL.search(app) and "Control_L" in keys and keys[-1].lower() in ("c", "d", "z", "\\", "backslash") and not copies(keys, app):
+        if TERMINAL.search(app) and "Control_L" in mods and any(k in ("c", "d", "z", "\\", "backslash") for k in primaries) and not copies(keys, app):
             return "ask"  # ends what runs there
-        if keys[-1] in ("Delete", "BackSpace") and {"Shift_L", "Super_L"} & set(keys) or {"Control_L", "Alt_L"} < set(keys) and keys[-1] in ("Delete", "BackSpace"):
+        if any(k in _DELETE_KEYS for k in primaries) and ({"Shift_L", "Super_L"} & mods or {"Control_L", "Alt_L"} <= mods):
             return "ask"
         return "wait" if sends(keys, app) else ""
     if kind == "drag":
         return "ask" if re.search(rf"\b(?:trash|bin|waste ?basket|delete|remove|{TRASH})\b", what, re.IGNORECASE) else ""
-    if kind == "type" and "\n" in what.rstrip() and TERMINAL.search(app):
+    if kind == "type" and ("\n" in what or "\r" in what) and TERMINAL.search(app):
         return "wait"  # a plain shell runs every line
     return ""
 
 
 def line_break(app):
     """The keys for a new line inside text. Return alone sends the first half in chats, terminals and many web pages."""
-    if TERMINAL.search(app):
-        return ("Control_L", "j")  # a new line for the agents that run there, in every terminal
-    return ("Shift_L", "Return") if CHAT.search(app) or BROWSER.search(app) or ASSISTANT.search(app) else ("Return",)
+    return ("Shift_L", "Return") if TERMINAL.search(app) or CHAT.search(app) or BROWSER.search(app) or ASSISTANT.search(app) else ("Return",)
 
 
 KEYS = {
@@ -360,8 +766,34 @@ def core(text):
     return text
 
 
-def norm(text):
-    return " ".join(re.findall(r"[\w'+]+", text.casefold()))
+ARTICLES = frozenset({"the", "a", "an", "my"})
+SINGLE_TAIL = re.compile(
+    rf"^(?:{VERB}|reload|refresh|quit|exit|back|print|reply|forward|archive|delete|remove|send|submit|post|mute|unmute|pause|resume|play|stop|cancel|clear|reset|share|download|upload|zoom|maximi[sz]e|sync|run|build|test|next|previous|prev)$",
+    re.IGNORECASE,
+)
+
+
+def _lcs_len(a, b):
+    if not a or not b:
+        return 0
+    dp = [0] * (len(b) + 1)
+    for x in a:
+        prev = 0
+        for j, y in enumerate(b, 1):
+            cur = dp[j]
+            dp[j] = prev + 1 if x == y else max(dp[j], dp[j - 1])
+            prev = cur
+    return dp[-1]
+
+
+def _prefix_overlap(before, prefix):
+    if not before or not prefix:
+        return 0.0
+    raw = _lcs_len(before, prefix) / max(len(before), len(prefix))
+    b_core = [w for w in before if w not in ARTICLES] or before
+    p_core = [w for w in prefix if w not in ARTICLES] or prefix
+    core_ratio = _lcs_len(b_core, p_core) / max(len(b_core), len(p_core))
+    return max(raw, core_ratio)
 
 
 def plain(name):
@@ -521,7 +953,7 @@ class Intent:
         only delays the one about "put the word banana in the", so it takes a few words to begin.
         """
         clauses, n, left = split(text), len(self.done), self.left(text)
-        if any(h.startswith(x) for h in HELP for x in (bare(text), norm(text))):
+        if any(x and h.startswith(x) for h in HELP for x in (bare(text), norm(text))):
             return False  # "what can you do" is answered here, for nothing
         act = None if self.stuck or n >= len(clauses) else self.match(clauses[n], True, world)
         if act and act.kind == "type" and n + 1 < len(clauses):
@@ -531,13 +963,28 @@ class Intent:
 
     def tail(self, clause):
         """ "Open the calculator and work out..." opened early. Return what came after."""
-        before = norm(self.said[-1]).split()
-        words = clause.split()
-        if self.done[-1].kind == "type" or [norm(w) for w in words[: len(before)]] != before:
+        if not self.done or self.done[-1].kind == "type":
             return ""
-        after = " ".join(words[len(before) :])
-        joined = re.match(r"^[,.;\s]*(?:and then|and|then|to)\s+(.+)$", after, re.IGNORECASE | re.DOTALL)
-        return joined[1].strip() if joined and len(joined[1].split()) > 1 else ""
+        before = [m.group().casefold() for m in WORD_SPAN.finditer(self.said[-1])]
+        tokens = [(m.group().casefold(), m.start(), m.end()) for m in WORD_SPAN.finditer(clause)]
+        if not before or len(tokens) < 2:
+            return ""
+        best = None
+        limit = min(len(tokens) - 1, len(before) + 6)
+        for k in range(1, limit + 1):
+            after = clause[tokens[k - 1][2] :]
+            joined = re.match(r"^[,.;\s]*(?:and then|and|then|to)\s+(.+)$", after, re.IGNORECASE | re.DOTALL)
+            if not joined:
+                continue
+            overlap = _prefix_overlap(before, [t[0] for t in tokens[:k]])
+            if overlap >= 0.75 and (best is None or overlap > best[0]):
+                best = (overlap, joined[1].strip())
+        if not best:
+            return ""
+        rest = best[1]
+        if len(rest.split()) > 1 or SINGLE_TAIL.fullmatch(norm(rest)):
+            return rest
+        return ""
 
     def extend(self, i, clause):
         """Scrolling starts at once. "...to the bottom" may still follow."""
@@ -600,7 +1047,7 @@ class Intent:
         if verb in ("go to",) and closed and re.fullmatch(r"(?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+(?:/\S*)?", bare):
             return Act("url", re.sub(r"\s?(?:\.| dot )\s?", ".", bare).lower())
         if closed and not re.sub(r"\b(?:it|that|this|the|file|window|document|tab)\b", "", norm(bare)).strip():
-            tab = "tab" in norm(bare).split()
+            tab = mentions_tab(bare)
             keys = {
                 "undo": (CMD, "z"), "redo": (CMD, "Shift_L", "z"), "copy": (CMD, "c"),
                 "paste": (CMD, "v"), "cut": (CMD, "x"), "save": (CMD, "s"),

@@ -14,7 +14,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from intent import refuses
+from intent import norm, refuses
 
 VERSION = "0.8.0"
 path = Path(os.getenv("SOFTFALL_SETTINGS") or Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "softfall/settings.toml")
@@ -184,6 +184,10 @@ def parse(text):
     return out
 
 
+BAD_HOST = re.compile(r"^-|[\s\"'\\\x00-\x1f\x7f]")
+BAD_SECRET = re.compile(r"[\s\"'\\\x00-\x1f\x7f]")
+
+
 def check(name, default, got):
     number = isinstance(default, (int, float)) and not isinstance(default, bool)
     fits = isinstance(got, (int, float)) and not isinstance(got, bool) if number else isinstance(got, type(default))
@@ -198,14 +202,28 @@ def check(name, default, got):
         raise Wrong(f"{name} must be a list of words.")
     if name.endswith(".url") and got and not address(got):
         raise Wrong(f"“{got}” is not an address. It begins with https://, or http:// for this machine.")
-    if name == "behavior.safe_word" and (got.strip(" .!?,").casefold() in UNSAFE or refuses(got, True)):
-        raise Wrong("That safe word is taken or too easy to mishear. Choose another.")
+    if name == "behavior.safe_word" and got:
+        word = norm(got)
+        if not word or not any(ch.isalnum() for ch in word) or word in UNSAFE or refuses(got, True):
+            raise Wrong("That safe word is taken or too easy to mishear. Choose another.")
 
 
 def address(url):
     try:
+        if not url or "\\" in url or re.search(r"[\s\x00-\x1f\x7f]", url):
+            return False
         at = urllib.parse.urlsplit(url)
-        return at.scheme in ("http", "https") and bool(at.hostname) and (at.port or 1) > 0 and not re.search(r"\s", url)
+        host = (at.hostname or "").lower()
+        return (
+            at.scheme in ("http", "https")
+            and bool(host)
+            and (at.scheme == "https" or host in LOOP)
+            and at.username is None
+            and at.password is None
+            and "@" not in at.netloc
+            and (at.port or 1) > 0
+            and not BAD_HOST.search(host)
+        )
     except ValueError:
         return False
 
@@ -216,6 +234,62 @@ def parses(text):
         return True
     except tomllib.TOMLDecodeError:
         return False
+
+
+def _parsed(part):
+    try:
+        return tomllib.loads(part)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def _table_header(part, table):
+    if not re.match(r"\s*\[", part) or re.match(r"\s*\[\[", part):
+        return False
+    return _parsed(part) == {table: {}}
+
+
+def _subtable(part, table, key):
+    if not re.match(r"\s*\[", part):
+        return False
+    got = _parsed(part)
+    return isinstance(got, dict) and isinstance(got.get(table), dict) and key in got[table]
+
+
+def _key_sets(part, key):
+    if not part.strip() or re.match(r"\s*[#\[]", part):
+        return False
+    got = _parsed(part)
+    return isinstance(got, dict) and key in got
+
+
+def _strip_subtables(lines, table, key):
+    out, i, removed = [], 0, False
+    while i < len(lines):
+        if _subtable(lines[i], table, key):
+            removed = True
+            j = next((k for k in range(i + 1, len(lines)) if re.match(r"\s*\[", lines[k])), len(lines))
+            keep = j
+            if j < len(lines):
+                while keep > i + 1 and lines[keep - 1].lstrip().startswith("#"):
+                    keep -= 1
+                if keep < j and (keep <= i + 1 or lines[keep - 1].strip()):
+                    keep = j
+            out.extend(lines[keep:j])
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+    if removed:
+        clean = []
+        for x in out:
+            if not x.strip() and (not clean or not clean[-1].strip()):
+                continue
+            clean.append(x)
+        while clean and not clean[-1].strip():
+            clean.pop()
+        out = clean
+    return out
 
 
 def parts(lines):
@@ -247,23 +321,40 @@ def save(name, value):
     line = f"{key} = {toml(value)}"
     lines = path.read_text().removesuffix("\n").split("\n") if path.exists() else []
     lines = parts(lines) if any(lines) else []
-    start = 0 if not table else next((i + 1 for i, x in enumerate(lines) if re.fullmatch(rf"\s*\[{table}\]\s*(#.*)?", x)), None)
+    if table:
+        lines = _strip_subtables(lines, table, key)
+        first = next((i for i, x in enumerate(lines) if re.match(r"\s*\[", x)), len(lines))
+        lines = [
+            x for i, x in enumerate(lines)
+            if i >= first or not (_key_sets(x, table) and isinstance((p := _parsed(x)).get(table), dict) and list(p[table]) == [key])
+        ]
+    start = 0 if not table else next((i + 1 for i, x in enumerate(lines) if _table_header(x, table)), None)
     if start is None:
         lines += [""] * bool(lines) + [f"[{table}]", line]
     else:
         end = next((i for i in range(start, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
-        at = next((i for i in range(start, end) if re.match(rf"\s*{key}\s*=", lines[i])), None)
+        hits = [i for i in range(start, end) if _key_sets(lines[i], key)]
+        at = hits[0] if hits else None
         told = next((i for i in range(start, end) if re.match(rf"#\s*{key}\s*=", lines[i])), None)
         if at is None and told is not None:
             lines.insert(told + 1, line)  # below the line that shows its default
         elif at is None:
+            if end < len(lines):
+                k = end
+                while k > start and lines[k - 1].lstrip().startswith("#"):
+                    k -= 1
+                if k < end and k > start and not lines[k - 1].strip():
+                    end = k
             while end > start and not lines[end - 1].strip():
                 end -= 1
             lines.insert(end, line)
             if not table and end + 1 < len(lines) and lines[end + 1].strip():
                 lines.insert(end + 1, "")
         else:
-            lines[at] = line + remark(lines[at])
+            note = remark(lines[at]) if re.match(rf"\s*{re.escape(key)}\s*=", lines[at]) else ""
+            lines[at] = line + note
+            for dup in reversed(hits[1:]):
+                del lines[dup]
     text = "\n".join(lines) + "\n"
     try:
         got = tomllib.loads(text)
@@ -298,9 +389,8 @@ def write(text):
     real = path.resolve()  # a link to a file elsewhere stays a link
     new = real.with_suffix(".new")
     new.unlink(missing_ok=True)
-    new.touch()
-    if real.exists():
-        new.chmod(real.stat().st_mode & 0o777)
+    new.touch(mode=0o600)
+    new.chmod(real.stat().st_mode & 0o777 if real.exists() else 0o600)
     new.write_text(text)
     new.replace(real)
 
@@ -438,7 +528,9 @@ def remember(lines):
     """Keep these lines and nothing else."""
     memory.parent.mkdir(parents=True, exist_ok=True)
     new = memory.with_suffix(".new")
+    new.unlink(missing_ok=True)
     new.touch(mode=0o600)
+    new.chmod(0o600)
     new.write_text("".join(line + "\n" for line in lines))
     new.replace(memory)
 
@@ -451,8 +543,29 @@ def listener(conf):
 
 # ---- API keys stay in the keyring, one per host, and never in the file
 
+def _clean_secret(value):
+    """Extract the first non-empty line of a secret without CR/LF characters."""
+    if not value:
+        return ""
+    for line in str(value).splitlines():
+        clean = line.strip()
+        if clean:
+            return clean
+    return ""
+
+
 def account(conf):
-    return urllib.parse.urlsplit(conf["url"]).hostname or ""
+    url = conf["url"]
+    if not url or "\\" in url or re.search(r"[\s\x00-\x1f\x7f]", url):
+        return ""
+    try:
+        at = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    if at.username is not None or at.password is not None or "@" in at.netloc:
+        return ""
+    host = at.hostname or ""
+    return "" if not host or BAD_HOST.search(host) else host
 
 
 def key(conf):
@@ -462,16 +575,19 @@ def key(conf):
 def found_key(conf):
     """The key for this address and where it came from: the settings, the keyring, or the variable that service's own guide names."""
     if conf["key_env"]:
-        return os.getenv(conf["key_env"], ""), conf["key_env"]
+        return _clean_secret(os.getenv(conf["key_env"], "")), conf["key_env"]
     host = account(conf)
-    mine = ["security", "find-generic-password", "-s", "softfall", "-a", host, "-w"] if MAC else ["secret-tool", "lookup", "service", "softfall", "account", host]
+    mine = ["security", "find-generic-password", "-s", "softfall", "-a", host, "-w"] if MAC else ["secret-tool", "lookup", "--", "service", "softfall", "account", host]
     got = ""
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        got = subprocess.run(conf["key_cmd"] or mine, check=False, capture_output=True, text=True, timeout=20).stdout.strip()
+    if conf["key_cmd"] or host:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            res = subprocess.run(conf["key_cmd"] or mine, check=False, capture_output=True, text=True, timeout=20)
+            if res.returncode == 0:
+                got = _clean_secret(res.stdout)
     if got or conf["key_cmd"]:
         return got, "key_cmd" if conf["key_cmd"] else "keyring"
     name = KEYS.get(host, ("",))[0]
-    return (os.environ[name], name) if name and os.getenv(name) else ("", "")
+    return (_clean_secret(os.environ[name]), name) if name and os.getenv(name) else ("", "")
 
 
 def found_keys():
@@ -489,19 +605,19 @@ def about_key(conf):
 
 def drop_key(conf):
     host = account(conf)
-    cmd = ["security", "delete-generic-password", "-s", "softfall", "-a", host] if MAC else ["secret-tool", "clear", "service", "softfall", "account", host]
+    cmd = ["security", "delete-generic-password", "-s", "softfall", "-a", host] if MAC else ["secret-tool", "clear", "--", "service", "softfall", "account", host]
     return bool(host) and subprocess.run(cmd, check=False, capture_output=True, timeout=60).returncode == 0
 
 
 def save_key(conf, secret):
     host = account(conf)
-    if not host:
+    if not host or BAD_HOST.search(host):
         return False
     if MAC:
         # Through stdin, so the key is never on a command line. It takes quoted words, so a key with a quote in it is refused.
-        if re.search(r"[\s\"'\\]", secret):
+        if BAD_SECRET.search(secret):
             return False
         line = f'add-generic-password -U -s softfall -a "{host}" -w "{secret}"\n'
         return subprocess.run(["security", "-i"], check=False, input=line, text=True, capture_output=True, timeout=60).returncode == 0
-    cmd = ["secret-tool", "store", f"--label=Softfall key for {host}", "service", "softfall", "account", host]
+    cmd = ["secret-tool", "store", f"--label=Softfall key for {host}", "--", "service", "softfall", "account", host]
     return subprocess.run(cmd, check=False, input=secret, text=True, capture_output=True, timeout=60).returncode == 0

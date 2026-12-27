@@ -402,9 +402,12 @@ class Words(unittest.TestCase):
         asked = []
         self.b.confirm = lambda line, *_: asked.append(line)
         nodes[0]["name"] = "Delete"
+        field = [{"index": 2, "role": "entry", "name": "Notes", "states": ["showing", "focused", "editable"]}]
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, field, None))
         self.b.act("type", lambda: did.append(5), "old notes")
         self.b.act("key", lambda: did.append(6), "Return")
-        self.assertEqual(asked, [])  # the keys are in the field, whatever was focused before
+        self.assertEqual(asked, [])  # the keys are in an editable text field
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, nodes, None))
         self.b.act("click", lambda: did.append(7), "Options")
         before = self.b.hands.look_now
         self.b.act("key", lambda: did.append(8), "Return")
@@ -926,6 +929,467 @@ class Words(unittest.TestCase):
         b.watches = []
         self.assertLess(len(asked), 15)
         self.assertEqual(said, ["limit"])
+
+    def test_sf01_ungrounded_click_escalates_when_hold_zero_and_destructive_control_present(self):
+        asked, held = [], []
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.confirm = lambda line, *_: asked.append(line)
+        self.b.pause = lambda _s, line, **_: held.append(line)
+        self.b.conf["behavior"]["hold"] = 0
+        self.b.conf["behavior"]["ask"] = True
+        self.b.hands.look_now = Look(EDITOR, 1, 1, [{"index": 1, "role": "button", "name": "Delete account", "states": ["showing"]}], None)
+        self.b.act("click", lambda: None, "Continue", unsure=True)
+        self.assertEqual(len(asked), 1)
+        # Window without destructive controls does not escalate to ask when hold == 0.
+        self.b.hands.look_now = Look(EDITOR, 1, 1, [{"index": 1, "role": "button", "name": "Next", "states": ["showing"]}], None)
+        self.b.act("click", lambda: None, "Continue", unsure=True)
+        self.assertEqual(len(asked), 1)
+        # Even when hold > 0 (default 3.0s), ungrounded click in a window with destructive controls escalates to ask.
+        self.b.conf["behavior"]["hold"] = 0.5
+        self.b.hands.look_now = Look(EDITOR, 1, 1, [{"index": 1, "role": "button", "name": "Delete account", "states": ["showing"]}], None)
+        self.b.act("click", lambda: None, "Continue", unsure=True)
+        self.assertEqual((len(asked), len(held)), (2, 0))
+        # When no destructive controls are present and hold > 0, ungrounded click holds.
+        self.b.hands.look_now = Look(EDITOR, 1, 1, [{"index": 1, "role": "button", "name": "Next", "states": ["showing"]}], None)
+        self.b.act("click", lambda: None, "Continue", unsure=True)
+        self.assertEqual((len(asked), len(held)), (2, 1))
+
+    def test_sf03_memory_confirms_or_holds_on_untrusted_browser_or_mail(self):
+        import tempfile
+
+        asked, held = [], []
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.mine.talk.update("Softfall, remember that I prefer concise replies", True)
+        self.b.confirm = lambda line, *_: asked.append(line)
+        self.b.pause = lambda _s, line, **_: held.append(line)
+        self.b.hands.desk = {"focus": {**EDITOR, "app": "Google Chrome"}, "windows": []}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(settings, "memory", Path(folder) / "memory.txt"):
+            self.b.conf["behavior"]["ask"] = True
+            self.b.planner.keep("remember", "Prefers concise replies")
+            self.assertEqual(len(asked), 1)
+            self.b.conf["behavior"]["ask"] = False
+            self.b.conf["behavior"]["hold"] = 0.5
+            self.b.planner.keep("remember", "Prefers concise replies")
+            self.assertEqual(len(held), 1)
+
+    def test_sf06_enter_after_typing_guards_focused_button_and_resets_typed(self):
+        asked, did = [], []
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.confirm = lambda line, *_: asked.append(line)
+        button = [{"index": 1, "role": "button", "name": "Delete repository", "states": ["showing", "focused"]}]
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, button, None))
+        self.b.act("type", lambda: did.append("type"), "my-repo")
+        self.assertTrue(self.b.typed)
+        # Focus is on a button (not an editable text field): Return must still ask!
+        self.b.act("key", lambda: did.append("enter"), "Return")
+        self.assertEqual(asked, ["Click Delete repository in Editor?"])
+        # Focus change, user input, and new typed request all reset self.typed.
+        self.b.hands.changed = threading.Condition()
+        self.b.typed = True
+        self.b.take({"t": "desk", "focus": CHAT, "windows": [EDITOR, CHAT]})
+        self.assertFalse(self.b.typed)
+        self.b.typed = True
+        self.b.opened = 0.0
+        self.b.take({"t": "user"})
+        self.assertFalse(self.b.typed)
+        self.b.typed = True
+        self.b.take({"t": "text", "text": "scroll down"})
+        self.assertFalse(self.b.typed)
+
+    def test_sf08_drop_discards_pending_unread_and_cancels_settle(self):
+        b = self.b
+        b.conf = {**b.conf, "voice": {**b.conf["voice"], "write_pause": 1.0}}
+        b.settle(5.0)
+        timer = b.settling
+        self.assertIsNotNone(timer)
+        turn_before = b.turn
+        b.unread = {"t": "final", "text": "close the tab", "who": None, "over": 1.0}
+        b.later = [{"t": "final", "text": "delete everything", "who": None}]
+        b.carry = "close the"
+        b.drop()
+        self.assertEqual(b.turn, turn_before + 1)
+        self.assertIsNone(b.unread)
+        self.assertEqual(b.later, [])
+        self.assertEqual(b.carry, "")
+        self.assertIsNone(b.settling)
+        self.assertTrue(timer.finished.is_set())
+        time.sleep(0.1)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.b.hands.did, [])
+
+    def test_sf11_watches_concurrent_clear_during_glance_does_not_crash(self):
+        b, said, ran = self.b, [], []
+        b.say = said.append
+        b.mine.turn = b.turn
+        w1 = brain.Watch("done", "open the file", 1, time.monotonic() + 60)
+        w2 = brain.Watch("expired", "", 999, time.monotonic() + 60)
+        b.watches = [w1, w2]
+
+        def happened_and_clear(w, look, second):
+            b.stop()  # clears watches from another thread/path mid-glance
+            return True
+
+        b.planner.happened = happened_and_clear
+        b.think = lambda *_: ran.append(1)
+        b.glance()  # must not raise ValueError or run w.then after stop
+        self.assertEqual(b.watches, [])
+        self.assertEqual(ran, [])
+        self.assertFalse(any("Something went wrong" in s for s in said))
+
+    def test_sf24_typed_ask_requires_confirm_and_punctuation_safe_word(self):
+        asked = []
+        self.b.mine.turn = self.b.turn
+        self.b.confirm = lambda line, answer, *_: asked.append((line, answer))
+        self.b.conf["behavior"]["hold"] = 0
+        self.b.conf["behavior"]["ask"] = True
+
+        # Typed vague/unrelated request triggering Delete must confirm even with hold=0.
+        t = brain.Talk()
+        t.typed = True
+        t.update("summarize this page", True)
+        self.b.mine.talk = t
+        self.b.act("click", lambda: None, "Delete")
+        self.assertEqual(len(asked), 1)
+
+        # Typed explicit request on untrusted browser still confirms.
+        self.b.hands.desk = {"focus": {**EDITOR, "app": "Google Chrome"}, "windows": []}
+        self.b.hands.front = self.b.hands.desk["focus"]
+        t2 = brain.Talk()
+        t2.typed = True
+        t2.update("click Delete", True)
+        self.b.mine.talk = t2
+        self.b.act("click", lambda: None, "Delete")
+        self.assertEqual(len(asked), 2)
+
+        # Typed explicit request on trusted local app skips confirm.
+        self.b.hands.desk = {"focus": EDITOR, "windows": []}
+        self.b.hands.front = EDITOR
+        self.b.act("click", lambda: None, "Delete")
+        self.assertEqual(len(asked), 2)
+
+        # Punctuation-only safe_word must not prompt "Say your safe word".
+        seen_prompt = []
+        self.b.conf["behavior"]["safe_word"] = "!!!"
+        self.b.pause = lambda _s, line, *_, **__: (seen_prompt.append(line), setattr(self.b, "answer", True))
+        self.b.confirm = brain.Brain.confirm.__get__(self.b, brain.Brain)
+        self.b.confirm("Click Delete in Editor?", "delete it")
+        self.assertEqual(seen_prompt, ["Click Delete in Editor? Say “delete it”"])
+
+    def test_hold_caption_omits_esc_when_esc_false(self):
+        held = []
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.pause = lambda _s, line, **_: held.append(line)
+        with mock.patch.object(brain, "ESC", False):
+            self.b.act("click", lambda: None, "Send")
+        with mock.patch.object(brain, "ESC", True):
+            self.b.act("click", lambda: None, "Send")
+        self.assertEqual(held, ["Clicking Send", "Clicking Send · Esc to cancel"])
+
+    def test_pause_emits_hold_extend_on_grace(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.mine.turn = self.b.turn
+        self.b.asked = time.monotonic()
+        self.b.heard = "yes"
+        done = [False]
+
+        def finish():
+            time.sleep(0.22)
+            done[0] = True
+
+        threading.Thread(target=finish, daemon=True).start()
+        self.b.pause(0.1, "Click Delete?", over=lambda: done[0])
+        self.b.asked, self.b.heard = 0.0, ""
+        extends = [m for m in sent if m["t"] == "hold_extend"]
+        self.assertEqual(len(extends), 1)
+        self.assertGreater(extends[0]["ms"], 0)
+
+    def test_shutdown_closes_all_resources_on_bye_and_close_softfall(self):
+        closed = []
+        ear = mock.Mock()
+        ear.terminate.side_effect = lambda: closed.append("ear.terminate")
+        ear.wait.side_effect = lambda timeout=1: closed.append("ear.wait") or 0
+        ear.stdin = mock.Mock()
+        ear.stdout = mock.Mock()
+        ear.stderr = None
+        self.b.ear = ear
+        self.b.planner.model = SimpleNamespace(close=lambda: closed.append("planner"))
+        self.b.decider.model = SimpleNamespace(close=lambda: closed.append("decider"))
+        self.b.reader = SimpleNamespace(close=lambda: closed.append("reader"))
+        self.b.hands.computer = SimpleNamespace(close=lambda: closed.append("computer"))
+        self.b.shutdown()
+        self.assertEqual(closed, ["ear.terminate", "ear.wait", "planner", "decider", "reader", "computer"])
+        # Idempotent second call does not double-close.
+        self.b.shutdown()
+        self.assertEqual(len(closed), 6)
+
+        # "close softfall" calls shutdown() before sys.exit(0).
+        self.b._shut_down = False
+        self.b.deaf = False
+        called = []
+        self.b.shutdown = lambda: called.append("shutdown")
+        with mock.patch("brain.sys.exit", lambda code=0: called.append(("exit", code))):
+            self.b.hear("close softfall", True, None)
+        self.assertEqual(called, ["shutdown", ("exit", 0)])
+
+        # "bye" in run() also invokes shutdown().
+        bye_called = []
+        b2 = brain.Brain.__new__(brain.Brain)
+        b2.start = lambda: None
+        b2.work = lambda: None
+        b2.stdin = lambda: b2.events.put({"t": "bye"})
+        b2.watch = lambda: None
+        b2.hands = SimpleNamespace(watch=lambda _: None)
+        b2.shutdown = lambda: bye_called.append("shutdown")
+        b2.run()
+        self.assertEqual(bye_called, ["shutdown"])
+
+    def test_lexicon_harvested_on_speech_onset_and_passed_to_reader(self):
+        import tempfile
+
+        extracted = []
+        reader_calls = []
+
+        fake_lexicon = SimpleNamespace(
+            extract=lambda look, desk, user_words: extracted.append(list(user_words)) or ["Softfall", "pytest", *user_words],
+            select=lambda text, candidates, limit=32: [c for c in candidates if c.lower() in text.lower() or c == "Softfall"][:limit],
+            snap=lambda text, matched: text.replace("soft fall", "Softfall"),
+        )
+
+        class HintReader:
+            def __init__(self):
+                self.lock = threading.RLock()
+
+            def ready(self):
+                pass
+
+            def read(self, audio, alive, hints=None):
+                reader_calls.append(list(hints or []))
+                return "Softfall find the pytest output"
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(settings, "home", Path(folder)), \
+                mock.patch.object(brain, "lexicon", fake_lexicon):
+            (Path(folder) / "words.txt").write_text("# comment\nAcmeCorp\n", encoding="utf-8")
+            self.b.reader = HintReader()
+            self.b.events.put({"t": "speech"})
+            self.until(lambda: bool(extracted))
+            self.assertEqual(extracted[-1], ["AcmeCorp"])
+            self.assertIn("AcmeCorp", self.b.screen_hints)
+
+            self.b.events.put({"t": "final", "text": "Softfall find the pytest output", "who": None, "over": 1.0, "sound": "AAA="})
+            self.until(lambda: bool(reader_calls))
+            self.assertIn("Softfall", reader_calls[0])
+            self.assertIn("pytest", reader_calls[0])
+
+    def test_dictation_shows_live_partials_and_commits_clean_gsr_text(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        fake_lexicon = SimpleNamespace(
+            extract=lambda look, desk, user_words: ["Softfall"],
+            select=lambda text, candidates, limit=32: candidates[:limit],
+            snap=lambda text, matched: text.replace("soft fall", "Softfall"),
+        )
+        fake_gsr = SimpleNamespace(
+            clean=lambda text, app_kind, hints, model=None, alive=None: text.replace("um ", "").replace("Thursday, no wait, Friday", "Friday"),
+        )
+        with mock.patch.object(brain, "lexicon", fake_lexicon), mock.patch.object(brain, "gsr", fake_gsr):
+            self.b.harvest_hints()
+            self.say("Type um meet Thursday", "Type um meet Thursday, no wait, Friday about soft fall.")
+            self.until(lambda: bool(self.b.hands.did))
+            self.assertTrue(any(m["t"] == "heard" for m in sent))
+            self.assertEqual(self.b.hands.did[-1], (1, "meet Friday about Softfall"))
+
+            # Typed orb request must not be altered by spoken GSR cleanup.
+            self.b.hands.did.clear()
+            self.b.events.put({"t": "text", "text": "type meet Thursday, no wait, Friday"})
+            self.until(lambda: bool(self.b.hands.did))
+            self.assertEqual(self.b.hands.did[-1], (1, "meet Thursday, no wait, Friday"))
+
+    def test_undo_keeps_the_entry_if_focus_or_contents_changed(self):
+        b = self.b
+        b.mine.talk, b.mine.turn = brain.Talk(), b.turn
+        original = {"object_ref": "note", "index": 0, "role": "entry", "states": ["showing", "focused", "editable"],
+                    "text": {"content": "old", "caret_offset": 3}}
+        for replace in (False, True):
+            for change in ("other field", "edited", "truncated", "selection"):
+                with self.subTest(replace=replace, change=change):
+                    b.undo.clear()
+                    b.hands.did.clear()
+                    b.undo.record_type(EDITOR, "new", original, replace, "old" if replace else None)
+                    content = "new" if replace else "oldnew"
+                    node = {**original, "text": {"content": content, "caret_offset": len(content)}}
+                    if change == "other field":
+                        node["object_ref"] = "another"
+                    elif change == "edited":
+                        node["text"]["content"] += "!"
+                    elif change == "truncated":
+                        node["text"]["truncated"] = True
+                    else:
+                        node["text"]["selections"] = [{"start": 0, "end": 1}]
+                    b.hands.look_now = Look(EDITOR, 1, 1, [node])
+                    b.hands.read = lambda win: b.hands.look_now
+                    b.perform_undo()
+                    self.assertEqual(b.hands.did, [])
+                    self.assertTrue(b.undo.can_undo())
+
+    def test_voice_undo_reverses_dictation_scroll_window_and_warns_irreversible(self):
+        said, scrolled, switched = [], [], []
+        self.b.shell.send = lambda **m: said.append(m["text"]) if m["t"] == "say" and m.get("text") else None
+        self.b.hands.scroll = lambda way, amount=0.5, **_: scrolled.append((way, amount))
+        self.b.hands.switch = lambda win: (switched.append(win["id"]), self.b.hands.desk.update(focus=win))
+
+        # 1. Scroll down -> "Take that back." scrolls up with matching amount.
+        self.say("Scroll down.")
+        self.until(lambda: len(scrolled) == 1 and not self.b.busy)
+        self.say("Take that back.")
+        self.until(lambda: len(scrolled) == 2 and not self.b.busy)
+        self.assertEqual(scrolled, [("down", 0.5), ("up", 0.5)])
+
+        # Supply a real field identity, value and caret for both editors.
+        def read(win):
+            value = next((v for wid, v in reversed(self.b.hands.did) if wid == win["id"] and isinstance(v, str)), "")
+            node = {"index": 0, "object_ref": str(win["id"]), "role": "entry", "states": ["focused", "editable", "showing"],
+                    "text": {"content": value, "caret_offset": len(value)}}
+            return Look(win, win["id"], 1, [node], {"target": 0, "focused": 0})
+
+        self.b.hands.read = read
+        self.b.hands.look = lambda: setattr(self.b.hands, "look_now", read(self.b.hands.desk["focus"]))
+        self.b.hands.look()
+        # 2. Dictation in GUI editor -> "Undo that." sends Cmd/Ctrl+Z.
+        self.say("Type hello world.")
+        self.until(lambda: self.b.hands.did == [(1, "hello world")] and not self.b.busy)
+        self.say("Undo that.")
+        self.until(lambda: len(self.b.hands.did) == 2 and not self.b.busy)
+        expected_key = ("Super_L", "z") if MAC else ("Control_L", "z")
+        self.assertEqual(self.b.hands.did[-1], (1, expected_key))
+
+        # 3. Dictation in Terminal -> "Undo that." sends BackSpace x len (never Ctrl+Z!).
+        term = {**EDITOR, "id": 5, "title": "zsh", "app": "kitty"}
+        self.b.hands.desk = {"focus": term, "windows": [EDITOR, CHAT, term]}
+        self.b.hands.front = term
+        self.b.hands.look()
+        self.b.hands.did.clear()
+        self.say("Type abc.")
+        self.until(lambda: self.b.hands.did == [(5, "abc")] and not self.b.busy)
+        self.say("Undo that.")
+        self.until(lambda: len(self.b.hands.did) == 4 and not self.b.busy)
+        self.assertEqual(self.b.hands.did[1:], [(5, ("BackSpace",))] * 3)
+
+        # 4. Window switch -> "Undo that." returns to prior window.
+        self.b.hands.desk = {"focus": EDITOR, "windows": [EDITOR, CHAT]}
+        self.b.hands.front = EDITOR
+        self.b.hands.look()
+        self.answers = [['{"do":"window","title":"Chat"}', '{"do":"done"}']]
+        self.b.events.put({"t": "text", "text": "switch to Chat window please"})
+        self.until(lambda: switched == [2] and not self.b.busy)
+        self.say("Undo that.")
+        self.until(lambda: switched == [2, 1] and not self.b.busy)
+
+        # 5. Window-switch safety guard before undoing typing.
+        said.clear()
+        self.b.hands.did.clear()
+        self.say("Type secret note.")
+        self.until(lambda: self.b.hands.did == [(1, "secret note")] and not self.b.busy)
+        self.b.hands.desk = {"focus": CHAT, "windows": [EDITOR, CHAT]}
+        self.b.hands.front = CHAT
+        self.say("Undo that.")
+        self.until(lambda: any("switched to another window" in s.lower() for s in said) and not self.b.busy)
+        self.assertEqual(len(self.b.hands.did), 1)
+
+        # 6. Irreversible action warns and does not fire Ctrl+Z.
+        said.clear()
+        self.b.hands.did.clear()
+        self.b.conf["behavior"]["hold"] = 0
+        self.b.mine.turn, self.b.mine.talk = self.b.turn, brain.Talk()
+        self.b.act("click", lambda: None, "Send")
+        self.say("Undo that.")
+        self.until(lambda: any("can't undo" in s.lower() for s in said) and not self.b.busy)
+        self.assertEqual(self.b.hands.did, [])
+
+    def test_speculative_early_start_with_reader_confirms_and_reconciles_divergence(self):
+        opened = []
+        self.b.hands.apps = {"calculator": "calc", "calendar": "cal"}
+        self.b.hands.open = lambda app: opened.append(app)
+
+        # Case 1: High-confidence navigation starts speculatively while Reader is active and continues when confirmed.
+        release = threading.Event()
+
+        class SlowReader:
+            def __init__(self, reply):
+                self.reply = reply
+                self.lock = threading.RLock()
+
+            def ready(self):
+                pass
+
+            def read(self, audio, alive):
+                release.wait(2)
+                return self.reply
+
+        self.b.reader = SlowReader("Softfall open the budget sheet and work out fifteen times four now")
+        self.answers = [
+            ['{"do":"open","app":"calculator"}', '{"do":"wait"}'],
+            ['{"do":"done"}'],
+        ]
+        self.say("Softfall open the budget sheet and work out fifteen times four", final=False)
+        self.until(lambda: opened == ["calc"] and self.b.talk.speculative)
+        self.b.events.put({"t": "final", "text": "Softfall open the budget sheet and work out fifteen times four now", "who": None, "over": 1.0, "sound": "AAA="})
+        release.set()
+        self.until(lambda: not self.b.busy and not self.b.unread)
+        self.assertEqual(opened, ["calc"])
+
+        # Case 2: Reread diverges materially -> speculative turn cancelled and accurate reread runs fresh.
+        opened.clear()
+        self.asked.clear()
+        release.clear()
+        self.b.reader = SlowReader("Softfall open my calendar schedule and check Tuesday morning meetings")
+        self.answers = [
+            ['{"do":"open","app":"calculator"}', '{"do":"wait"}'],
+            ['{"do":"open","app":"calendar"}', '{"do":"done"}'],
+        ]
+        self.say("Softfall open the budget sheet and check Tuesday morning meetings", final=False)
+        self.until(lambda: opened == ["calc"] and self.b.talk.speculative)
+        self.b.events.put({"t": "final", "text": "Softfall open the budget sheet and check Tuesday morning meetings", "who": None, "over": 1.0, "sound": "AAA="})
+        release.set()
+        self.until(lambda: "cal" in opened and not self.b.busy and not self.b.unread)
+        self.assertTrue(any("calendar" in p for p in self.asked))
+
+        # Case 3: Non-navigation utterance does NOT speculate early while Reader is active.
+        self.asked.clear()
+        self.b.reader = SlowReader("Softfall delete all the old emails in archive")
+        self.say("Softfall delete all the old emails in archive", final=False)
+        time.sleep(0.15)
+        self.assertEqual(self.asked, [])
+
+    def test_dual_mode_eot_fast_imperative_vs_patient_dictation(self):
+        self.b.conf = {
+            **self.b.conf,
+            "voice": {**self.b.conf["voice"], "write_pause": 1.2},
+            "behavior": {**self.b.conf["behavior"], "start_early": False},
+        }
+        # Short imperative with high over + pause_ms >= 280 fires immediately without waiting 0.6s.
+        t0 = time.monotonic()
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({"t": "final", "text": "Find the latest invoice.", "who": None, "over": 0.95, "pause_ms": 280})
+        self.until(lambda: bool(self.asked))
+        self.assertLess(time.monotonic() - t0, 0.35)
+        self.until(lambda: not self.b.busy)
+
+        # Dictation with same pause_ms/over still holds for patient dictation pause.
+        self.asked.clear()
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({
+            "t": "final",
+            "text": "Write an email to Dana saying we moved it",
+            "who": None,
+            "over": 0.95,
+            "pause_ms": 280,
+        })
+        self.until(lambda: bool(self.b.carry))
+        time.sleep(0.25)
+        self.assertEqual(self.asked, [])
+        self.b.stop()
 
 
 LETTER, SLACK = {**EDITOR, "pid": 10}, {**CHAT, "pid": 20}

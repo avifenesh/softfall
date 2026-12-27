@@ -35,23 +35,52 @@ class People:
         stream.accept_waveform(RATE, audio)
         stream.input_finished()
         v = np.array(self.net.compute(stream))
-        return v / np.linalg.norm(v)
+        norm = float(np.linalg.norm(v))
+        return v / norm if norm > 0 else v
 
     def who(self, audio):
-        """A name, or "" for a stranger or too little speech."""
+        """A name, "?" when there is too little speech to tell, "" for a stranger, or None when nobody is enrolled."""
+        if not self.known:
+            return None
         if len(audio) < LEAST:
-            return ""
+            return "?"
         v = self.print(audio[-6 * RATE :])
         name, score = max(((n, float(v @ k)) for n, k in self.known.items()), key=lambda x: x[1])
         return name if score > self.match else ""
 
 
+def _make_vad():
+    """Build a Silero VAD detector when the model is present; otherwise return None to fall back to RMS."""
+    try:
+        import settings
+
+        vad_path = Path(settings.model("vad/silero_vad.onnx"))
+        if not vad_path.exists():
+            return None
+        cfg = sherpa.VadModelConfig()
+        cfg.silero_vad.model = str(vad_path)
+        cfg.silero_vad.min_silence_duration = 0.25
+        cfg.silero_vad.min_speech_duration = 0.1
+        cfg.silero_vad.max_speech_duration = 30
+        return sherpa.VoiceActivityDetector(cfg, buffer_size_in_seconds=40)
+    except Exception:
+        return None
+
+
 def learn(model, microphone, file):
+    vad = _make_vad()
     speech, quiet = [], 0.0
     for n, frame in enumerate(frames(microphone)):
-        loud = 20 * np.log10(max(float(np.sqrt(np.mean(frame**2))), 1e-5))
-        quiet = loud if n == 0 else min(quiet + 0.02, loud)
-        if loud > max(quiet + 9, -52):
+        if vad is not None:
+            vad.accept_waveform(frame)
+            is_speech = bool(vad.is_speech_detected())
+            while not vad.empty():
+                vad.pop()
+        else:
+            loud = 20 * np.log10(max(float(np.sqrt(np.mean(frame**2))), 1e-5))
+            quiet = loud if n == 0 else min(quiet + 0.02, loud)
+            is_speech = loud > max(quiet + 9, -52)
+        if is_speech:
             speech.append(frame)
         got = sum(map(len, speech))
         if n % 4 == 0:

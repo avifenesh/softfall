@@ -7,8 +7,10 @@ import math
 import os
 import re
 import select
+import shutil
 import socket
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -24,6 +26,18 @@ from models import Trouble
 
 A11Y = "org.a11y.atspi."
 OWN = 0.25  # seconds after our own input in which activity is not the user's
+CLIP_MAX = 8 * 1024 * 1024  # do not risk clobbering huge copied images/files (>8 MB)
+_CLIP_SKIP = frozenset({"TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "DELETE", "ATOM", "INTEGER"})
+_CLIP_ORDER = (
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "text/plain",
+    "text/html",
+    "text/rtf",
+    "text/uri-list",
+    "image/png",
+    "image/jpeg",
+)
 
 
 def start():
@@ -107,14 +121,177 @@ class Controls(hands.Hands):
 
     def grab(self, node):
         try:
-            return self.ref(node, "Component", "GrabFocus")[0]
+            ok = self.ref(node, "Component", "GrabFocus")[0]
         except (GLib.Error, KeyError, AttributeError):
             return False
+        if ok and getattr(self, "look_now", None) is not None:
+            self.look_now.stale = True
+        return ok
+
+    def close(self):
+        close = getattr(getattr(self, "computer", None), "close", None)
+        if callable(close):
+            with contextlib.suppress(Exception):
+                close()
+
+    @staticmethod
+    def _clip_backend():
+        if os.getenv("WAYLAND_DISPLAY") and shutil.which("wl-copy") and shutil.which("wl-paste"):
+            return "wl"
+        if os.getenv("DISPLAY"):
+            if shutil.which("xclip"):
+                return "xclip"
+            if shutil.which("xsel"):
+                return "xsel"
+        if shutil.which("wl-copy") and shutil.which("wl-paste"):
+            return "wl"
+        return ""
+
+    def can_paste(self):
+        if self.clipboard_enabled is not None:
+            return bool(self.clipboard_enabled)
+        return not os.getenv("SOFTFALL_COMPUTER") and isinstance(getattr(self, "computer", None), Computer) and bool(self._clip_backend())
+
+    def paste_keys(self):
+        return ("Control_L", "v")
+
+    _CLIP_CONCEALED = re.compile(r"passwordmanager|concealed|transient|keepass|1password", re.IGNORECASE)
+    _PLAIN_MIMES = frozenset({
+        "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT", "text/plain;charset=us-ascii",
+    })
+
+    @staticmethod
+    def _pick_mimes(available):
+        clean = [m.strip() for m in available if m.strip() and m.strip() not in _CLIP_SKIP]
+        chosen = [m for m in _CLIP_ORDER if m in clean]
+        if not chosen:
+            chosen = [m for m in clean if "/" in m][:2]
+        return chosen[:4]
+
+    def _safe_plain_mimes(self, raw_lines):
+        """Return plain-text MIME types to save, [] if empty, or None if concealed/rich multi-MIME."""
+        all_types = [m.strip() for m in raw_lines if m.strip()]
+        if any(self._CLIP_CONCEALED.search(m) for m in all_types):
+            return None
+        clean = [m for m in all_types if m not in _CLIP_SKIP]
+        if not clean:
+            return []
+        # wl-copy/xclip can only restore one MIME type; skip paste if clipboard holds rich/non-text data.
+        if any(m not in self._PLAIN_MIMES for m in clean):
+            return None
+        return self._pick_mimes(clean)
+
+    def clipboard_save(self):
+        backend = self._clip_backend()
+        if not backend:
+            return None
+        if backend == "wl":
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                listed = subprocess.run(["wl-paste", "--list-types"], check=False, capture_output=True, text=True, timeout=0.5)
+                if listed.returncode != 0:
+                    if "nothing is copied" in (listed.stderr or "").lower():
+                        return {"kind": "wl", "empty": True, "types": {}}
+                    return None
+                mimes = self._safe_plain_mimes(listed.stdout.splitlines())
+                if mimes is None:
+                    return None
+                if not mimes:
+                    return {"kind": "wl", "empty": True, "types": {}}
+                saved, total = {}, 0
+                for mime in mimes:
+                    got = subprocess.run(["wl-paste", "--no-newline", "--type", mime], check=False, capture_output=True, timeout=0.5)
+                    if got.returncode == 0:
+                        total += len(got.stdout)
+                        if total > CLIP_MAX:
+                            return None
+                        saved[mime] = got.stdout
+                if not saved:
+                    return None
+                return {"kind": "wl", "empty": False, "types": saved}
+            return None
+        if backend == "xclip":
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                listed = subprocess.run(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"], check=False, capture_output=True, text=True, timeout=0.5)
+                if listed.returncode != 0:
+                    return None
+                mimes = self._safe_plain_mimes(listed.stdout.splitlines())
+                if mimes is None:
+                    return None
+                if not mimes:
+                    return {"kind": "xclip", "empty": True, "types": {}}
+                saved, total = {}, 0
+                for mime in mimes:
+                    got = subprocess.run(["xclip", "-selection", "clipboard", "-t", mime, "-o"], check=False, capture_output=True, timeout=0.5)
+                    if got.returncode == 0:
+                        total += len(got.stdout)
+                        if total > CLIP_MAX:
+                            return None
+                        saved[mime] = got.stdout
+                if not saved:
+                    return None
+                return {"kind": "xclip", "empty": False, "types": saved}
+            return None
+        if backend == "xsel":
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                got = subprocess.run(["xsel", "--clipboard", "--output"], check=False, capture_output=True, timeout=0.5)
+                if got.returncode != 0:
+                    return None
+                if len(got.stdout) > CLIP_MAX:
+                    return None
+                return {"kind": "xsel", "empty": not got.stdout, "data": got.stdout}
+            return None
+        return None
+
+    def clipboard_set(self, text):
+        backend = self._clip_backend()
+        raw = text.encode("utf-8")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            if backend == "wl":
+                out = subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=raw, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                return out.returncode == 0
+            if backend == "xclip":
+                out = subprocess.run(["xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-i"], input=raw, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                return out.returncode == 0
+            if backend == "xsel":
+                out = subprocess.run(["xsel", "--clipboard", "--input"], input=raw, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                return out.returncode == 0
+        return False
+
+    def clipboard_restore(self, saved):
+        if not isinstance(saved, dict):
+            return
+        kind = saved.get("kind")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            if kind == "wl":
+                if saved.get("empty"):
+                    subprocess.run(["wl-copy", "--clear"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                    return
+                types = saved.get("types") or {}
+                mime = next((m for m in _CLIP_ORDER if m in types), next(iter(types), None))
+                if mime:
+                    subprocess.run(["wl-copy", "--type", mime], input=types[mime], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+            elif kind == "xclip":
+                if saved.get("empty"):
+                    subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=b"", check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                    return
+                types = saved.get("types") or {}
+                mime = next((m for m in _CLIP_ORDER if m in types), next(iter(types), None))
+                if mime:
+                    subprocess.run(["xclip", "-selection", "clipboard", "-t", mime, "-i"], input=types[mime], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+            elif kind == "xsel":
+                if saved.get("empty"):
+                    subprocess.run(["xsel", "--clipboard", "--clear"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                else:
+                    subprocess.run(["xsel", "--clipboard", "--input"], input=saved.get("data", b""), check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
 
     def focus(self, node, look, at):
-        if not self.grab(node) and at:
+        grabbed = self.grab(node)
+        if not grabbed and at:
             self.tap(at["x"] + at["w"] / 2, at["y"] + at["h"] / 2)
-        self.pause(0.12)
+        if getattr(self, "look_now", None) is not None:
+            self.look_now.stale = True
+        if grabbed:
+            self.pause(0.04)
 
     def selected(self, node):
         """Is some of its text selected right now?"""
@@ -128,6 +305,9 @@ class Controls(hands.Hands):
         if not node.get("supports_editable_text") or "\n" in text or self.selected(node):
             return False
         args = {"element_index": node["index"], "snapshot_id": look.snapshot, "window_id": look.wid}
+        has_param = getattr(getattr(self, "computer", None), "has_param", None)
+        if look.wid is not None and callable(has_param) and has_param("type_text", "require_focused_window_id"):
+            args["require_focused_window_id"] = look.wid
         return bool(self.computer.call("type_text", text=text, paste_fallback=False, **args).get("ok"))
 
     def url(self, address):
@@ -193,6 +373,19 @@ class Hands(Controls):
 
     # ---- seeing
 
+    def _capture_view(self, look, annotate=False):
+        args = {"window_id": look.wid, "raise_window": False, "max_width": View.LONG, "max_height": View.LONG, "format": "jpeg"}
+        if annotate:
+            args["annotate"] = True
+        got = self.computer.rpc("tools/call", {"name": "screenshot", "arguments": args})["content"]
+        image = next(c["data"] for c in got if c["type"] == "image")
+        facts = json.loads(next(c["text"] for c in got if c["type"] == "text"))
+        win = look.win
+        if not facts.get("cropped_to_window") or not win["w"]:
+            return None
+        self.scale = facts["coordinate_width"] / win["w"]
+        return View(image, facts["width"], facts["height"], {k: win[k] for k in "xywh"})
+
     def picture(self, look):
         """Add a picture to a look. It passes through memory only."""
         look.picture = None
@@ -201,31 +394,71 @@ class Hands(Controls):
         # What Softfall shows over the window is no part of it. Two pictures of the screen later it is gone from there.
         self.shell.send(t="veil", on=False)
         time.sleep(0.035)
-        args = {"window_id": look.wid, "raise_window": False, "max_width": View.LONG, "max_height": View.LONG, "format": "jpeg"}
         try:
-            got = self.computer.rpc("tools/call", {"name": "screenshot", "arguments": args})["content"]
+            look.picture = self._capture_view(look, annotate=False)
         except Refused:
             self.blind = time.monotonic() + 60
             return
         finally:
             self.shell.send(t="veil", on=True)
-        image = next(c["data"] for c in got if c["type"] == "image")
-        facts = json.loads(next(c["text"] for c in got if c["type"] == "text"))
-        win = look.win
-        if not facts.get("cropped_to_window") or not win["w"]:
-            return
-        self.scale = facts["coordinate_width"] / win["w"]
-        look.picture = View(image, facts["width"], facts["height"], {k: win[k] for k in "xywh"})
+
+    def annotate(self, look):
+        """Delegate Set-of-Marks screenshot annotation to computer-use-linux when supported, else Pillow helper."""
+        has_param = getattr(getattr(self, "computer", None), "has_param", None)
+        if getattr(look, "wid", None) and time.monotonic() >= self.blind and callable(has_param) and has_param("screenshot", "annotate"):
+            self.shell.send(t="veil", on=False)
+            time.sleep(0.035)
+            try:
+                view = self._capture_view(look, annotate=True)
+                if view is not None:
+                    look.picture = view
+                    return view
+            except (Refused, Trouble, KeyError, StopIteration, ValueError):
+                pass
+            finally:
+                self.shell.send(t="veil", on=True)
+        return super().annotate(look)
 
     # ---- doing
 
+    def _focus_guard(self, name):
+        """Non-raising atomic focus guard when computer-use-linux advertises require_focused_window_id."""
+        if name not in Computer.ACTS:
+            return {}
+        has_param = getattr(getattr(self, "computer", None), "has_param", None)
+        if not callable(has_param) or not has_param(name, "require_focused_window_id"):
+            return {}
+        desk = getattr(self, "desk", None)
+        win = self.into or (desk.get("focus") if isinstance(desk, dict) else None)
+        return {"require_focused_window_id": win["id"]} if win and win.get("id") is not None else {}
+
+    def _wait_focus_change(self, seconds=0.3):
+        end = time.monotonic() + seconds
+        changed = getattr(self, "changed", None)
+        while (left := end - time.monotonic()) > 0:
+            self.alive()
+            self.tick()
+            if hands.another(self.into, self.desk):
+                return
+            step = min(left, 0.03)
+            if changed is not None:
+                with changed:
+                    if hands.another(self.into, self.desk):
+                        return
+                    changed.wait(step)
+            else:
+                time.sleep(step)
+        self.alive()
+
     def do(self, name, **args):
+        if "require_focused_window_id" not in args:
+            args.update(self._focus_guard(name))
         self.own = math.inf
         try:
             got = self.computer.call(name, **args)
         except Refused as err:
             if self.into:  # the helper may have seen another window first, and the list of windows follows in a moment
-                self.pause(0.3)
+                self._wait_focus_change(0.3)
                 self.stay()
             why = err.why
             with contextlib.suppress(ValueError, TypeError, KeyError):
@@ -245,8 +478,9 @@ class Hands(Controls):
             self.focus(node, look, None)
         elif not plain or not self.press(node, look):
             # It knows how this desktop maps a control to the screen.
+            was = self._desk_sig()
             self.do("click", element_index=node["index"], snapshot_id=look.snapshot, window_id=look.wid, button=button, click_count=times)
-            self.pause(0.3)
+            self.settle_after(was, max_wait=0.15, min_wait=0.05)
 
     def press(self, node, look):
         self.own = math.inf
@@ -256,9 +490,15 @@ class Hands(Controls):
             self.own = time.monotonic() + OWN
 
     def focus(self, node, look, at):
-        if not self.grab(node):
+        grabbed = self.grab(node)
+        if not grabbed:
+            was = self._desk_sig()
             self.do("click", element_index=node["index"], snapshot_id=look.snapshot, window_id=look.wid)
-        self.pause(0.12)
+            self.settle_after(was, max_wait=0.15, min_wait=0.05)
+        if getattr(self, "look_now", None) is not None:
+            self.look_now.stale = True
+        if grabbed:
+            self.pause(0.04)
 
     def send(self, kind, **args):
         return getattr(self, "send_" + kind)(**args)
@@ -274,7 +514,19 @@ class Hands(Controls):
     def send_secret(self):
         """Is the caret in a password field?"""
         look = self.look() if self.look_now.stale else self.look_now
-        return any("focused" in n.get("states", []) and ("password" in (n.get("role") or "") or n.get("role") in hands.EDITABLE and hands.SECRET.search(n.get("name") or "")) for n in look.nodes)
+        if isinstance(getattr(look, "typing", None), dict) and look.typing.get("secret"):
+            return True
+        for n in look.nodes:
+            states = n.get("states") or []
+            if "focused" not in states:
+                continue
+            role = (n.get("role") or "").lower()
+            attrs = n.get("attributes") or {}
+            if "password" in role or "secret" in states or "password" in str(attrs.get("purpose") or "").lower():
+                return True
+            if (role in hands.EDITABLE or "editable" in states) and hands.SECRET.search(n.get("name") or ""):
+                return True
+        return False
 
     def send_type(self, text):
         for part in pieces(text):

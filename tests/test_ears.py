@@ -1,0 +1,970 @@
+"""Unit tests for sound.py, people.py, and ears.py (capture timestamps, bounded queue, SF-15, <0.8s enrolled speaker)."""
+
+import io
+import json
+import math
+import struct
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+
+
+def _install_voice_shims():
+    """Install lightweight stdlib shims ONLY when voice-venv packages are absent (e.g. system python3.12)."""
+    try:
+        import numpy as np  # noqa: F401
+    except ImportError:
+        np = types.ModuleType("numpy")
+        np._softfall_shim = True
+        np.float32 = float
+        np.float64 = float
+
+        class Arr:
+            def __init__(self, data, shape=None):
+                if isinstance(data, Arr):
+                    self._data = list(data._data)
+                    self.shape = data.shape
+                elif shape is not None:
+                    self._data = list(data)
+                    self.shape = tuple(shape)
+                elif isinstance(data, (list, tuple)) and data and isinstance(data[0], (list, tuple, Arr)):
+                    rows = [r._data if isinstance(r, Arr) else list(r) for r in data]
+                    self.shape = (len(rows), len(rows[0]) if rows else 0)
+                    self._data = [x for r in rows for x in r]
+                else:
+                    self._data = list(data)
+                    self.shape = (len(self._data),)
+
+            def __len__(self):
+                return self.shape[0]
+
+            def __iter__(self):
+                if len(self.shape) == 1:
+                    return iter(self._data)
+                stride = 1
+                for d in self.shape[1:]:
+                    stride *= d
+                return (Arr(self._data[i * stride : (i + 1) * stride], self.shape[1:]) for i in range(self.shape[0]))
+
+            def _binop(self, other, fn):
+                if isinstance(other, Arr):
+                    if self.shape == other.shape:
+                        return Arr([fn(a, b) for a, b in zip(self._data, other._data)], self.shape)
+                    if len(self.shape) == 2 and len(other.shape) == 2:
+                        r = max(self.shape[0], other.shape[0])
+                        c = max(self.shape[1], other.shape[1])
+                        out = []
+                        for i in range(r):
+                            si = 0 if self.shape[0] == 1 else i
+                            oi = 0 if other.shape[0] == 1 else i
+                            for j in range(c):
+                                sj = 0 if self.shape[1] == 1 else j
+                                oj = 0 if other.shape[1] == 1 else j
+                                out.append(fn(self._data[si * self.shape[1] + sj], other._data[oi * other.shape[1] + oj]))
+                        return Arr(out, (r, c))
+                    if len(self.shape) == 2 and len(other.shape) == 1 and self.shape[1] == other.shape[0]:
+                        r, c = self.shape
+                        return Arr([fn(self._data[i * c + j], other._data[j]) for i in range(r) for j in range(c)], (r, c))
+                return Arr([fn(a, other) for a in self._data], self.shape)
+
+            def __add__(self, o): return self._binop(o, lambda a, b: a + b)
+            def __radd__(self, o): return self._binop(o, lambda a, b: b + a)
+            def __sub__(self, o): return self._binop(o, lambda a, b: a - b)
+            def __rsub__(self, o): return self._binop(o, lambda a, b: b - a)
+            def __mul__(self, o): return self._binop(o, lambda a, b: a * b)
+            def __rmul__(self, o): return self._binop(o, lambda a, b: b * a)
+            def __truediv__(self, o): return self._binop(o, lambda a, b: a / b)
+            def __rtruediv__(self, o): return self._binop(o, lambda a, b: b / a)
+            def __pow__(self, o): return self._binop(o, lambda a, b: a ** b)
+            def __lt__(self, o): return self._binop(o, lambda a, b: a < b)
+            def __le__(self, o): return self._binop(o, lambda a, b: a <= b)
+            def __gt__(self, o): return self._binop(o, lambda a, b: a > b)
+            def __ge__(self, o): return self._binop(o, lambda a, b: a >= b)
+
+            def __matmul__(self, o):
+                if len(self.shape) == 1 and len(o.shape) == 1:
+                    return sum(a * b for a, b in zip(self._data, o._data))
+                r, k = self.shape
+                k2, c = o.shape
+                assert k == k2
+                out = [0.0] * (r * c)
+                for i in range(r):
+                    base = i * k
+                    nz = [(m, self._data[base + m]) for m in range(k) if self._data[base + m] != 0.0]
+                    if not nz:
+                        continue
+                    for j in range(c):
+                        s = 0.0
+                        for m, a in nz:
+                            b = o._data[m * c + j]
+                            if b != 0.0:
+                                s += a * b
+                        out[i * c + j] = s
+                return Arr(out, (r, c))
+
+            @property
+            def T(self):
+                r, c = self.shape
+                out = [0.0] * (r * c)
+                for i in range(r):
+                    for j in range(c):
+                        out[j * r + i] = self._data[i * c + j]
+                return Arr(out, (c, r))
+
+            def astype(self, _dtype):
+                return Arr(self._data, self.shape)
+
+            def clip(self, lo, hi):
+                return Arr([min(hi, max(lo, x)) for x in self._data], self.shape)
+
+            def tobytes(self):
+                return struct.pack(f"<{len(self._data)}h", *(int(x) for x in self._data))
+
+            def mean(self):
+                return sum(self._data) / len(self._data) if self._data else 0.0
+
+            def var(self):
+                m = self.mean()
+                return sum((x - m) ** 2 for x in self._data) / len(self._data) if self._data else 0.0
+
+            def max(self):
+                return max(self._data)
+
+            def reshape(self, *dims):
+                if dims == (-1,):
+                    return Arr(self._data, (len(self._data),))
+                return Arr(self._data, dims)
+
+            def __getitem__(self, idx):
+                if idx is None:
+                    return Arr(self._data, (1,) + self.shape)
+                if isinstance(idx, tuple):
+                    if len(self.shape) == 1 and len(idx) == 2 and idx[1] is None:
+                        sl = self._data[idx[0]] if isinstance(idx[0], slice) else [self._data[idx[0]]]
+                        return Arr(sl, (len(sl), 1))
+                    if len(self.shape) == 2 and len(idx) == 2:
+                        r, c = self.shape
+                        i, j = idx
+                        return self._data[i * c + j]
+                if len(self.shape) == 1:
+                    if isinstance(idx, slice):
+                        return Arr(self._data[idx])
+                    return self._data[idx]
+                if len(self.shape) == 2:
+                    r, c = self.shape
+                    if isinstance(idx, slice):
+                        rows = range(*idx.indices(r))
+                        out = []
+                        for i in rows:
+                            out.extend(self._data[i * c : (i + 1) * c])
+                        return Arr(out, (len(rows), c))
+                    return Arr(self._data[idx * c : (idx + 1) * c], (c,))
+                raise IndexError(idx)
+
+            def tolist(self):
+                if len(self.shape) == 1:
+                    return list(self._data)
+                r, c = self.shape
+                return [self._data[i * c : (i + 1) * c] for i in range(r)]
+
+        np.ndarray = Arr
+        np.array = lambda x, dtype=None: x if isinstance(x, Arr) else Arr(x)
+        np.asarray = np.array
+        np.zeros = lambda n, dtype=None: Arr([0.0] * (n if isinstance(n, int) else n[0] * n[1]), (n,) if isinstance(n, int) else n)
+        np.full = lambda n, v, dtype=None: Arr([float(v)] * n)
+        np.arange = lambda a, b=None, step=1: Arr([float(a + i * step) for i in range(int(math.ceil(((b - a) if b is not None else a) / step)))]) if b is not None else Arr([float(i) for i in range(int(a))])
+        np.linspace = lambda a, b, n: Arr([float(a) + (float(b) - float(a)) * i / (n - 1) for i in range(n)])
+        np.concatenate = lambda parts: Arr([x for p in parts for x in (p._data if isinstance(p, Arr) else p)])
+        np.frombuffer = lambda buf, dtype="<i2": Arr(list(struct.unpack(f"<{len(buf) // 2}h", buf)))
+        np.sqrt = lambda x: Arr([math.sqrt(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.sqrt(x)
+        np.mean = lambda x: x.mean() if isinstance(x, Arr) else (sum(x) / len(x) if x else 0.0)
+        np.log10 = lambda x: Arr([math.log10(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.log10(x)
+        np.log = lambda x: Arr([math.log(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.log(x)
+        np.exp = lambda x: Arr([math.exp(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.exp(x)
+        np.abs = lambda x: Arr([abs(v) for v in x._data], x.shape) if isinstance(x, Arr) else abs(x)
+        np.maximum = lambda a, b: (a._binop(b, max) if isinstance(a, Arr) else (b._binop(a, max) if isinstance(b, Arr) else max(a, b)))
+        np.minimum = lambda a, b: (a._binop(b, min) if isinstance(a, Arr) else (b._binop(a, min) if isinstance(b, Arr) else min(a, b)))
+        np.where = lambda cond, a, b: Arr([av if c else bv for c, av, bv in zip(cond._data, a._data, b._data)], cond.shape) if isinstance(cond, Arr) else (a if cond else b)
+        np.hanning = lambda n: Arr([0.5 - 0.5 * math.cos(2 * math.pi * i / (n - 1)) for i in range(n)])
+        np.interp = lambda xs, xp, fp: Arr([fp._data[min(len(fp._data) - 1, max(0, int(x)))] for x in xs._data])
+
+        def _pad(arr, pad_width, mode="constant"):
+            data = arr._data
+            left, right = (pad_width, pad_width) if isinstance(pad_width, int) else pad_width
+            if mode == "reflect":
+                pre = [data[i] for i in range(left, 0, -1)]
+                post = [data[len(data) - 2 - i] for i in range(right)]
+                return Arr(pre + data + post)
+            return Arr([0.0] * left + data + [0.0] * right)
+
+        np.pad = _pad
+
+        def _save(f, arr):
+            f.write(json.dumps(arr._data if isinstance(arr, Arr) else list(arr)).encode("utf-8"))
+
+        def _load(path_or_f):
+            raw = Path(path_or_f).read_bytes() if isinstance(path_or_f, (str, Path)) else path_or_f.read()
+            return Arr(json.loads(raw.decode("utf-8")))
+
+        np.save = _save
+        np.load = _load
+
+        linalg = types.SimpleNamespace(norm=lambda v: math.sqrt(sum(x * x for x in (v._data if isinstance(v, Arr) else v))))
+        np.linalg = linalg
+
+        def _sliding_window_view(arr, window):
+            d = arr._data
+            n = len(d) - window + 1
+
+            class _View:
+                def __getitem__(self, sl):
+                    idxs = range(*sl.indices(n))
+                    rows = [d[i : i + window] for i in idxs]
+                    return Arr([x for r in rows for x in r], (len(rows), window))
+
+            return _View()
+
+        np.lib = types.SimpleNamespace(stride_tricks=types.SimpleNamespace(sliding_window_view=_sliding_window_view))
+
+        def _rfft_2d(mat, axis=1):
+            r, n = mat.shape
+            k_max = n // 2 + 1
+            out = [0j] * (r * k_max)
+            # 20x20 Cooley-Tukey when n == 400; direct DFT otherwise.
+            if n == 400:
+                import cmath
+
+                n1, n2 = 20, 20
+                w1 = [[cmath.exp(-2j * math.pi * j * k / n1) for j in range(n1)] for k in range(n1)]
+                tw = [[cmath.exp(-2j * math.pi * m * k / n) for k in range(n2)] for m in range(n1)]
+                for row in range(r):
+                    base = row * n
+                    vals = mat._data[base : base + n]
+                    if not any(vals):
+                        continue
+                    # First stage: 20 DFTs of length 20
+                    stage = [[0j] * n2 for _ in range(n1)]
+                    for p in range(n1):
+                        for k2 in range(n2):
+                            s = 0j
+                            row_w = w1[k2]
+                            for j in range(n2):
+                                v = vals[j * n1 + p]
+                                if v:
+                                    s += v * row_w[j]
+                            stage[p][k2] = s * tw[p][k2]
+                    # Second stage: combine for k = k1 * 20 + k2 < 201
+                    out_base = row * k_max
+                    for k in range(k_max):
+                        k1, k2 = divmod(k, n2)
+                        row_w = w1[k1]
+                        s = 0j
+                        for p in range(n1):
+                            s += stage[p][k2] * row_w[p]
+                        out[out_base + k] = s
+                return Arr(out, (r, k_max))
+            import cmath
+
+            for row in range(r):
+                base = row * n
+                vals = mat._data[base : base + n]
+                if not any(vals):
+                    continue
+                for k in range(k_max):
+                    s = 0j
+                    for t, v in enumerate(vals):
+                        if v:
+                            s += v * cmath.exp(-2j * math.pi * k * t / n)
+                    out[row * k_max + k] = s
+            return Arr(out, (r, k_max))
+
+        np.fft = types.SimpleNamespace(rfft=_rfft_2d)
+        sys.modules["numpy"] = np
+
+    for name in ("onnxruntime", "onnx_asr", "sherpa_onnx"):
+        if name not in sys.modules:
+            try:
+                __import__(name)
+            except ImportError:
+                mod = types.ModuleType(name)
+                if name == "onnxruntime":
+                    mod.SessionOptions = lambda: types.SimpleNamespace(intra_op_num_threads=1)
+                    mod.InferenceSession = mock.MagicMock()
+                elif name == "onnx_asr":
+                    mod.load_model = mock.MagicMock()
+                elif name == "sherpa_onnx":
+                    mod.VadModelConfig = lambda: types.SimpleNamespace(silero_vad=types.SimpleNamespace())
+                    mod.VoiceActivityDetector = mock.MagicMock()
+                    mod.SpeakerEmbeddingExtractorConfig = lambda **kw: types.SimpleNamespace(**kw)
+                    mod.SpeakerEmbeddingExtractor = mock.MagicMock()
+                sys.modules[name] = mod
+
+
+_install_voice_shims()
+
+import numpy as np  # noqa: E402
+import ears  # noqa: E402
+import people  # noqa: E402
+import sound  # noqa: E402
+
+
+class FakeVad:
+    """Deterministic scriptable VAD for unit tests."""
+
+    def __init__(self, script):
+        # script: list of (is_speech_detected: bool, pop_count: int) per accepted frame
+        self.script = list(script)
+        self.idx = 0
+        self.speaking = False
+        self.queued = 0
+
+    def accept_waveform(self, _frame):
+        if self.idx < len(self.script):
+            self.speaking, pops = self.script[self.idx]
+            self.queued += pops
+            self.idx += 1
+        else:
+            self.speaking = False
+
+    def is_speech_detected(self):
+        return self.speaking
+
+    def empty(self):
+        return self.queued <= 0
+
+    def pop(self):
+        self.queued -= 1
+
+
+class SoundQueueAndTimestampsTests(unittest.TestCase):
+    def test_frame_queue_drops_oldest_safely_when_full(self):
+        fq = sound.FrameQueue(maxsize=250)
+        for i in range(300):
+            fq.put(i)
+        self.assertEqual(fq.qsize(), 250)
+        self.assertEqual(fq.dropped, 50)
+        got = [fq.get(timeout=0.5) for _ in range(250)]
+        self.assertEqual(got, list(range(50, 300)))
+
+    def test_frames_stamps_capture_time_before_consumer_reads(self):
+        raw_frame = struct.pack(f"<{sound.FRAME}h", *([1000] * sound.FRAME))
+        buf = io.BytesIO(raw_frame * 3)
+
+        class FakeProc:
+            stdout = buf
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def terminate(self):
+                pass
+
+        times = iter([100.0, 100.032, 100.064])
+        with mock.patch.dict("os.environ", {"SOFTFALL_WAV": "", "SOFTFALL_APP": "/bin/true"}, clear=False), \
+             mock.patch.object(sound.subprocess, "Popen", return_value=FakeProc()), \
+             mock.patch.object(sound.time, "monotonic", side_effect=lambda: next(times)):
+            stamped = list(sound.frames("", stamped=True))
+        self.assertEqual(len(stamped), 3)
+        self.assertEqual([at for _, at in stamped], [100.0, 100.032, 100.064])
+        self.assertEqual(len(stamped[0][0]), sound.FRAME)
+
+        # Default stamped=False stays backward compatible yielding raw frames.
+        buf2 = io.BytesIO(raw_frame * 2)
+        FakeProc.stdout = buf2
+        with mock.patch.dict("os.environ", {"SOFTFALL_WAV": "", "SOFTFALL_APP": "/bin/true"}, clear=False), \
+             mock.patch.object(sound.subprocess, "Popen", return_value=FakeProc()):
+            plain = list(sound.frames(""))
+        self.assertEqual(len(plain), 2)
+        self.assertNotIsInstance(plain[0], tuple)
+        self.assertEqual(len(plain[0]), sound.FRAME)
+
+    def test_recorder_bounded_queue_drops_oldest_and_exits_cleanly(self):
+        released = threading.Event()
+
+        def fake_frames(_mic, stamped=True):
+            for i in range(10):
+                yield (np.full(sound.FRAME, float(i), np.float32), 10.0 + i * 0.032)
+            released.set()
+
+        with mock.patch.object(sound, "frames", fake_frames):
+            rec = sound.recorder("", maxsize=4, stamped=True)
+            self.assertTrue(released.wait(2.0))
+            time.sleep(0.02)
+            items = list(rec)
+        # Queue size 4 + EOF sentinel causes oldest frames to drop safely without blocking.
+        self.assertLessEqual(len(items), 4)
+        self.assertGreaterEqual(len(items), 1)
+        # Last frame captured is preserved with its original capture timestamp.
+        self.assertAlmostEqual(items[-1][1], 10.0 + 9 * 0.032, places=6)
+
+
+class PeopleTests(unittest.TestCase):
+    def test_who_distinguishes_too_short_stranger_and_enrolled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = people.People("speaker.onnx", tmp, match=0.5)
+            # Nobody enrolled -> None.
+            self.assertIsNone(p.who(np.zeros(people.LEAST, np.float32)))
+
+            # Enrolled voice present.
+            p.known = {"Dana": np.array([1.0, 0.0], np.float32)}
+            # Too short (< 0.8s) -> "?", NOT "".
+            self.assertEqual(p.who(np.zeros(people.LEAST - 1, np.float32)), "?")
+
+            # Enrolled match (>= 0.8s) -> "Dana".
+            p.print = lambda _audio: np.array([0.9, 0.435], np.float32)
+            self.assertEqual(p.who(np.zeros(people.LEAST, np.float32)), "Dana")
+
+            # Stranger (>= 0.8s, score <= match) -> "".
+            p.print = lambda _audio: np.array([0.1, 0.99], np.float32)
+            self.assertEqual(p.who(np.zeros(people.LEAST, np.float32)), "")
+
+    def test_learn_uses_silero_vad_when_available_and_falls_back_to_rms(self):
+        loud_frame = np.full(sound.FRAME, 0.5, np.float32)
+        quiet_frame = np.zeros(sound.FRAME, np.float32)
+        # 1) Silero VAD path: only frames where VAD detects speech are kept.
+        vad = FakeVad([(False, 0), (True, 0), (True, 1), (True, 0)])
+        seen_audio = []
+
+        class StubPeople(people.People):
+            def print(self, audio):
+                seen_audio.append(len(audio))
+                return np.array([1.0, 0.0], np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "Dana.npy"
+            with mock.patch.object(people, "ENOUGH", sound.FRAME * 2), \
+                 mock.patch.object(people, "_make_vad", return_value=vad), \
+                 mock.patch.object(people, "frames", return_value=iter([loud_frame, loud_frame, loud_frame, loud_frame])), \
+                 mock.patch.object(people, "People", StubPeople), \
+                 mock.patch("sys.stdout", io.StringIO()):
+                people.learn("speaker.onnx", "", str(target))
+            self.assertTrue(target.exists())
+            self.assertEqual(seen_audio, [sound.FRAME * 2])
+            self.assertTrue(vad.empty())
+
+        # 2) RMS fallback path when Silero VAD is unavailable (_make_vad returns None).
+        seen_audio.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "Dana.npy"
+            with mock.patch.object(people, "ENOUGH", sound.FRAME * 2), \
+                 mock.patch.object(people, "_make_vad", return_value=None), \
+                 mock.patch.object(people, "frames", return_value=iter([quiet_frame, loud_frame, loud_frame])), \
+                 mock.patch.object(people, "People", StubPeople), \
+                 mock.patch("sys.stdout", io.StringIO()):
+                people.learn("speaker.onnx", "", str(target))
+            self.assertTrue(target.exists())
+            self.assertEqual(seen_audio, [sound.FRAME * 2])
+
+
+class EarsListenTests(unittest.TestCase):
+    def _run_listen(self, stream, script, asr_fn, people_obj, pause=0.55, keep=False, follow=60.0, grace=None):
+        events = []
+        vad = FakeVad(script)
+        asr = types.SimpleNamespace(recognize=asr_fn)
+        turn = types.SimpleNamespace(done=lambda _audio: 0.9)
+        ears.listen(
+            stream,
+            vad,
+            asr,
+            people_obj,
+            turn,
+            pause=pause,
+            keep=keep,
+            follow=follow,
+            emit=lambda kind, at=None, **more: events.append({"t": kind, "at": at, **more}),
+            grace=grace,
+        )
+        return events
+
+    def test_sf15_max_speech_duration_forces_final_decode_and_clears_before(self):
+        # Each frame is 512 samples (32ms). With pause=0.55, (pause-0.1)*RATE = 7200 samples (~14 frames).
+        # Emit a partial at frame 7 (~0.22s), then 3 more frames (~0.096s < 0.45s) and force VAD pop
+        # WHILE vad.is_speech_detected() is still True (max_speech_duration split).
+        # Next segment starts immediately on frame 11: before must be cleared so boundary audio is NOT duplicated.
+        seg1_frames = [np.full(sound.FRAME, 0.1 + 0.01 * i, np.float32) for i in range(10)]
+        seg2_frames = [np.full(sound.FRAME, 0.5 + 0.01 * i, np.float32) for i in range(8)]
+        silence = [np.zeros(sound.FRAME, np.float32)]
+        stream = [
+            *[(f, 100.0 + i * 0.032) for i, f in enumerate(seg1_frames)],
+            *[(f, 100.0 + (10 + i) * 0.032) for i, f in enumerate(seg2_frames)],
+            (silence[0], 100.0 + 18 * 0.032),
+        ]
+        script = [
+            *[(True, 0)] * 9,
+            (True, 1),   # frame 9: max_speech_duration pop while speech is STILL detected
+            *[(True, 0)] * 8,
+            (False, 1),  # frame 18: normal silence-ended pop for seg2
+        ]
+        decoded_lengths = []
+        decoded_first_vals = []
+
+        def fake_asr(audio):
+            n = len(audio)
+            decoded_lengths.append(n)
+            decoded_first_vals.append(float(audio[0]) if n else 0.0)
+            if n == 10 * sound.FRAME:
+                return "partial words plus trailing words"
+            if n < 10 * sound.FRAME and float(audio[0]) < 0.4:
+                return "partial words"
+            return "next segment words"
+
+        p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
+        events = self._run_listen(stream, script, fake_asr, p, pause=0.55)
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 2)
+        # 1) Trailing words after last partial were NOT dropped on forced split.
+        self.assertEqual(finals[0]["text"], "partial words plus trailing words")
+        # 2) Second segment did NOT duplicate 0.35s boundary audio from seg1 (its audio starts at 0.5, seg2's first frame).
+        self.assertEqual(finals[1]["text"], "next segment words")
+        seg2_firsts = [v for v in decoded_first_vals if v >= 0.49]
+        self.assertTrue(seg2_firsts, decoded_first_vals)
+        # Seg2 decoded length is <= 8 frames (no 0.35s / 5600-sample pre-roll duplicated from seg1).
+        self.assertLessEqual(decoded_lengths[-1], 8 * sound.FRAME)
+
+    def test_short_utterance_includes_preroll_speech_on_cold_start(self):
+        # 10 frames (0.32s) of pre-roll SPEECH before VAD triggers + 16 frames (0.512s) VAD speech = 0.832s >= 0.8s.
+        preroll = [np.full(sound.FRAME, 0.2, np.float32) for _ in range(10)]
+        voiced = [np.full(sound.FRAME, 0.2, np.float32) for _ in range(16)]
+        end_sil = [np.zeros(sound.FRAME, np.float32)]
+        stream = [
+            *[(f, 10.0 + i * 0.032) for i, f in enumerate(preroll)],
+            *[(f, 10.0 + (10 + i) * 0.032) for i, f in enumerate(voiced)],
+            (end_sil[0], 10.0 + 26 * 0.032),
+        ]
+        script = [*[(False, 0)] * 10, *[(True, 0)] * 16, (False, 1)]
+        scored_lens = []
+
+        class MockPeople:
+            known = {"Dana": np.array([1.0], np.float32)}
+
+            def reload(self):
+                pass
+
+            def who(self, audio):
+                scored_lens.append(len(audio))
+                return "?" if len(audio) < people.LEAST else "Dana"
+
+        events = self._run_listen(stream, script, lambda _a: "open terminal", MockPeople(), pause=0.55)
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 1)
+        # Body alone was 16*512 = 8192 < 12800, but with pre-roll speech it exceeded LEAST and verified "Dana".
+        self.assertGreaterEqual(max(scored_lens), people.LEAST)
+        self.assertEqual(finals[0]["who"], "Dana")
+
+    def test_short_confirmations_accepted_within_grace_window_and_rejected_after_expiry_or_stranger(self):
+        # Utterance 1 (t=10..11s): 30 frames (~0.96s) -> verified "Dana" at t~11s.
+        # Utterance 2 (t=14s, within 60s follow grace): 10 frames (~0.32s < 0.8s) after silent pre-roll -> "close it" -> accepted as "Dana"!
+        # Utterance 3 (t=90s, after 60s grace expires): 10 frames (~0.32s < 0.8s) -> rejected as ""!
+        # Utterance 4 (t=100..101s): 30 frames -> verified "Dana".
+        # Utterance 5 (t=103s, within grace): 30 frames from STRANGER (score fails -> "") -> rejected AND revokes grace!
+        # Utterance 6 (t=105s, right after stranger): 10 frames (< 0.8s) -> rejected as "" (grace was revoked)!
+        u1 = [(np.full(sound.FRAME, 0.2, np.float32), 10.0 + i * 0.032) for i in range(30)]
+        gap1 = [(np.zeros(sound.FRAME, np.float32), 11.0 + i * 0.032) for i in range(12)]
+        u2 = [(np.full(sound.FRAME, 0.2, np.float32), 14.0 + i * 0.032) for i in range(10)]
+        gap2 = [(np.zeros(sound.FRAME, np.float32), 15.0 + i * 0.032) for i in range(12)]
+        u3 = [(np.full(sound.FRAME, 0.2, np.float32), 90.0 + i * 0.032) for i in range(10)]
+        gap3 = [(np.zeros(sound.FRAME, np.float32), 91.0 + i * 0.032) for i in range(12)]
+        u4 = [(np.full(sound.FRAME, 0.2, np.float32), 100.0 + i * 0.032) for i in range(30)]
+        gap4 = [(np.zeros(sound.FRAME, np.float32), 101.0 + i * 0.032) for i in range(12)]
+        # Stranger marked with amplitude 0.7
+        u5 = [(np.full(sound.FRAME, 0.7, np.float32), 103.0 + i * 0.032) for i in range(30)]
+        gap5 = [(np.zeros(sound.FRAME, np.float32), 104.0 + i * 0.032) for i in range(12)]
+        u6 = [(np.full(sound.FRAME, 0.7, np.float32), 105.0 + i * 0.032) for i in range(10)]
+        gap6 = [(np.zeros(sound.FRAME, np.float32), 106.0)]
+
+        stream = u1 + gap1 + u2 + gap2 + u3 + gap3 + u4 + gap4 + u5 + gap5 + u6 + gap6
+        script = (
+            [(True, 0)] * 30 + [(False, 1)] + [(False, 0)] * 11
+            + [(True, 0)] * 10 + [(False, 1)] + [(False, 0)] * 11
+            + [(True, 0)] * 10 + [(False, 1)] + [(False, 0)] * 11
+            + [(True, 0)] * 30 + [(False, 1)] + [(False, 0)] * 11
+            + [(True, 0)] * 30 + [(False, 1)] + [(False, 0)] * 11
+            + [(True, 0)] * 10 + [(False, 1)]
+        )
+
+        class MockPeople:
+            known = {"Dana": np.array([1.0], np.float32)}
+
+            def reload(self):
+                pass
+
+            def who(self, audio):
+                if len(audio) < people.LEAST:
+                    return "?"
+                amp = float(np.sqrt(np.mean(audio**2)))
+                return "" if amp > 0.5 else "Dana"
+
+        with mock.patch.object(ears.reader, "sound", return_value="WAV_B64"):
+            events = self._run_listen(stream, script, lambda _a: "close it", MockPeople(), pause=0.55, keep=True, follow=60.0)
+
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 6)
+        self.assertEqual([f["who"] for f in finals], ["Dana", "Dana", "", "Dana", "", ""])
+        # keep=True attaches sound for verified & grace-verified utterances, NEVER for strangers.
+        self.assertEqual(["sound" in f for f in finals], [True, True, False, True, False, False])
+        # Capture-time timestamps were preserved verbatim on emitted events.
+        speeches = [e for e in events if e["t"] == "speech"]
+        self.assertAlmostEqual(speeches[0]["at"], 10.0, places=5)
+        self.assertAlmostEqual(speeches[1]["at"], 14.0, places=5)
+        self.assertAlmostEqual(finals[1]["at"], 15.0, places=5)
+
+
+class IncrementalStreamingDecoderTests(unittest.TestCase):
+    def test_synthetic_25s_o1_partial_window_and_boundary_preservation(self):
+        # 25.0s continuous utterance (~782 frames of 512 samples) encoding 71 distinct words (one per 0.35s).
+        # Each sample encodes its global sample index in its value so the fake time-aligned ASR returns
+        # the exact words covered by whatever audio slice ears.listen() passes to asr.recognize().
+        total_frames = int(25.0 * sound.RATE / sound.FRAME) + 1  # 782 frames (~25.024s)
+        word_span = int(0.35 * sound.RATE)  # 5600 samples per word (~71 words across 25s)
+        total_samples = total_frames * sound.FRAME
+        expected_words = [f"w{i:02d}" for i in range((total_samples + word_span - 1) // word_span)]
+
+        stream = []
+        for f_idx in range(total_frames):
+            base = f_idx * sound.FRAME
+            # Encode global sample index offset above 0.1 so RMS is clearly voiced (>= 0.1).
+            vals = [0.1 + (base + j) * 1e-7 for j in range(sound.FRAME)]
+            stream.append((np.array(vals, np.float32), 100.0 + f_idx * (sound.FRAME / sound.RATE)))
+        # Add 18 trailing silence frames (~576ms) ending in VAD pop.
+        for s_idx in range(18):
+            t = 100.0 + (total_frames + s_idx) * (sound.FRAME / sound.RATE)
+            stream.append((np.zeros(sound.FRAME, np.float32), t))
+
+        script = [(True, 0)] * total_frames + [(True, 0)] * 17 + [(False, 1)]
+        decode_lengths = []
+
+        def time_aligned_asr(audio):
+            decode_lengths.append(len(audio))
+            # Recover global sample range from encoded voiced samples.
+            indices = []
+            for v in audio:
+                if v >= 0.099:
+                    indices.append(int(round((v - 0.1) * 1e7)))
+            if not indices:
+                return ""
+            lo, hi = min(indices), max(indices)
+            first_w = lo // word_span
+            last_w = hi // word_span
+            return " ".join(f"w{w:02d}" for w in range(first_w, last_w + 1))
+
+        events = []
+        vad = FakeVad(script)
+        asr = types.SimpleNamespace(recognize=time_aligned_asr)
+        p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
+        turn_stub = types.SimpleNamespace(done=lambda _a: 0.92)
+        ears.listen(
+            stream,
+            vad,
+            asr,
+            p,
+            turn_stub,
+            pause=0.55,
+            emit=lambda kind, at=None, **more: events.append({"t": kind, "at": at, **more}),
+        )
+
+        # 1) O(1) bounded decode window: NO decode call ever exceeded ACTIVE_WINDOW + WINDOW_OVERLAP (6.5s).
+        self.assertGreater(len(decode_lengths), 40)
+        self.assertLessEqual(max(decode_lengths), ears.MAX_DECODE_SAMPLES)
+        # Late partials (last third of 25s) stay bounded <= 6.5s, proving flat O(1) window size.
+        late = decode_lengths[len(decode_lengths) // 2 :]
+        self.assertLessEqual(max(late), ears.MAX_DECODE_SAMPLES)
+        self.assertLess(sum(late) / len(late), ears.ACTIVE_WINDOW * sound.RATE)
+
+        # 2) Boundary preservation: every word w00..wN preserved in order with zero drops and zero duplicates.
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 1)
+        got_words = finals[0]["text"].split()
+        self.assertEqual(got_words, expected_words)
+
+    def test_merge_overlap_handles_clean_overlap_punctuation_and_clipped_fragments(self):
+        # Clean multi-word overlap
+        self.assertEqual(
+            ears._merge_overlap(["the", "quick", "brown", "fox"], ["brown", "fox", "jumps", "high"]),
+            ["the", "quick", "brown", "fox", "jumps", "high"],
+        )
+        # Case and trailing punctuation across seam
+        self.assertEqual(
+            ears._merge_overlap(["hello", "world."], ["World", "today"]),
+            ["hello", "world.", "today"],
+        )
+        # Clipped single-word suffix fragment ("nal" from "terminal") before 1-word overlap
+        self.assertEqual(
+            ears._merge_overlap(["open", "terminal", "window"], ["nal", "window", "now"]),
+            ["open", "terminal", "window", "now"],
+        )
+        # Leading noise token before 2-word overlap
+        self.assertEqual(
+            ears._merge_overlap(["meet", "me", "at", "five"], ["uh", "at", "five", "pm"]),
+            ["meet", "me", "at", "five", "pm"],
+        )
+        # No overlap: keep all words without dropping
+        self.assertEqual(
+            ears._merge_overlap(["alpha", "beta"], ["gamma", "delta"]),
+            ["alpha", "beta", "gamma", "delta"],
+        )
+
+    def test_local_agreement_commits_stable_prefix_and_holds_guard_words(self):
+        outputs = iter([
+            "open the settings",
+            "open the settings window",
+            "open the settings window now",
+        ])
+        asr = types.SimpleNamespace(recognize=lambda _a: next(outputs))
+        dec = ears.StreamingDecoder(asr, guard_words=2)
+        chunk = np.full(sound.RATE, 0.2, np.float32)
+
+        t1 = dec.update(chunk, is_final=False)
+        self.assertEqual(t1, "open the settings")
+        self.assertEqual(dec.stable_text, "")  # needs 2 consecutive windows for agreement
+
+        t2 = dec.update(np.full(2 * sound.RATE, 0.2, np.float32), is_final=False)
+        self.assertEqual(t2, "open the settings window")
+        # LCP is ["open", "the", "settings"] (3 words), minus 2 guard words -> "open the" stable.
+        self.assertEqual(dec.stable_text, "open the")
+
+        t3 = dec.update(np.full(3 * sound.RATE, 0.2, np.float32), is_final=False)
+        self.assertEqual(t3, "open the settings window now")
+        self.assertEqual(dec.stable_text, "open the settings")
+
+    def test_voiced_split_preserves_early_words_followed_by_silence_on_slide(self):
+        # 2s of speech containing 4 words followed by 4.2s of silence (total 6.2s > ACTIVE_WINDOW).
+        voiced = np.full(2 * sound.RATE, 0.2, np.float32)
+        silent = np.zeros(int(4.2 * sound.RATE), np.float32)
+        audio = np.concatenate([voiced, silent])
+
+        def fake_asr(sl):
+            # Returns words only if voiced samples are present in slice.
+            if any(v >= 0.1 for v in sl):
+                return "save the draft now"
+            return ""
+
+        dec = ears.StreamingDecoder(types.SimpleNamespace(recognize=fake_asr))
+        # First pass at 5.0s establishes agreement on all 4 words.
+        dec.update(audio[: 5 * sound.RATE], is_final=False)
+        # Second pass at 6.2s triggers slide; trailing 1s is silent so agreed words are committed before sliding.
+        dec.update(audio, is_final=False)
+        final_text = dec.update(audio, is_final=True)
+        self.assertEqual(final_text, "save the draft now")
+
+
+class PluggableBackendAndCoreMLTests(unittest.TestCase):
+    def test_detect_backend_supports_nemo_moonshine_and_apple_speech(self):
+        self.assertEqual(ears.detect_backend("/models/phonon-2", "auto"), "nemo-conformer-tdt")
+        self.assertEqual(ears.detect_backend("/models/parakeet-tdt", "nemo-conformer-tdt"), "nemo-conformer-tdt")
+        self.assertEqual(ears.detect_backend("/models/moonshine-v2-en", "auto"), "moonshine-v2")
+        self.assertEqual(ears.detect_backend("/models/custom", "moonshine-v2"), "moonshine-v2")
+        self.assertEqual(ears.detect_backend("apple-speech", "auto"), "apple-speech")
+        self.assertEqual(ears.detect_backend("/models/phonon-2", "apple-speech"), "apple-speech")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp) / "custom-asr"
+            m.mkdir()
+            (m / "config.json").write_text(json.dumps({"model_type": "moonshine_v2"}))
+            self.assertEqual(ears.detect_backend(str(m), "auto"), "moonshine-v2")
+
+    def test_onnx_backend_probes_coreml_on_macos_arm64_and_falls_back_to_cpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp) / "phonon-2"
+            m.mkdir()
+            (m / "config.json").write_text("{}")
+
+            # 1) CoreML succeeds on macOS arm64.
+            seen_providers = []
+
+            def fake_load_ok(_name, path=None, quantization=None, providers=None, sess_options=None):
+                seen_providers.append(providers)
+                return types.SimpleNamespace(recognize=lambda _a: "ok")
+
+            with mock.patch.object(ears.turn_mod.sys, "platform", "darwin"), \
+                 mock.patch.object(ears.turn_mod.platform, "machine", return_value="arm64"), \
+                 mock.patch.dict("os.environ", {"SOFTFALL_NO_COREML": "", "SOFTFALL_ORT_PROVIDER": ""}, clear=False), \
+                 mock.patch.object(ears.turn_mod.onnxruntime, "get_available_providers", create=True, return_value=["CoreMLExecutionProvider", "CPUExecutionProvider"]), \
+                 mock.patch.object(ears.onnx_asr, "load_model", side_effect=fake_load_ok):
+                backend = ears.load_asr(str(m), threads=4, backend="nemo-conformer-tdt")
+                try:
+                    self.assertEqual(backend.name, "nemo-conformer-tdt")
+                    self.assertEqual(backend.providers[0][0], "CoreMLExecutionProvider")
+                    self.assertEqual(backend.providers[0][1]["MLComputeUnits"], "CPUAndNeuralEngine")
+                    self.assertEqual(backend.recognize(np.zeros(sound.FRAME, np.float32)), "ok")
+                finally:
+                    backend.close()
+
+            # 2) CoreML fails warmup -> safely falls back to CPUExecutionProvider.
+            seen_providers.clear()
+
+            def fake_load_fail_coreml(_name, path=None, quantization=None, providers=None, sess_options=None):
+                seen_providers.append(providers)
+                if providers and isinstance(providers[0], tuple) and providers[0][0] == "CoreMLExecutionProvider":
+                    return types.SimpleNamespace(recognize=lambda _a: (_ for _ in ()).throw(RuntimeError("ANE warmup failed")))
+                return types.SimpleNamespace(recognize=lambda _a: "cpu-ok")
+
+            with mock.patch.object(ears.turn_mod.sys, "platform", "darwin"), \
+                 mock.patch.object(ears.turn_mod.platform, "machine", return_value="arm64"), \
+                 mock.patch.dict("os.environ", {"SOFTFALL_NO_COREML": "", "SOFTFALL_ORT_PROVIDER": ""}, clear=False), \
+                 mock.patch.object(ears.turn_mod.onnxruntime, "get_available_providers", create=True, return_value=["CoreMLExecutionProvider", "CPUExecutionProvider"]), \
+                 mock.patch.object(ears.onnx_asr, "load_model", side_effect=fake_load_fail_coreml):
+                backend = ears.load_asr(str(m), threads=4, backend="moonshine-v2")
+                try:
+                    self.assertEqual(len(seen_providers), 2)
+                    self.assertEqual(backend.name, "moonshine-v2")
+                    self.assertEqual(backend.providers, ["CPUExecutionProvider"])
+                    self.assertEqual(backend.recognize(np.zeros(sound.FRAME, np.float32)), "cpu-ok")
+                finally:
+                    backend.close()
+
+    def test_apple_speech_backend_availability_stream_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_app = Path(tmp) / "Softfall"
+            fake_app.write_text("")
+            m = Path(tmp) / "phonon-2"
+            m.mkdir()
+            (m / "config.json").write_text("{}")
+
+            # Older macOS (15.4) -> unavailable -> load_asr falls back cleanly to local ONNX.
+            with mock.patch.object(ears.sys, "platform", "darwin"), \
+                 mock.patch.object(ears.platform, "mac_ver", return_value=("15.4", ("", "", ""), "arm64")), \
+                 mock.patch.object(ears.onnx_asr, "load_model", return_value=types.SimpleNamespace(recognize=lambda _a: "fallback")):
+                self.assertFalse(ears.AppleSpeechBackend.is_available(app_path=str(fake_app)))
+                backend = ears.load_asr(str(m), threads=2, backend="apple-speech", providers=["CPUExecutionProvider"], app_path=str(fake_app))
+                try:
+                    self.assertIsInstance(backend, ears.OnnxAsrBackend)
+                    self.assertEqual(backend.recognize(np.zeros(sound.FRAME, np.float32)), "fallback")
+                finally:
+                    backend.close()
+
+            # macOS 26+ with --speech --check exit 0 -> AppleSpeechBackend selected and parses JSONL.
+            check_ok = types.SimpleNamespace(returncode=0, stdout='{"t":"ready","available":true}\n', stderr="")
+            rec_ok = types.SimpleNamespace(
+                returncode=0,
+                stdout=b'{"t":"ready","at":1.0}\n{"t":"partial","text":"open","at":1.1}\n{"t":"final","text":"open safari","at":1.3}\n',
+                stderr=b"",
+            )
+            with mock.patch.object(ears.sys, "platform", "darwin"), \
+                 mock.patch.object(ears.platform, "mac_ver", return_value=("26.1", ("", "", ""), "arm64")), \
+                 mock.patch.object(ears.subprocess, "run", side_effect=[check_ok, rec_ok]):
+                backend = ears.load_asr(str(m), threads=2, backend="apple-speech", app_path=str(fake_app))
+                self.assertIsInstance(backend, ears.AppleSpeechBackend)
+                self.assertEqual(backend.recognize(np.zeros(sound.FRAME, np.float32)), "open safari")
+
+
+class DualModeEoTTests(unittest.TestCase):
+    def test_trailing_silence_emits_over_and_pause_ms_at_250ms_before_vad_pop(self):
+        # 25 frames (~0.8s) of short imperative speech with falling tail energy,
+        # followed by 17 frames (~544ms) of trailing silence while Silero VAD still holds speech_detected=True,
+        # then final pop at frame 42 (~576ms silence).
+        loud = [np.full(sound.FRAME, 0.25, np.float32) for _ in range(17)]
+        falling_tail = [np.full(sound.FRAME, 0.08, np.float32) for _ in range(8)]
+        sil = [np.zeros(sound.FRAME, np.float32) for _ in range(18)]
+        frames_all = loud + falling_tail + sil
+        stream = [(f, 50.0 + i * (sound.FRAME / sound.RATE)) for i, f in enumerate(frames_all)]
+        script = [(True, 0)] * (25 + 17) + [(False, 1)]
+
+        events = []
+        vad = FakeVad(script)
+        asr = types.SimpleNamespace(recognize=lambda _a: "scroll down")
+        p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
+        turn_stub = types.SimpleNamespace(done=lambda _a: 0.91)
+        ears.listen(
+            stream,
+            vad,
+            asr,
+            p,
+            turn_stub,
+            pause=0.55,
+            emit=lambda kind, at=None, **more: events.append({"t": kind, "at": at, **more}),
+        )
+
+        eot_partials = [e for e in events if e["t"] == "partial" and "over" in e]
+        self.assertGreaterEqual(len(eot_partials), 2)
+        # First EoT partial arrives right around 256ms (>= 250ms, < 300ms) well before the 550ms final pop.
+        self.assertGreaterEqual(eot_partials[0]["pause_ms"], 250)
+        self.assertLess(eot_partials[0]["pause_ms"], 320)
+        self.assertAlmostEqual(eot_partials[0]["over"], 0.91, places=4)
+        self.assertEqual(eot_partials[0]["prosody"]["mode"], "imperative")
+        self.assertTrue(eot_partials[0]["prosody"]["falling"])
+        self.assertTrue(eot_partials[0]["prosody"]["fast_final"])
+
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertAlmostEqual(finals[0]["over"], 0.91, places=4)
+        self.assertGreaterEqual(finals[0]["pause_ms"], 500)
+        self.assertEqual(finals[0]["prosody"]["mode"], "imperative")
+
+    def test_dictation_utterance_reports_dictation_mode_and_holds_smoothly(self):
+        # 110 frames (~3.52s) of sustained dictation speech + 12 frames (~384ms) trailing silence + pop.
+        voiced = [np.full(sound.FRAME, 0.2, np.float32) for _ in range(110)]
+        sil = [np.zeros(sound.FRAME, np.float32) for _ in range(13)]
+        stream = [(f, 10.0 + i * (sound.FRAME / sound.RATE)) for i, f in enumerate(voiced + sil)]
+        script = [(True, 0)] * (110 + 12) + [(False, 1)]
+
+        events = []
+        vad = FakeVad(script)
+        asr = types.SimpleNamespace(recognize=lambda _a: "write a detailed note about the release")
+        p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
+        turn_stub = types.SimpleNamespace(done=lambda _a: 0.85)
+        ears.listen(
+            stream,
+            vad,
+            asr,
+            p,
+            turn_stub,
+            pause=0.55,
+            emit=lambda kind, at=None, **more: events.append({"t": kind, "at": at, **more}),
+        )
+
+        eot_partials = [e for e in events if e["t"] == "partial" and "over" in e]
+        self.assertGreaterEqual(len(eot_partials), 1)
+        self.assertEqual(eot_partials[0]["prosody"]["mode"], "dictation")
+        self.assertFalse(eot_partials[0]["prosody"]["fast_final"])
+
+        finals = [e for e in events if e["t"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertEqual(finals[0]["prosody"]["mode"], "dictation")
+        self.assertFalse(finals[0]["prosody"]["fast_final"])
+
+    def test_stt01_stt02_stt03_pipe01_regressions(self):
+        # STT-01: path ending in apple-speech resolves to apple-speech backend.
+        self.assertEqual(
+            ears.detect_backend("/Users/test/.local/share/softfall/models/stt/apple-speech", "auto"),
+            "apple-speech",
+        )
+        # STT-03: _merge_overlap must not drop interior words when skip >= 2.
+        self.assertEqual(
+            ears._merge_overlap(["please", "scroll", "down", "to", "the"], ["end", "and", "to", "the", "bottom"]),
+            ["please", "scroll", "down", "to", "the", "end", "and", "to", "the", "bottom"],
+        )
+        # STT-02: space-less CJK >6s commits prefix without dropping characters.
+        cjk_asr = types.SimpleNamespace(recognize=lambda _a: "一二三四五六七八九十甲乙")
+        dec = ears.StreamingDecoder(cjk_asr, guard_words=2)
+        voiced = np.full(int(6.2 * ears.RATE), 0.2, np.float32)
+        dec.update(voiced, is_final=False)
+        self.assertGreater(len(dec.committed), 0)
+        self.assertTrue("".join(dec.committed).startswith("一二三"))
+        # STT-02: partial agreement (agreed == 1) must not slide past uncommitted words 1..3.
+        outputs = iter([
+            "word0 wobble word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13",
+            "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14",
+        ])
+        dec2 = ears.StreamingDecoder(types.SimpleNamespace(recognize=lambda _a: next(outputs)), guard_words=2)
+        dec2.update(np.full(int(5.5 * ears.RATE), 0.2, np.float32), is_final=False)
+        dec2.update(np.full(int(6.1 * ears.RATE), 0.2, np.float32), is_final=False)
+        self.assertIn("word1", dec2.committed)
+        self.assertIn("word2", dec2.committed)
+        self.assertIn("word3", dec2.committed)
+        # PIPE-01: AppleSpeechBackend.stream() uses DEVNULL for stderr (never undrained PIPE).
+        src = Path(ears.__file__).read_text()
+        self.assertIn("stderr=subprocess.DEVNULL", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

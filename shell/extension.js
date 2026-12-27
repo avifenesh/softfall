@@ -58,7 +58,16 @@ export default class Softfall extends Extension {
 
     disable() {
         // The lock screen disables extensions, which also ends the session and the microphone.
-        this.close();
+        this.close(true);
+        if (this._exitTimers) {
+            for (const [id, brain] of this._exitTimers) {
+                GLib.source_remove(id);
+                try {
+                    brain.force_exit();
+                } catch {}
+            }
+            this._exitTimers.clear();
+        }
         this._bus.unexport();
         this._bus = null;
         Main.wm.removeKeybinding('toggle');
@@ -75,34 +84,51 @@ export default class Softfall extends Extension {
         this._drop = new Motion();
         this._glowing = false;  // in the color of a question
         this._goal = this._light = this._tapped = null;  // the control in hand, the window with light around it, when it clicked
+        this._holdMs = 1;
+        this._holdEnd = 0;
+        this._holdFrom = 0;
+        this._holdExtendAt = 0;
         this._plan = [];
         this._breathing = false;
         this._ownInput = 0;
         this._timers = new Set();
+        this._actionTimers = new Set();
+        this._exitTimers = this._exitTimers || new Map();
+        this._typing = null;
+        this._dragging = false;
+        this._scrolling = null;
+        this._seeToken = null;
+        this._seeActive = 0;
+        this._idleId = 0;
+        this._escape = 0;
+        this._escapeId = 0;
+        this._entryStageId = 0;
         this._muted = false;
         this._marks = [];
         this._sheets = [];
-        const seat = Clutter.get_default_backend().get_default_seat();
-        this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        this._keys = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-        this._build();
 
         const launcher = new Gio.SubprocessLauncher({
             flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE,
         });
         // The extension directory is a link into the project, so ".." is the project.
         this._brain = launcher.spawnv(['/usr/bin/python3', `${this.path}/../softfall/brain.py`]);
+        const seat = Clutter.get_default_backend().get_default_seat();
+        this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        this._keys = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        this._build();
         this._in = this._brain.get_stdin_pipe();
         this._read(new Gio.DataInputStream({base_stream: this._brain.get_stdout_pipe()}), this._brain);
 
         this._focusId = global.display.connect('notify::focus-window', () => {
             this._follow();
             this._sendDesk();
+            if (this._typing && global.display.focus_window !== this._typing.targetWin)
+                this._finishTyping(false);
         });
         // A screen that comes or goes moves the edges the orb and the drawings hang on.
         this._monitorsId = Main.layoutManager.connect('monitors-changed', () => {
             this._place(this._where);
-            const marks = this._marks;
+            const marks = this._marks.map(({key: _k, born: _b, ...rest}) => rest);
             this._drawMarks([]);
             this._drawMarks(marks);
         });
@@ -112,6 +138,7 @@ export default class Softfall extends Extension {
             if (!this._brain)
                 return;
             this._idleId = idle.add_user_active_watch(() => {
+                this._idleId = 0;
                 if (now() - this._ownInput > OWN_INPUT_MS)
                     this._send({t: 'user'});
                 this._later(120, watch);
@@ -121,25 +148,40 @@ export default class Softfall extends Extension {
         this._sendDesk();
     }
 
-    close() {
+    close(immediate = false) {
         if (!this._brain)
             return;
         const brain = this._brain;
         this._brain = null;
+        this._seeToken = null;
+        this._seeActive = 0;
         for (const call of this._requests.values())
             call.return_value(new GLib.Variant('(s)', ['The user closed Softfall.']));
         this._requests.clear();
         try {
             this._in.close(null);
         } catch {}
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
-            brain.force_exit();
-            return GLib.SOURCE_REMOVE;
-        });
+        if (immediate) {
+            try {
+                brain.force_exit();
+            } catch {}
+        } else {
+            this._exitTimers = this._exitTimers || new Map();
+            const exitId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                this._exitTimers?.delete(exitId);
+                try {
+                    brain.force_exit();
+                } catch {}
+                return GLib.SOURCE_REMOVE;
+            });
+            this._exitTimers.set(exitId, brain);
+        }
         this._grabEscape(false);
         this._dismissEntry();
+        this._cancelActions();
         for (const id of this._timers)
             GLib.source_remove(id);
+        this._timers.clear();
         global.display.disconnect(this._focusId);
         Main.layoutManager.disconnect(this._monitorsId);
         this._follow(null);
@@ -148,16 +190,22 @@ export default class Softfall extends Extension {
         this._drawPlan([]);
         this._menu?.destroy();
         this._menu = null;
-        if (this._idleId)
+        if (this._idleId) {
             global.backend.get_core_idle_monitor().remove_watch(this._idleId);
-        this._idleId = 0;
+            this._idleId = 0;
+        }
         this._pointer = this._keys = null;
         this._frames.stop();
         for (const actor of [this._cursor, this._hit, this._over, this._notes])
             actor.destroy();
         const orb = this._orb;
-        orb.ease({opacity: 0, scale_x: 0.6, scale_y: 0.6, duration: 160,
-            mode: Clutter.AnimationMode.EASE_IN_QUAD, onComplete: () => orb.destroy()});
+        this._orb = null;
+        if (immediate) {
+            orb?.destroy();
+        } else if (orb) {
+            orb.ease({opacity: 0, scale_x: 0.6, scale_y: 0.6, duration: 160,
+                mode: Clutter.AnimationMode.EASE_IN_QUAD, onComplete: () => orb.destroy()});
+        }
     }
 
     _later(ms, fn) {
@@ -167,6 +215,48 @@ export default class Softfall extends Extension {
             return GLib.SOURCE_REMOVE;
         });
         this._timers.add(id);
+        return id;
+    }
+
+    _laterAction(ms, fn) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            this._timers.delete(id);
+            this._actionTimers.delete(id);
+            fn();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timers.add(id);
+        this._actionTimers.add(id);
+        return id;
+    }
+
+    _finishTyping(ok) {
+        const job = this._typing;
+        if (!job)
+            return;
+        this._typing = null;
+        if (job.id !== undefined)
+            this._send({t: 'done', id: job.id, ok, typed: job.typed});
+    }
+
+    _cancelActions() {
+        for (const id of this._actionTimers) {
+            GLib.source_remove(id);
+            this._timers.delete(id);
+        }
+        this._actionTimers.clear();
+        if (this._dragging && this._pointer) {
+            this._dragging = false;
+            this._ownInput = now();
+            this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        }
+        if (this._scrolling) {
+            const scroll = this._scrolling;
+            this._scrolling = null;
+            if (scroll.id !== undefined)
+                this._send({t: 'done', id: scroll.id, ok: false});
+        }
+        this._finishTyping(false);
     }
 
     // ---- what you see
@@ -196,12 +286,14 @@ export default class Softfall extends Extension {
         // What takes the clicks. Beside the pointer it does so only once the pointer rests on it.
         this._hit = new St.Widget({width: ORB, height: ORB, reactive: true, accessible_name: 'Softfall', accessible_role: Atk.Role.PUSH_BUTTON});
         this._hit.connect('button-press-event', (_, event) => {
-            if (event.get_button() === Clutter.BUTTON_SECONDARY)
+            if (event.get_button() === Clutter.BUTTON_SECONDARY) {
                 this._openMenu();
-            else if (WORKING.includes(this._drop.state))
+            } else if (WORKING.includes(this._drop.state)) {
+                this._cancelActions();
                 this._send({t: 'stop'});
-            else
+            } else {
                 this._ask();
+            }
             return Clutter.EVENT_STOP;
         });
         for (const actor of [this._over, this._notes, this._orb, this._cursor, this._hit])
@@ -222,14 +314,20 @@ export default class Softfall extends Extension {
         if (drop.fixed || now() - this._ownInput < OWN_INPUT_MS)
             return;
         const mon = this._monitorAt(x, y);
+        if (!mon)
+            return;
         const want = [x + (x + 44 > mon.x + mon.width ? -25 : 25), y + (y + 46 > mon.y + mon.height ? -25 : 27)];
         drop.frozen = !!this._entry || !!this._menu?.isOpen;
         drop.point(x, y, want, now());
         this._wake();
     }
 
+    _primaryMonitor() {
+        return Main.layoutManager.primaryMonitor ?? Main.layoutManager.monitors?.[0] ?? null;
+    }
+
     _monitorAt(x, y) {
-        return Main.layoutManager.monitors.find(m => x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height) ?? Main.layoutManager.primaryMonitor;
+        return Main.layoutManager.monitors.find(m => x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height) ?? this._primaryMonitor();
     }
 
     _frame() {
@@ -285,13 +383,15 @@ export default class Softfall extends Extension {
     // Beside the pointer, or at a fixed place.
     _place(where) {
         this._where = where;
-        const mon = Main.layoutManager.primaryMonitor, drop = this._drop;
+        const mon = this._primaryMonitor(), drop = this._drop;
         const [row, side] = where.split('-');
         drop.fixed = where !== 'pointer';
         drop.armed = drop.fixed;
         this._low = row === 'bottom';
         const size = drop.fixed ? ORB : 32;
         this._hit.set_size(size, size);
+        if (!mon)
+            return;
         if (drop.fixed) {
             const x = {left: 24 + ORB / 2, right: mon.width - ORB / 2 - 24}[side] ?? mon.width / 2;
             drop.home = [mon.x + x, mon.y + (this._low ? mon.height - ORB / 2 - 34 : 34 + ORB / 2)];
@@ -306,6 +406,8 @@ export default class Softfall extends Extension {
     _beside(actor, width, height, goal = null) {
         const drop = this._drop, [x, y] = drop.away ? drop.at : drop.home;
         const mon = this._monitorAt(x, y);
+        if (!mon)
+            return;
         let left, top;
         if (goal) {
             left = goal.x + goal.w / 2 - width / 2;
@@ -365,10 +467,45 @@ export default class Softfall extends Extension {
                 const sheet = new St.DrawingArea({x: mon.x, y: mon.y, width: mon.width, height: mon.height, reactive: false});
                 sheet.connect('repaint', area => this._paintMarks(area, mon));
                 Main.layoutManager.addTopChrome(sheet);
+                const parent = sheet.get_parent();
+                if (parent && this._notes.get_parent() === parent)
+                    parent.set_child_below_sibling(sheet, this._notes);
                 return sheet;
             });
         }
         this._sheets.forEach(s => s.queue_repaint());
+    }
+
+    // Nudge a Guide Mode pill vertically away from already-placed pills so nearby labels stay readable.
+    _placePill(left, top, pw, ph, mon, placed) {
+        const gap = 6;
+        left = Math.max(mon.x + 8, Math.min(left, mon.x + mon.width - pw - 8));
+        top = Math.max(mon.y + 8, Math.min(top, mon.y + mon.height - ph - 8));
+        const initialTop = top;
+        const hits = y => placed.filter(r =>
+            left < r.left + r.w + gap && left + pw + gap > r.left &&
+            y < r.top + r.h + gap && y + ph + gap > r.top);
+        let collided = hits(top);
+        for (let i = 0; collided.length && i < 12; i++) {
+            const nextTop = Math.max(...collided.map(r => r.top + r.h)) + gap;
+            if (nextTop + ph > mon.y + mon.height - 8)
+                break;
+            top = nextTop;
+            collided = hits(top);
+        }
+        if (collided.length) {
+            top = initialTop;
+            collided = hits(top);
+            for (let i = 0; collided.length && i < 12; i++) {
+                const nextTop = Math.min(...collided.map(r => r.top)) - ph - gap;
+                if (nextTop < mon.y + 8)
+                    break;
+                top = nextTop;
+                collided = hits(top);
+            }
+        }
+        top = Math.max(mon.y + 8, Math.min(top, mon.y + mon.height - ph - 8));
+        return [left, top];
     }
 
     _paintMarks(area, mon) {
@@ -378,6 +515,7 @@ export default class Softfall extends Extension {
         cr.setLineJoin(1);
         const still = !St.Settings.get().enable_animations;
         let edge = mon.y + 96;
+        const placed = [];
         for (const m of this._marks) {
             const k = still ? 1 : 1 - (1 - Math.min(1, (now() - m.born) / 380)) ** 3;
             const pen = path => {
@@ -389,40 +527,65 @@ export default class Softfall extends Extension {
                 }
             };
             const {x, y, w = 0, h = 0} = m;
-            if (m.shape === 'circle') {
-                pen(() => {
-                    cr.save();
-                    cr.translate(x + w / 2, y + h / 2);
-                    cr.scale(Math.max(16, w / 2 * 1.2 + 6), Math.max(16, h / 2 * 1.2 + 6));
-                    cr.newPath();
-                    cr.arc(0, 0, 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * k);
-                    cr.restore();
-                });
-            } else if (m.shape === 'box') {
-                pen(() => {
-                    const [l, t, r, b, c] = [x - 6, y - 6, x + w + 6, y + h + 6, 9];
-                    cr.newPath();
-                    cr.arc(r - c, t + c, c, -Math.PI / 2, 0);
-                    cr.arc(r - c, b - c, c, 0, Math.PI / 2);
-                    cr.arc(l + c, b - c, c, Math.PI / 2, Math.PI);
-                    cr.arc(l + c, t + c, c, Math.PI, 1.5 * Math.PI);
-                    cr.closePath();
-                });
-            } else if (m.shape === 'arrow') {
-                pen(() => {
-                    const [ex, ey] = [x + (m.x2 - x) * k, y + (m.y2 - y) * k];
-                    const turn = Math.atan2(m.y2 - y, m.x2 - x);
-                    cr.newPath();
-                    cr.moveTo(x, y);
-                    cr.lineTo(ex, ey);
-                    for (const side of [2.6, -2.6]) {
-                        cr.moveTo(ex, ey);
-                        cr.lineTo(ex + 15 * Math.cos(turn + side), ey + 15 * Math.sin(turn + side));
+            if (x !== undefined && m.shape !== 'note') {
+                let l, t, r, b;
+                if (m.shape === 'arrow') {
+                    l = Math.min(x, m.x2) - 20;
+                    t = Math.min(y, m.y2) - 20;
+                    r = Math.max(x, m.x2) + 20;
+                    b = Math.max(y, m.y2) + 20;
+                } else {
+                    const pad = Math.max(24, w * 0.2 + 12, h * 0.2 + 12);
+                    l = x - pad;
+                    t = y - pad;
+                    r = x + w + pad;
+                    b = y + h + pad;
+                }
+                if (r > mon.x && l < mon.x + mon.width && b > mon.y && t < mon.y + mon.height) {
+                    if (m.shape === 'circle') {
+                        pen(() => {
+                            cr.save();
+                            cr.translate(x + w / 2, y + h / 2);
+                            cr.scale(Math.max(16, w / 2 * 1.2 + 6), Math.max(16, h / 2 * 1.2 + 6));
+                            cr.newPath();
+                            cr.arc(0, 0, 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * k);
+                            cr.restore();
+                        });
+                    } else if (m.shape === 'box') {
+                        pen(() => {
+                            const [bl, bt, br, bb, c] = [x - 6, y - 6, x + w + 6, y + h + 6, 9];
+                            cr.newPath();
+                            cr.arc(br - c, bt + c, c, -Math.PI / 2, 0);
+                            cr.arc(br - c, bb - c, c, 0, Math.PI / 2);
+                            cr.arc(bl + c, bb - c, c, Math.PI / 2, Math.PI);
+                            cr.arc(bl + c, bt + c, c, Math.PI, 1.5 * Math.PI);
+                            cr.closePath();
+                        });
+                    } else if (m.shape === 'arrow') {
+                        pen(() => {
+                            const [ex, ey] = [x + (m.x2 - x) * k, y + (m.y2 - y) * k];
+                            const turn = Math.atan2(m.y2 - y, m.x2 - x);
+                            cr.newPath();
+                            cr.moveTo(x, y);
+                            cr.lineTo(ex, ey);
+                            for (const side of [2.6, -2.6]) {
+                                cr.moveTo(ex, ey);
+                                cr.lineTo(ex + 15 * Math.cos(turn + side), ey + 15 * Math.sin(turn + side));
+                            }
+                        });
                     }
-                });
+                }
             }
             if (!m.text)
                 continue;
+            if (x === undefined) {
+                if (mon !== this._primaryMonitor())
+                    continue;
+            } else {
+                const [ax, ay] = m.shape === 'note' || m.shape === 'arrow' ? [x, y] : [x + w / 2, y + h / 2];
+                if (this._monitorAt(ax, ay) !== mon)
+                    continue;
+            }
             const layout = PangoCairo.create_layout(cr);
             layout.set_font_description(Pango.FontDescription.from_string('Sans 500 10.5'));
             layout.set_width(300 * Pango.SCALE);
@@ -432,18 +595,16 @@ export default class Softfall extends Extension {
             const [pw, ph] = [tw + 24, th + 14];
             let left, top;
             if (x === undefined) {
-                if (mon.index !== Main.layoutManager.primaryIndex)
-                    continue;
-                left = mon.x + mon.width - pw - 24;
-                top = edge;
-                edge += ph + 8;
+                [left, top] = this._placePill(mon.x + mon.width - pw - 24, edge, pw, ph, mon, placed);
+                edge = Math.max(edge, top + ph + 8);
             } else {
                 left = m.shape === 'note' ? x : m.shape === 'arrow' ? x - pw / 2 : x + w / 2 - pw / 2;
                 top = m.shape === 'note' ? y : m.shape === 'arrow' ? (m.y2 < y ? y + 8 : y - ph - 8) : y + h + 16 + h * 0.1;
                 if (top + ph > mon.y + mon.height - 8)
                     top = y - ph - 16;
-                left = Math.max(mon.x + 8, Math.min(left, mon.x + mon.width - pw - 8));
+                [left, top] = this._placePill(left, top, pw, ph, mon, placed);
             }
+            placed.push({left, top, w: pw, h: ph});
             const c = Math.min(13, ph / 2);
             cr.newPath();
             cr.arc(left + pw - c, top + c, c, -Math.PI / 2, 0);
@@ -455,6 +616,31 @@ export default class Softfall extends Extension {
             cr.fill();
             cr.setSourceRGBA(0.957, 0.96, 0.973, k);
             cr.moveTo(left + 12, top + 7);
+            PangoCairo.show_layout(cr, layout);
+        }
+        if (mon === this._primaryMonitor() && this._marks.length) {
+            const earliest = Math.min(...this._marks.map(m => m.born));
+            const k = still ? 1 : 1 - (1 - Math.min(1, (now() - earliest) / 380)) ** 3;
+            const layout = PangoCairo.create_layout(cr);
+            layout.set_font_description(Pango.FontDescription.from_string('Sans 500 9.5'));
+            layout.set_text('Clear marks · say “clear”', -1);
+            const [tw, th] = layout.get_pixel_size();
+            const [pw, ph] = [tw + 20, th + 10];
+            const [left, top] = this._placePill(mon.x + mon.width - pw - 24, mon.y + mon.height - ph - 24, pw, ph, mon, placed);
+            const c = Math.min(11, ph / 2);
+            cr.newPath();
+            cr.arc(left + pw - c, top + c, c, -Math.PI / 2, 0);
+            cr.arc(left + pw - c, top + ph - c, c, 0, Math.PI / 2);
+            cr.arc(left + c, top + ph - c, c, Math.PI / 2, Math.PI);
+            cr.arc(left + c, top + c, c, Math.PI, 1.5 * Math.PI);
+            cr.closePath();
+            cr.setSourceRGBA(0.07, 0.075, 0.094, 0.72 * k);
+            cr.fillPreserve();
+            cr.setLineWidth(1);
+            cr.setSourceRGBA(...ICE, 0.22 * k);
+            cr.stroke();
+            cr.setSourceRGBA(0.90, 0.92, 0.96, 0.80 * k);
+            cr.moveTo(left + 10, top + 5);
             PangoCairo.show_layout(cr, layout);
         }
         cr.$dispose();
@@ -470,7 +656,32 @@ export default class Softfall extends Extension {
 
     // What remains of the countdown, from 1 to 0.
     _left() {
-        return this._drop.state === 'hold' ? Math.max(0, (this._holdEnd - now()) / this._holdMs) : null;
+        if (this._drop.state !== 'hold')
+            return null;
+        const t = now();
+        const target = Math.max(0, Math.min(1, (this._holdEnd - t) / Math.max(1, this._holdMs)));
+        if (this._holdExtendAt && St.Settings.get().enable_animations && t - this._holdExtendAt < 180) {
+            const k = 1 - (1 - (t - this._holdExtendAt) / 180) ** 3;
+            return this._holdFrom + (target - this._holdFrom) * k;
+        }
+        return target;
+    }
+
+    _extendHold(ms) {
+        if (this._drop.state !== 'hold' || !(ms > 0))
+            return;
+        const t = now();
+        this._holdFrom = this._left() ?? 0;
+        this._holdExtendAt = t;
+        this._holdMs = Math.max(this._holdMs || 1, ms);
+        this._holdEnd = t + ms;
+        this._wake();
+        if (this._caption.visible && this._said) {
+            const cap = this._caption, turn = this._said = {};
+            cap.remove_all_transitions();
+            cap.opacity = 255;
+            this._later(ms, () => this._said === turn && cap.ease({opacity: 0, duration: 320, onComplete: () => cap.hide()}));
+        }
     }
 
     _held() {
@@ -546,6 +757,8 @@ export default class Softfall extends Extension {
             this._glowing = state === 'hold';
             this._glow.queue_repaint();
         }
+        if (RESTING.includes(state) || state === 'paused')
+            this._cancelActions();
         if (RESTING.includes(state)) {
             this._shine(null);
             this._drawPlan([]);
@@ -609,6 +822,8 @@ export default class Softfall extends Extension {
             return;
         }
         const mon = this._monitorAt(box.x + box.w / 2, box.y + box.h / 2);
+        if (!mon)
+            return;
         const l = Math.max(box.x - 2, mon.x), t = Math.max(box.y - 2, mon.y);
         const w = Math.min(box.x + box.w + 2, mon.x + mon.width) - l, h = Math.min(box.y + box.h + 2, mon.y + mon.height) - t;
         if (w < 40 || h < 40)
@@ -665,6 +880,17 @@ export default class Softfall extends Extension {
         this._beside(entry, 340, entry.get_preferred_height(340)[1]);
         this._drop.frozen = true;
         this._modal = Main.pushModal(entry, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
+        this._entryStageId = global.stage.connect('captured-event', (_, event) => {
+            if (event.type() !== Clutter.EventType.BUTTON_PRESS)
+                return Clutter.EVENT_PROPAGATE;
+            const [ex, ey] = event.get_coords();
+            const [bx, by] = entry.get_transformed_position();
+            const [bw, bh] = entry.get_transformed_size();
+            if (ex >= bx && ex <= bx + bw && ey >= by && ey <= by + bh)
+                return Clutter.EVENT_PROPAGATE;
+            this._dismissEntry();
+            return Clutter.EVENT_STOP;
+        });
         entry.grab_key_focus();
         entry.clutter_text.connect('activate', () => {
             const text = entry.get_text().trim();
@@ -683,6 +909,10 @@ export default class Softfall extends Extension {
     _dismissEntry() {
         if (!this._entry)
             return;
+        if (this._entryStageId) {
+            global.stage.disconnect(this._entryStageId);
+            this._entryStageId = 0;
+        }
         Main.popModal(this._modal);
         this._entry.destroy();
         this._entry = this._modal = null;
@@ -691,19 +921,31 @@ export default class Softfall extends Extension {
 
     // Escape belongs to the apps except while Softfall is doing something.
     _grabEscape(on) {
-        if (on === !!this._escape)
-            return;
         if (on) {
-            this._escape = global.display.grab_accelerator('Escape', Meta.KeyBindingFlags.NONE);
-            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._escape), Shell.ActionMode.ALL);
-            this._escapeId = global.display.connect('accelerator-activated', (_, action) => {
-                if (action === this._escape)
-                    this._send({t: 'stop'});
-            });
+            if (this._escape)
+                return;
+            const action = global.display.grab_accelerator('Escape', Meta.KeyBindingFlags.NONE);
+            if (!action)
+                return;
+            this._escape = action;
+            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action), Shell.ActionMode.ALL);
+            if (!this._escapeId) {
+                this._escapeId = global.display.connect('accelerator-activated', (_, fired) => {
+                    if (fired === this._escape) {
+                        this._cancelActions();
+                        this._send({t: 'stop'});
+                    }
+                });
+            }
         } else {
-            global.display.disconnect(this._escapeId);
-            global.display.ungrab_accelerator(this._escape);
-            this._escape = 0;
+            if (this._escapeId) {
+                global.display.disconnect(this._escapeId);
+                this._escapeId = 0;
+            }
+            if (this._escape) {
+                global.display.ungrab_accelerator(this._escape);
+                this._escape = 0;
+            }
         }
     }
 
@@ -738,13 +980,22 @@ export default class Softfall extends Extension {
         this._send({t: 'desk', focus: focus ? describe(focus) : null, windows: wins.map(describe)});
     }
 
-    // What the focused window looks like, its open menus included. The brain deletes the file at once.
-    async _see(id, path) {
+    // What the focused window looks like, its open menus included. Streams PNG bytes over the private pipe (no file on disk).
+    async _see(id, path = null) {
         let ok = false;
-        const brain = this._brain, file = Gio.File.new_for_path(path);
+        const brain = this._brain;
+        this._seeToken = id;
+        const file = path ? Gio.File.new_for_path(path) : null;
+        let wrote = false;
         try {
             const win = global.display.focus_window;
-            const mon = Main.layoutManager.monitors[win?.get_monitor() ?? Main.layoutManager.primaryIndex];
+            const mon = Main.layoutManager.monitors[win?.get_monitor() ?? Main.layoutManager.primaryIndex]
+                ?? this._primaryMonitor();
+            if (!mon) {
+                if (this._brain === brain)
+                    this._send({t: 'done', id, ok: false});
+                return;
+            }
             let box = new Mtk.Rectangle({x: mon.x, y: mon.y, width: mon.width, height: mon.height});
             if (win) {
                 let all = win.get_frame_rect();
@@ -753,30 +1004,69 @@ export default class Softfall extends Extension {
                     if (w.get_transient_for() === win && !w.minimized)
                         all = all.union(w.get_frame_rect());
                 }
-                box = all.intersect(box)[1];
+                const [hit, rect] = all.intersect(box);
+                if (!hit || rect.width <= 0 || rect.height <= 0) {
+                    if (this._brain === brain)
+                        this._send({t: 'done', id, ok: false});
+                    return;
+                }
+                box = rect;
             }
             // What Softfall shows over the window is no part of it. The drop moves all the time, so with it no two pictures were the same.
-            const mine = [this._over, this._notes, this._orb, this._cursor];
+            const mine = [this._over, this._notes, this._orb, this._cursor, ...(this._sheets || [])].filter(Boolean);
+            this._seeActive = (this._seeActive || 0) + 1;
             mine.forEach(a => a.set_opacity(0));
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content().finally(() => {
-                if (this._brain === brain)
-                    mine.forEach(a => a.set_opacity(255));
+                this._seeActive = Math.max(0, (this._seeActive || 1) - 1);
+                if (this._brain === brain && this._seeActive === 0) {
+                    const current = [this._over, this._notes, this._orb, this._cursor, ...(this._sheets || [])].filter(Boolean);
+                    current.forEach(a => a.set_opacity(255));
+                }
             });
-            if (this._brain !== brain)
-                return;
-            const out = file.replace(null, false, Gio.FileCreateFlags.PRIVATE, null);
-            await Shell.Screenshot.composite_to_stream(content.get_texture(), box.x * scale, box.y * scale,
-                box.width * scale, box.height * scale, scale, null, 0, 0, 1, out);
-            out.close(null);
-            if (this._brain !== brain) {  // closed meanwhile, so nobody reads it any more
-                file.delete(null);
+            if (this._brain !== brain || this._seeToken !== id) {
+                if (this._brain === brain)
+                    this._send({t: 'done', id, ok: false});
                 return;
             }
-            ok = {x: box.x, y: box.y, w: box.width, h: box.height};
+            if (file) {
+                const out = file.replace(null, false, Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+                wrote = true;
+                await Shell.Screenshot.composite_to_stream(content.get_texture(), box.x * scale, box.y * scale,
+                    box.width * scale, box.height * scale, scale, null, 0, 0, 1, out);
+                out.close(null);
+                if (this._brain !== brain || this._seeToken !== id) {
+                    try {
+                        file.delete(null);
+                    } catch {}
+                    if (this._brain === brain)
+                        this._send({t: 'done', id, ok: false});
+                    return;
+                }
+                ok = {x: box.x, y: box.y, w: box.width, h: box.height};
+            } else {
+                const out = Gio.MemoryOutputStream.new_resizable();
+                await Shell.Screenshot.composite_to_stream(content.get_texture(), box.x * scale, box.y * scale,
+                    box.width * scale, box.height * scale, scale, null, 0, 0, 1, out);
+                out.close(null);
+                if (this._brain !== brain || this._seeToken !== id) {
+                    if (this._brain === brain)
+                        this._send({t: 'done', id, ok: false});
+                    return;
+                }
+                const data = out.steal_as_bytes().get_data();
+                if (data && data.length)
+                    ok = {x: box.x, y: box.y, w: box.width, h: box.height, png: GLib.base64_encode(data)};
+            }
         } catch (e) {
+            if (wrote && file) {
+                try {
+                    file.delete(null);
+                } catch {}
+            }
             console.error(`Softfall: ${e}`);
         }
-        this._send({t: 'done', id, ok});
+        if (this._brain === brain)
+            this._send({t: 'done', id, ok});
     }
 
     _open(id) {
@@ -796,18 +1086,39 @@ export default class Softfall extends Extension {
             this._keys.notify_keyval(t, k, Clutter.KeyState.RELEASED);
     }
 
-    _type(text) {
+    _type(id, text) {
+        if (this._typing)
+            this._finishTyping(false);
+        const targetWin = global.display.focus_window;
+        if (!targetWin) {
+            this._send({t: 'done', id, ok: false});
+            return;
+        }
         const chars = [...text];
+        const job = this._typing = {id, targetWin, typed: 0};
         const step = () => {
+            if (this._typing !== job)
+                return;
+            if (!this._keys || global.display.focus_window !== job.targetWin) {
+                this._finishTyping(false);
+                return;
+            }
             for (const ch of chars.splice(0, 8)) {
+                if (this._typing !== job || !this._keys || global.display.focus_window !== job.targetWin) {
+                    this._finishTyping(false);
+                    return;
+                }
                 this._ownInput = now();
-                const sym = ch === '\n' ? Clutter.KEY_Return : Clutter.unicode_to_keysym(ch.codePointAt(0));
+                const sym = ch === '\n' ? Clutter.KEY_Return : ch === '\t' ? Clutter.KEY_Tab : Clutter.unicode_to_keysym(ch.codePointAt(0));
                 const t = GLib.get_monotonic_time();
                 this._keys.notify_keyval(t, sym, Clutter.KeyState.PRESSED);
                 this._keys.notify_keyval(t, sym, Clutter.KeyState.RELEASED);
+                job.typed++;
             }
-            if (chars.length && this._keys)
-                this._later(8, step);
+            if (chars.length)
+                this._laterAction(8, step);
+            else
+                this._finishTyping(true);
         };
         step();
     }
@@ -819,8 +1130,8 @@ export default class Softfall extends Extension {
         // A new virtual pointer drops one axis of its first absolute motion, so send it twice.
         for (let i = 0; i < 2; i++)
             this._pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
-        this._later(16, () => act());
-        this._later(ms, () => {
+        this._laterAction(16, () => act());
+        this._laterAction(ms, () => {
             this._ownInput = now();
             this._pointer?.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
         });
@@ -833,26 +1144,32 @@ export default class Softfall extends Extension {
             this._pointer?.notify_absolute_motion(GLib.get_monotonic_time(), a, b);
         };
         this._at(x, y, () => {
+            if (!this._pointer)
+                return;
+            this._dragging = true;
             this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
             let i = 0;
             const tick = () => {
-                if (!this._pointer)
+                if (!this._pointer || !this._dragging)
                     return;
                 if (i++ < steps) {
                     const k = i / steps;
                     move(x + (x2 - x) * k, y + (y2 - y) * k);
-                    this._later(16, tick);
+                    this._laterAction(16, tick);
                 } else {
+                    this._dragging = false;
                     this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
                 }
             };
-            this._later(60, tick);
+            this._laterAction(60, tick);
         }, 560);
     }
 
     _click(x, y, times, button) {
         const which = button === 'right' ? Clutter.BUTTON_SECONDARY : Clutter.BUTTON_PRIMARY;
         this._at(x, y, () => {
+            if (!this._pointer)
+                return;
             for (let i = 0; i < times; i++) {
                 for (const s of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
                     this._pointer.notify_button(GLib.get_monotonic_time(), which, s);
@@ -860,25 +1177,47 @@ export default class Softfall extends Extension {
         }, 60);
     }
 
-    _scroll(x, y, dy) {
+    _scroll(id, x, y, dy) {
+        if (this._scrolling) {
+            const prev = this._scrolling;
+            this._scrolling = null;
+            if (prev.id !== undefined)
+                this._send({t: 'done', id: prev.id, ok: false});
+        }
         const steps = 18;
+        const scroll = this._scrolling = {id};
         // The cursor leans the way the page goes.
         const cur = this._cursor;
         cur.ease({translation_y: Math.sign(dy) * 22, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => cur.ease({translation_y: 0, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD})});
         // Fast at first, then slowing to a stop. No fling, so it lands where it was told to.
         const ease = i => 1 - (1 - i / steps) ** 3;
-        this._at(x, y, () => {
+        const [px, py] = global.get_pointer();
+        this._ownInput = now() + 16 + steps * 14 + 40;
+        for (let i = 0; i < 2; i++)
+            this._pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+        this._laterAction(16, () => {
             let i = 0;
             const tick = () => {
-                if (!this._pointer || i++ >= steps)
+                if (this._scrolling !== scroll)
                     return;
+                if (!this._pointer || i++ >= steps) {
+                    this._scrolling = null;
+                    if (this._pointer) {
+                        this._ownInput = now();
+                        this._pointer.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
+                    }
+                    if (scroll.id !== undefined)
+                        this._send({t: 'done', id: scroll.id, ok: !!this._pointer});
+                    return;
+                }
+                this._ownInput = now() + 40;
                 this._pointer.notify_scroll_continuous(GLib.get_monotonic_time(), 0, dy * (ease(i) - ease(i - 1)),
                     Clutter.ScrollSource.CONTINUOUS, Clutter.ScrollFinishFlags.NONE);
-                this._later(12, tick);
+                this._laterAction(12, tick);
             };
             tick();
-        }, 16 + steps * 14 + 40);
+        });
     }
 
     // ---- pipes
@@ -932,13 +1271,16 @@ export default class Softfall extends Extension {
             break;
         case 'say': this._say(m.text, m.ms ?? 2600); break;
         case 'hold':
-            this._holdMs = m.ms;
+            this._holdMs = Math.max(1, m.ms);
             this._holdEnd = now() + m.ms;
+            this._holdFrom = 0;
+            this._holdExtendAt = 0;
             this._tapped = null;
             if (!('x' in m))
                 this._goal = null;
             this._setState('hold');
             break;
+        case 'hold_extend': this._extendHold(m.ms); break;
         case 'glide': this._glide(m); break;
         case 'open': ok = this._open(m.app); break;
         case 'focus': {
@@ -956,14 +1298,15 @@ export default class Softfall extends Extension {
             this._requests.get(m.to)?.return_value(new GLib.Variant('(s)', [m.text]));
             this._requests.delete(m.to);
             return;
+        case 'stop': this._cancelActions(); break;
         case 'orb': this._place(m.position); break;
         case 'key': this._key(m.keys); break;
-        case 'type': this._type(m.text); break;
+        case 'type': this._type(m.id, m.text); return;
         case 'click': this._click(m.x, m.y, m.times ?? 1, m.button); break;
         case 'drag': this._drag(m.x, m.y, m.x2, m.y2); break;
         case 'marks': this._drawMarks(m.items); break;
         case 'muted': this._muted = m.on; break;
-        case 'scroll': this._scroll(m.x, m.y, m.dy); break;
+        case 'scroll': this._scroll(m.id, m.x, m.y, m.dy); return;
         }
         if (m.id !== undefined)
             this._send({t: 'done', id: m.id, ok});

@@ -264,7 +264,7 @@ On Hyprland, Sway, i3 and KDE, setup offers to add Ctrl+Alt+Space for you. Elsew
 <summary><b>Mac</b></summary>
 <br>
 
-You need macOS 15 or later on Apple silicon and [uv](https://docs.astral.sh/uv). `softfall setup` puts Softfall.app, signed and notarized by Apple, into your Applications folder and opens it. It asks for Accessibility, Screen Recording and Microphone. Control Shift Space opens and closes the orb, because Control Option Space already switches the keyboard language there. It is also in the Dock and the menu bar: click to open it, right-click for its settings. API keys go into the keychain.
+The published 0.8.0 app needs macOS 15 or later on Apple silicon. A build from this branch runs on macOS 14 or later. Both need [uv](https://docs.astral.sh/uv). `softfall setup` puts Softfall.app, signed and notarized by Apple, into your Applications folder and opens it. It asks for Accessibility, Screen Recording and Microphone. Control Shift Space opens and closes the orb, because Control Option Space already switches the keyboard language there. It is also in the Dock and the menu bar: click to open it, right-click for its settings. API keys go into the keychain.
 </details>
 
 <details>

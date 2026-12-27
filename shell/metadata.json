@@ -3,6 +3,8 @@
   "name": "Softfall",
   "description": "Tell your computer what to do and watch it happen.",
   "shell-version": [
+    "46",
+    "47",
     "48",
     "49",
     "50"

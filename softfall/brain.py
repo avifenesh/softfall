@@ -5,6 +5,7 @@ being done steers it: a stop ends it, a new request follows it.
 """
 
 import contextlib
+import inspect
 import json
 import math
 import os
@@ -24,14 +25,21 @@ import intent
 import models
 import settings
 import speech
-from hands import CLICKABLE, Elsewhere, Stopped, Unsure, another, kin, label, stays
+import undo
+from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, Unsure, another, kin, label, stays
 from intent import (
-    HANGING,
+    BROWSER,
+    CHAT,
     CLOSE,
+    FORM,
+    HANGING,
     HEAD,
     MAC,
+    MAIL,
     NOW,
     STOP,
+    TERMINAL,
+    VAGUE,
     WHERE_ONLY,
     WRITE,
     Intent,
@@ -42,12 +50,23 @@ from intent import (
     closes,
     dangles,
     danger,
+    is_activate_key,
     norm,
+    parse_chord,
     refuses,
     selects_nothing,
 )
 from models import Trouble
-from planner import Planner, Talk, describe
+from planner import Planner, Talk, describe, is_window_chrome, keys_from, same as same_node
+
+try:
+    import lexicon
+except ImportError:
+    lexicon = None
+try:
+    import gsr
+except ImportError:
+    gsr = None
 
 if MAC:
     from mac import Hands
@@ -64,6 +83,49 @@ HEARING = ("model", "microphone", "pause", "threads", "match")  # the voice sett
 GOES_ON = re.compile(r"\W*(?:and|or|then|to|about|in|into|on|at|with|for|from|that|which|so|but|because|also)\b", re.IGNORECASE)
 SOON = 8  # seconds in which the next words still belong to the sentence before
 SEND = re.compile(r"\b(?:send|submit|post)(?: (?:it|that|this))?[.!\s]*$", re.IGNORECASE)
+_CODE_APP = re.compile(
+    r"code|vscode|vscodium|cursor|zed|pycharm|intellij|idea|webstorm|clion|goland|xcode|neovim|nvim|vim|emacs|sublime",
+    re.IGNORECASE,
+)
+_SPECULATIVE_NAV = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay|please|so|now|just)\b[\s,.]*)*(?:softfall\b[\s,.]*)?(?:(?:please|can you|could you)\b[\s,.]*)*"
+    r"(?:open(?: up)?|launch|start|switch (?:over )?to|focus(?: on)?|bring up|scroll)\b",
+    re.IGNORECASE,
+)
+_SPEC_FILLER = frozenset({"hey", "hi", "ok", "okay", "please", "softfall", "so", "now", "just", "the", "a", "an", "my"})
+
+
+def _speculative_safe_prefix(text, world=None):
+    """True when an utterance opens with a safe, reversible navigation action (open or scroll)."""
+    if not text or not _SPECULATIVE_NAV.match(text):
+        return False
+    return not danger("click", text, "", text)
+
+
+def _transcript_diverged(heard, reread):
+    """True when a secondary speech.Reader reread materially changes the locally heard command."""
+    a_tokens = [w for w in norm(heard).split() if w not in _SPEC_FILLER]
+    b_tokens = [w for w in norm(reread).split() if w not in _SPEC_FILLER]
+    if not a_tokens or not b_tokens or a_tokens == b_tokens:
+        return False
+    if a_tokens[:2] != b_tokens[:2]:
+        return True
+    a_set, b_set = set(a_tokens), set(b_tokens)
+    overlap = len(a_set & b_set) / max(len(a_set), len(b_set))
+    return overlap < 0.65
+
+
+def _call_reader(reader, sound, alive, hints):
+    """Invoke reader.read with hints when supported, falling back cleanly to 2-arg read()."""
+    if hints:
+        try:
+            sig = inspect.signature(reader.read)
+            params = sig.parameters
+            if "hints" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                return reader.read(sound, alive, hints=hints)
+        except (TypeError, ValueError):
+            pass
+    return reader.read(sound, alive)
 
 ESC = not os.getenv("SOFTFALL_OVERLAY") or os.getenv("XDG_SESSION_TYPE") == "x11"  # elsewhere on Wayland nobody but the focused window hears it
 
@@ -98,6 +160,72 @@ def question(kind, what, app):
         return f"Quit {app}?" if what.endswith("+q") else f"Close this {app} window?" if what.endswith("F4") else f"Close this in {app}?", "close it"
     line = caption(kind, what).replace("Pressing", "Press").replace("Clicking", "Click")
     return f"{line} in {app}?", next((f"{w} it" for w in ("close", "delete") if w in norm(what).split()), "yes, do it")
+
+
+_MOD_NAMES = {
+    "Control_L": r"(?:ctrl|control)",
+    "Shift_L": r"shift",
+    "Alt_L": r"(?:alt|opt|option)",
+    "Super_L": r"(?:cmd|command|super|meta|win|windows)",
+}
+_KEY_NAMES = {
+    "delete": r"(?:delete|del)",
+    "backspace": r"(?:backspace|back space)",
+    "backslash": r"(?:backslash|\\)",
+    "\\": r"(?:backslash|\\)",
+    "return": r"(?:return|enter)",
+}
+
+
+def explicit_typed(talk, kind, what, app):
+    """Whether a typed orb request unambiguously names this destructive action on a non-browser/mail/chat window."""
+    if not talk.typed or not talk.own or BROWSER.search(app) or MAIL.search(app) or CHAT.search(app):
+        return False
+    said = norm(talk.text)
+    if not said:
+        return False
+    if kind == "click":
+        target = norm(what)
+        if not target or target == "there" or VAGUE.fullmatch(target):
+            return False
+        return bool(re.search(rf"\b{re.escape(target)}\b", said)) and danger("click", talk.text, app, talk.text) == "ask"
+    if kind == "key":
+        keys = what.split("+")
+        mods, primaries = parse_chord(keys)
+        if not primaries:
+            return False
+        if closes(keys):
+            app_pat = re.escape(norm(app)) if norm(app) else ""
+            names_close = bool(
+                re.search(r"\b(?:quit|exit)\b", said)
+                or re.search(rf"\bclose\s+(?:this\s+|the\s+)?(?:window|app|application|program|terminal{f'|{app_pat}' if app_pat else ''})\b", said)
+            )
+            names_chord = all(
+                re.search(rf"\b{_MOD_NAMES[m]}\b", said) for m in mods if m in _MOD_NAMES
+            ) and all(re.search(rf"\b{re.escape(k)}\b", said) for k in primaries)
+            return names_close or names_chord
+        if not mods:
+            return False
+        mods_ok = all(re.search(rf"\b{_MOD_NAMES[m]}\b", said) for m in mods if m in _MOD_NAMES)
+        keys_ok = all(
+            bool(re.search(rf"(?<!\w){_KEY_NAMES[k]}(?!\w)", talk.text, re.IGNORECASE))
+            if k in _KEY_NAMES
+            else bool(re.search(rf"\b{re.escape(k)}\b", said))
+            for k in primaries
+        )
+        return mods_ok and keys_ok
+    if kind == "drag":
+        if danger("drag", talk.text, app, talk.text) != "ask":
+            return False
+        src, _, dst = what.partition(" to ")
+        src_norm = norm(src)
+        if not src_norm or src_norm == "there" or VAGUE.fullmatch(src_norm):
+            return False
+        if not re.search(rf"\b{re.escape(src_norm)}\b", said):
+            return False
+        dst_norm = norm(dst)
+        return not dst_norm or dst_norm == "there" or bool(re.search(rf"\b{re.escape(dst_norm)}\b", said)) or danger("drag", dst) == "ask"
+    return False
 
 
 class Shell:
@@ -189,8 +317,15 @@ class Brain:
         self.marks = []  # what it drew on the screen
         self.light, self.shown, self.showing, self.hush = None, "", False, 0.0  # the window with light around it, your words so far, whether they stand beside the orb now, and until when other lines go first
         self.watches = []  # what it waits for: Watch
+        self.watch_lock = threading.Lock()
         self.muted = False
         self.hinting = None
+        self.settling = None
+        self._settle_lock_obj = threading.Lock()
+        self._ear_lock_obj = threading.Lock()
+        self._ear_gen = 0
+        self._work_thread = None
+        self._shut_down = False
         self.tour, self.moved, self.greeted = 0, False, False  # the first minute: which hint is next, and whether they did something since the last one
         self.glancing = self.yielded = False  # checking on a watch, which gives way to anything you say
         self.hands = Hands(self.shell, self.alive)
@@ -201,6 +336,10 @@ class Brain:
         self.ago = 0.0  # seconds that a sentence was already waiting for it
         self.vouched = 0, False  # what the words heard here said about that sentence: how surely it is for Softfall, and whether it names it
         self.unread, self.later, self.misread = None, [], False  # the sentence it reads now, what was heard since, and whether its trouble was told
+        self.undo = undo.UndoJournal()
+        self._undo_meta = None
+        self.screen_hints = []
+        self._words_cache = (0, [])
 
     # ---- settings
 
@@ -234,20 +373,88 @@ class Brain:
         if not old or old["speech"] != conf["speech"]:
             last, self.reader = self.reader, speech.Reader(conf) if conf["speech"]["use"] != "here" else None
             self.misread = False
+            if last is not None:
+                self.unread = None
             threading.Thread(target=self.reading, args=(last,), daemon=True).start()
         # The ears take seconds to start, so only for what they use themselves.
         keep = [c["speech"]["use"] != "here" for c in (old, conf) if c]
         if (not old or keep[0] != keep[1] or any(old["voice"][k] != conf["voice"][k] for k in HEARING)) and not self.muted:
             self.listen()
 
+    def _watch_lock(self):
+        lock = getattr(self, "watch_lock", None)
+        if lock is None:
+            lock = self.watch_lock = threading.Lock()
+        return lock
+
+    def _remove_watch(self, watch):
+        with self._watch_lock():
+            if watch in self.watches:
+                self.watches.remove(watch)
+                return True
+            return False
+
+    def _ear_lock(self):
+        lock = getattr(self, "_ear_lock_obj", None)
+        if lock is None:
+            lock = self._ear_lock_obj = threading.Lock()
+        return lock
+
+    def _settle_lock(self):
+        lock = getattr(self, "_settle_lock_obj", None)
+        if lock is None:
+            lock = self._settle_lock_obj = threading.Lock()
+        return lock
+
+    def _cancel_settling(self):
+        with self._settle_lock():
+            if timer := getattr(self, "settling", None):
+                timer.cancel()
+                self.settling = None
+
+    @staticmethod
+    def _reap_ear(proc):
+        if not proc:
+            return
+        polled = proc.poll() if callable(getattr(proc, "poll", None)) else None
+        if polled is None or not isinstance(polled, int):
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=1)
+        else:
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=0.5)
+        for pipe in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if pipe:
+                with contextlib.suppress(OSError, ValueError, RuntimeError):
+                    pipe.close()
+
+    def _close_ear(self):
+        with self._ear_lock():
+            self._ear_gen = getattr(self, "_ear_gen", 0) + 1
+            ear, self.ear = getattr(self, "ear", None), None
+        if not ear:
+            return False
+        self._reap_ear(ear)
+        return True
+
     def listen(self, on=True):
         """Start hearing again with the current settings, or let go of the microphone."""
-        ear, self.ear = self.ear, None
+        with self._ear_lock():
+            self._ear_gen = getattr(self, "_ear_gen", 0) + 1
+            gen = self._ear_gen
+            ear, self.ear = getattr(self, "ear", None), None
         if ear:
-            ear.terminate()
+            self._reap_ear(ear)
             self.drop()
-        if on:
-            threading.Thread(target=self.ears, args=(self.conf,), daemon=True).start()
+        if on and not getattr(self, "_shut_down", False) and not getattr(self, "muted", False):
+            threading.Thread(target=self.ears, args=(self.conf, gen), daemon=True).start()
 
     def mute(self, on):
         """The orb stays, the microphone closes. Typing still works."""
@@ -263,11 +470,13 @@ class Brain:
 
     def drop(self):
         """Forget a sentence whose end will not be heard, and stop who waits for it."""
-        self.hurry()
-        if self.talk.planned:
-            self.turn += 1
+        self._cancel_settling()
+        self.turn += 1
+        self.rest += 1
         self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk = Intent(), "", "", Talk()
+        self.awaits = False
+        self.typed = False
 
     def hurry(self):
         """A finished sentence that another speech model still reads goes on now, with the words heard here."""
@@ -282,7 +491,63 @@ class Brain:
         """What the orb shows when nothing is going on."""
         if not self.busy:
             self.light = None
-            self.shell.send(t="state", state="muted" if self.muted or not self.hears else "thinking" if self.carry and self.awaits else "watching" if self.watches else "listening")
+            with self._watch_lock():
+                has_watches = bool(self.watches)
+            self.shell.send(t="state", state="muted" if self.muted or not self.hears else "thinking" if self.carry and self.awaits else "watching" if has_watches else "listening")
+
+    def shutdown(self):
+        """Close every background process and timer cleanly on exit."""
+        if getattr(self, "_shut_down", False):
+            return
+        self._shut_down = True
+        if timer := getattr(self, "hinting", None):
+            timer.cancel()
+            self.hinting = None
+        self._cancel_settling()
+        with contextlib.suppress(Exception):
+            self.stop()
+        with contextlib.suppress(Exception):
+            self._close_ear()
+        if jobs := getattr(self, "jobs", None):
+            with contextlib.suppress(Exception):
+                jobs.put((None, None, None))
+        wt = getattr(self, "_work_thread", None)
+        if wt and wt is not threading.current_thread() and wt.is_alive():
+            wt.join(timeout=0.5)
+        if planner := getattr(self, "planner", None):
+            if hasattr(planner, "close"):
+                with contextlib.suppress(Exception):
+                    planner.close()
+            else:
+                model, planner.model = getattr(planner, "model", None), None
+                if model and hasattr(model, "close"):
+                    with contextlib.suppress(Exception):
+                        model.close()
+        if decider := getattr(self, "decider", None):
+            if hasattr(decider, "close"):
+                with contextlib.suppress(Exception):
+                    decider.close()
+            else:
+                model, decider.model = getattr(decider, "model", None), None
+                if model and hasattr(model, "close"):
+                    with contextlib.suppress(Exception):
+                        model.close()
+        reader, self.reader = getattr(self, "reader", None), None
+        if reader and hasattr(reader, "close"):
+            with contextlib.suppress(Exception):
+                reader.close()
+        if hands := getattr(self, "hands", None):
+            if hasattr(hands, "close"):
+                with contextlib.suppress(Exception):
+                    hands.close()
+            if (comp := getattr(hands, "computer", None)) and hasattr(comp, "close"):
+                with contextlib.suppress(Exception):
+                    comp.close()
+            elif (comp := getattr(hands, "computer", None)) and (proc := getattr(comp, "proc", None)):
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=1)
 
     def watch(self):
         def stamp():
@@ -350,17 +615,24 @@ class Brain:
     # ---- the doing thread
 
     def alive(self):
-        if self.mine.turn != self.turn or self.glancing and self.yielded:
+        turn = getattr(self.mine, "turn", None)
+        if getattr(self, "_shut_down", False) or (turn is not None and turn != self.turn) or self.glancing and self.yielded:
             raise Stopped
 
     def work(self):
-        while True:
+        while not getattr(self, "_shut_down", False):
             try:
-                turn, job, talk = self.jobs.get(timeout=0.5 if self.watches else None)
+                with self._watch_lock():
+                    has_watches = bool(self.watches)
+                turn, job, talk = self.jobs.get(timeout=0.5 if has_watches else None)
             except queue.Empty:
                 turn, job, talk = self.turn, self.glance, Talk()
-                if self.talk.text or not any(w.due() for w in self.watches):
+                with self._watch_lock():
+                    due = any(w.due() for w in self.watches)
+                if self.talk.text or not due:
                     continue
+            if job is None:
+                break
             turn = self.turn if turn is None else turn
             self.mine.turn, self.mine.talk = turn, talk
             if turn != self.turn:
@@ -397,11 +669,13 @@ class Brain:
     def glance(self):
         """Look once at what it was asked to watch. Looking takes nothing from you: no focus, no pointer."""
         self.glancing, self.yielded = True, False
-        for w in [w for w in self.watches if w.due()]:
+        with self._watch_lock():
+            pending = [w for w in self.watches if w.due()]
+        for w in pending:
             win = next((x for x in self.hands.desk["windows"] if x["id"] == w.win), None)
             if not win or time.monotonic() > w.until:
-                self.watches.remove(w)
-                self.say(f"I stopped watching for {w.what}. " + ("That took too long." if win else "The window is gone."))
+                if self._remove_watch(w):
+                    self.say(f"I stopped watching for {w.what}. " + ("That took too long." if win else "The window is gone."))
                 continue
             look = self.hands.read(win, words=True)
             if not look:
@@ -438,7 +712,8 @@ class Brain:
                     w.no |= {seen, look.picture and look.picture.data}
                 w.gap = min(60, 2 * w.gap)
                 continue
-            self.watches.remove(w)
+            if not self._remove_watch(w):
+                continue
             log("happened", what=w.what)
             if not w.then:
                 self.say(f"Done waiting: {w.what}.")
@@ -455,9 +730,10 @@ class Brain:
         focus = self.hands.desk["focus"]
         if not focus:
             raise Trouble("There is no window to watch.")
-        if len(self.watches) >= 5:
-            raise Trouble("I already watch for five things.")
-        self.watches.append(Watch(what, then, focus["id"], time.monotonic() + 60 * self.conf["behavior"]["watch_for"]))
+        with self._watch_lock():
+            if len(self.watches) >= 5:
+                raise Trouble("I already watch for five things.")
+            self.watches.append(Watch(what, then, focus["id"], time.monotonic() + 60 * self.conf["behavior"]["watch_for"]))
         self.say(f"Watching for {what}. Say “stop watching” to end it.")
 
     # ---- marks on the screen
@@ -513,8 +789,15 @@ class Brain:
                 self.showing = False
                 self.shell.send(t="heard", sure="", maybe="")
 
-    def act(self, kind, step, what="", unsure=False, at=lambda: None):
+    @staticmethod
+    def hold_line(line):
+        return f"{line} · Esc to cancel" if ESC else line
+
+    def act(self, kind, step, what="", unsure=False, at=lambda: None, *, meta=None):
         """Every action passes here: your hands first, then a yes or a pause before anything risky. at tells where it lands."""
+        pending_meta = getattr(self, "_undo_meta", None)
+        self._undo_meta = None
+        meta = meta if meta is not None else pending_meta
         hold = max(0.0, self.conf["behavior"]["hold"])
         while time.monotonic() - self.touched < self.conf["behavior"]["yield_for"]:
             self.shell.send(t="state", state="paused")
@@ -531,8 +814,15 @@ class Brain:
             self.say(f"{line.removeprefix('Pressing ')} doesn’t select all in {app}.")
             raise Stopped("Failed: nothing was selected.")  # what else was asked for needs the selection
         need = danger(kind, what, app, talk.text) or ("wait" if unsure else "")
+        if kind in ("click", "drag") and unsure and need != "ask":
+            if any(
+                not is_window_chrome(n, look)
+                and danger(kind, label(n) or (n.get("name") or ""), app, talk.text) == "ask"
+                for n in look.nodes
+            ):
+                need = "ask"
         # Enter on a button is a click on it, whatever the key is called.
-        if kind == "key" and need != "ask" and what.split("+")[-1] in ("Return", "space") and (on := self.focused()):
+        if kind == "key" and need != "ask" and is_activate_key(what.split("+")) and (on := self.focused()):
             name = label(on)
             if press := danger("click", name, app, talk.text):
                 need, kind, what, line, look = press, "click", name, caption("click", name), self.hands.look_now
@@ -542,11 +832,11 @@ class Brain:
         spot = need and at() or None
         if spot:
             self.shell.send(t="glide", ms=round(260 * self.hands.pace), **spot)  # the question is asked where it will happen
-        # Spoken words may be misheard or meant for somebody else. A request typed into the orb is neither.
-        if need == "ask" and self.conf["behavior"]["ask"] and not talk.typed:
+        # Typed requests still confirm destructive actions unless they unambiguously name the target on a trusted app.
+        if need == "ask" and self.conf["behavior"]["ask"] and not (talk.typed and not unsure and explicit_typed(talk, kind, what, app)):
             self.confirm(*question(kind, what, app), spot)
         elif need and hold:
-            self.pause(hold, f"{line or 'Typing'} · Esc to cancel", spot=spot)
+            self.pause(hold, self.hold_line(line or "Typing"), spot=spot)
         if need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id"):
             self.say("The window changed, so I left it.")
             raise Stopped
@@ -554,45 +844,77 @@ class Brain:
             stays(self.hands.front, self.hands.desk)  # a look at the keys or a question took time
         self.alive()
         self.shell.send(t="state", state="acting")
+        from_undo = bool(meta and meta.get("from_undo"))
         # Typing says so itself, once it knows this is not a password.
         if line:
             self.note(line)
-        log("start", kind=kind, what=what)
+        log("start", kind=kind, what="" if kind == "type" else what)
         where = (self.hands.desk["focus"] or {}).get("title", "")
         if kind not in ("type", "scroll", "point"):
             self.hands.leads(kind, what)
+        prev_in_undo = getattr(self.mine, "in_undo", False)
+        self.mine.in_undo = from_undo
         try:
             step()
         except Elsewhere as err:
             # Whatever else was asked for was meant for the other window too.
             self.turn += 1
             self.events.put({"t": "left", "talk": talk})
-            self.steps.append((time.monotonic(), f"Typing that stopped in the middle: {what}", where))
+            self.steps.append((time.monotonic(), "Typing that stopped in the middle" if from_undo else f"Typing that stopped in the middle: {what}", where))
             self.say(str(err))
             raise Stopped(str(err)) from None
+        finally:
+            self.mine.in_undo = prev_in_undo
         if kind not in ("type", "scroll", "point"):
             self.hands.led = time.monotonic()
             self.hands.follow()
         self.engage()
         self.moved = self.moved or self.mine.talk.own
-        self.steps.append((time.monotonic(), line or f"Typing {what}", where))
+        self.steps.append((time.monotonic(), "Undid previous action" if from_undo else (line or f"Typing {what}"), where))
+        if not from_undo and hasattr(self, "undo"):
+            if need in ("ask", "wait"):
+                irrev_what = "typing into the terminal" if kind == "type" else (line or what)
+                self.undo.record_irreversible(irrev_what, reason="It cannot be undone.", window=focus)
+            elif kind == "type":
+                self.undo.record_type(
+                    window=focus,
+                    text=what,
+                    node=(meta or {}).get("node"),
+                    replace=bool((meta or {}).get("replace")),
+                    previous_text=(meta or {}).get("previous_text"),
+                )
+            elif kind in ("window", "open"):
+                if focus:
+                    self.undo.record_window(
+                        prior_app=focus.get("app", ""),
+                        prior_title=focus.get("title", ""),
+                        prior_id=focus.get("id"),
+                    )
+            elif kind == "scroll":
+                self.undo.record_scroll(
+                    direction=what,
+                    amount=(meta or {}).get("amount", 0.5),
+                    window=focus,
+                    node=(meta or {}).get("node"),
+                )
         self.hands.look_now.stale = True
         self.typed = kind == "type"
         if kind in ("scroll", "url", "open", "window"):
             self.clear(only_placed=True)
-        log("done", kind=kind, what=what)
+        log("done", kind=kind, what="" if from_undo else what)
         if kind != "point":
             self.fresh.clear()
 
     def focused(self):
         """The button that the keys are on, if it is one."""
-        if self.typed:
-            return None  # they are in the field that was just typed in
         if self.hands.look_now.stale:
             self.hands.look_now.replaced = True
             self.hands.pause(0.06)
             self.hands.look()
-        return next((n for n in self.hands.look_now.nodes if "focused" in n.get("states", []) and n.get("role") in CLICKABLE), None)
+        nodes = [n for n in self.hands.look_now.nodes if "focused" in n.get("states", [])]
+        if self.typed and any(n.get("role") in EDITABLE or "editable" in n.get("states", []) for n in nodes):
+            return None  # they are in an editable text field that was just typed in
+        return next((n for n in nodes if n.get("role") in CLICKABLE and n.get("role") not in EDITABLE and "editable" not in n.get("states", [])), None)
 
     def engage(self):
         """It just did or answered something, so the next words of this person are likely for it too."""
@@ -617,10 +939,18 @@ class Brain:
         self.shell.send(t="hold", ms=int(seconds * 1000), **(spot or {}))
         self.shell.send(t="say", text=line, ms=int(seconds * 1000))
         log("hold", what=line)
-        began = time.monotonic()
+        began, extended = time.monotonic(), False
         try:
             # Somebody who is in the middle of answering may finish.
-            while not over() and (time.monotonic() - began < seconds or self.asked and self.heard and time.monotonic() - began < seconds + 3):
+            while not over():
+                elapsed = time.monotonic() - began
+                if elapsed >= seconds:
+                    if not (self.asked and self.heard and elapsed < seconds + 3):
+                        break
+                    if not extended:
+                        extended = True
+                        left_ms = max(1, int((seconds + 3 - elapsed) * 1000))
+                        self.shell.send(t="hold_extend", ms=left_ms)
                 self.hands.pause(0.05)
                 if self.touched > began:
                     self.late = "Cancelled."
@@ -635,7 +965,7 @@ class Brain:
         """Go on only after a yes. Silence means no."""
         self.answer, self.wanted, self.asked = None, answer, time.monotonic()
         try:
-            self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if self.conf['behavior']['safe_word'].strip() else f'“{answer}”'}", lambda: self.answer is not None, spot)
+            self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if norm(self.conf['behavior']['safe_word']) else f'“{answer}”'}", lambda: self.answer is not None, spot)
         finally:
             self.asked = 0.0
         if self.answer:
@@ -645,7 +975,202 @@ class Brain:
             self.say("No answer, so I left it.")
         raise Stopped
 
-    def perform(self, act, look=None):
+    def _user_words(self):
+        words_file = settings.home / "words.txt"
+        try:
+            mtime = words_file.stat().st_mtime_ns
+        except OSError:
+            return []
+        if self._words_cache[0] == mtime:
+            return self._words_cache[1]
+        try:
+            lines = [
+                line.strip()
+                for line in words_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+        except OSError:
+            lines = []
+        self._words_cache = (mtime, lines)
+        return lines
+
+    def harvest_hints(self, look=None):
+        """Extract local screen vocabulary hints for speech biasing and GSR cleanup."""
+        if lexicon is None or not callable(getattr(lexicon, "extract", None)):
+            return []
+        look = look or self.hands.look_now
+        try:
+            hints = lexicon.extract(look, self.hands.desk, self._user_words())
+        except Exception:
+            return []
+        self.screen_hints = list(hints) if hints else []
+        return self.screen_hints
+
+    def selected_hints(self, transcript, limit=32):
+        """Select up to limit acoustically plausible hints from harvested screen vocabulary."""
+        if not self.screen_hints:
+            return []
+        if lexicon is not None and callable(getattr(lexicon, "select", None)):
+            try:
+                return list(lexicon.select(transcript, self.screen_hints, limit=limit))
+            except TypeError:
+                with contextlib.suppress(Exception):
+                    return list(lexicon.select(transcript, self.screen_hints))[:limit]
+            except Exception:
+                return []
+        return list(self.screen_hints[:limit])
+
+    def _app_kind(self, look=None):
+        win = (look.win if look and look.win else None) or (self.hands.desk.get("focus") or {})
+        app = str(win.get("app") or "")
+        title = str(win.get("title") or "")
+        if gsr is not None and callable(getattr(gsr, "app_kind", None)):
+            return gsr.app_kind(app, title)
+        if TERMINAL.search(app):
+            return "terminal"
+        if _CODE_APP.search(app):
+            return "code"
+        if MAIL.search(app):
+            return "mail"
+        if CHAT.search(app):
+            return "chat"
+        return "prose"
+
+    def clean_dictation(self, text, look=None):
+        """Apply conservative local lexicon snapping and GSR dictation cleanup on utterance commit."""
+        if not text:
+            return text
+        hints = self.selected_hints(text)
+        cleaned = text
+        if lexicon is not None and hints and callable(getattr(lexicon, "snap", None)):
+            with contextlib.suppress(Exception):
+                cleaned = lexicon.snap(cleaned, hints) or cleaned
+        if gsr is not None and callable(getattr(gsr, "clean", None)):
+            app_kind = self._app_kind(look)
+            polish_model = None
+            conf = self.conf or {}
+            if conf.get("behavior", {}).get("polish") and conf.get("planner"):
+                with contextlib.suppress(Exception):
+                    polish_model = models.connect(conf, getattr(gsr, "POLISH_SYSTEM", ""))
+            try:
+                cleaned = gsr.clean(cleaned, app_kind, hints, model=polish_model, alive=self.alive) or cleaned
+            except Stopped:
+                raise
+            except Exception:
+                pass
+            finally:
+                if polish_model is not None and hasattr(polish_model, "close"):
+                    with contextlib.suppress(Exception):
+                        polish_model.close()
+        return cleaned
+
+    @staticmethod
+    def _rematch_node(old_node, look, *, editable_only=False):
+        if not old_node or not look or not getattr(look, "nodes", None):
+            return None
+        for n in look.nodes:
+            states = n.get("states") or []
+            if same_node(old_node, n, "focused" in states):
+                role = (n.get("role") or "").lower()
+                if editable_only:
+                    if not (role in EDITABLE or "editable" in states):
+                        continue
+                    if "password" in role or SECRET.search(n.get("name") or ""):
+                        return None
+                return n
+        return None
+
+    def perform_undo(self):
+        """Reverse the last Softfall mutation recorded in UndoJournal, or warn if irreversible."""
+        talk = getattr(getattr(self, "mine", None), "talk", None)
+        if talk is not None and not getattr(talk, "own", True):
+            self.say("Only you can undo recent actions.")
+            return
+        entry = self.undo.peek()
+        if not entry:
+            self.say("There is nothing recent to undo.")
+            return
+        steps = self.undo.inverse_steps(entry)
+        if not steps:
+            self.undo.pop_undo()
+            self.say("There is nothing recent to undo.")
+            return
+        h = self.hands
+        # Validate focus and target node BEFORE popping the journal entry.
+        validated = []
+        for st in steps:
+            do = st.get("do")
+            if do in ("scroll", "type", "backspace", "key"):
+                if not undo.window_matches(st.get("window"), h.desk.get("focus")):
+                    self.say("You switched to another window, so I didn't undo that.")
+                    return
+            look = None
+            matched_node = None
+            if entry["kind"] == "type" and do in ("type", "backspace", "key"):
+                # Read again after any pause for confirmation or user input. A cached
+                # look can still describe the field before the last edit.
+                def reverse_text(st=st, do=do):
+                    current = h.desk.get("focus")
+                    fresh = h.read(current) if current and undo.window_matches(entry.get("window"), current) else None
+                    field = self._rematch_node(entry.get("node"), fresh, editable_only=True)
+                    if (not field or "focused" not in field.get("states", [])
+                            or not undo.window_matches(entry.get("window"), h.desk.get("focus"))
+                            or not undo.text_unchanged(entry, field)):
+                        self.say("I couldn't verify the same text field and contents, so I didn't undo that.")
+                        raise Stopped
+                    if do == "type":
+                        h.type(st["text"], fresh, field, True)
+                    elif do == "backspace":
+                        for _ in range(min(st["count"], undo.MAX_BACKSPACE)):
+                            self.alive()
+                            h.key(("BackSpace",))
+                    else:
+                        h.key(keys_from(st["keys"]))
+
+                try:
+                    self.act("type" if do == "type" else "key", reverse_text,
+                             st.get("text", "") if do == "type" else st.get("keys", "BackSpace"), meta={"from_undo": True})
+                except Stopped:
+                    return
+                self.undo.pop_undo()
+                return
+            if do == "scroll" and st.get("node") is not None:
+                look = self.see(self.mine.talk)
+                matched_node = self._rematch_node(st.get("node"), look, editable_only=False)
+            validated.append((st, look, matched_node))
+        self.undo.pop_undo()
+        for st, look, matched_node in validated:
+            do = st.get("do")
+            if do == "say":
+                self.say(st["text"])
+                return
+            if do == "window":
+                wins = h.desk.get("windows") or []
+                wid, title, app = st.get("window_id"), norm(st.get("title") or ""), norm(st.get("app") or "")
+                win = next((w for w in wins if wid is not None and w.get("id") == wid), None)
+                if not win and title:
+                    win = next((w for w in wins if norm(w.get("title") or "") == title), None)
+                if not win and app:
+                    win = next((w for w in wins if norm(w.get("app") or "") == app), None)
+                if win:
+                    if win.get("id") != (h.desk.get("focus") or {}).get("id"):
+                        self.act("window", lambda w=win: h.switch(w), win["title"], meta={"from_undo": True})
+                elif st.get("app") and (found := app_for(st["app"], h.apps, True)):
+                    self.act("open", lambda a=found: h.open(a), found, meta={"from_undo": True})
+                else:
+                    self.say("The previous window is no longer open.")
+            elif do == "open":
+                found = app_for(st.get("app", ""), h.apps, True) or st.get("app", "")
+                if found:
+                    self.act("open", lambda a=found: h.open(a), found, meta={"from_undo": True})
+            elif do == "scroll":
+                if matched_node is not None and look is not None:
+                    scroll_fn = lambda s=st, n=matched_node, lk=look: h.scroll(s["way"], s.get("amount", 0.5), over=n, look=lk)
+                else:
+                    scroll_fn = lambda s=st: h.scroll(s["way"], s.get("amount", 0.5))
+                self.act("scroll", scroll_fn, st["way"], meta={"from_undo": True})
+
+    def perform(self, act, look=None, *, already_cleaned=False):
         h = self.hands
         if act.kind in ("click", "point"):
             look = look or h.look_now
@@ -654,19 +1179,20 @@ class Brain:
         elif act.kind == "type":
             look = self.see(self.mine.talk)
             stays(h.front, h.desk)
+            text = act.arg if (self.mine.talk.typed or already_cleaned) else self.clean_dictation(act.arg, look)
             try:
-                look.field(act.arg)
+                destination = look.field(text)
             except Unsure:
                 # Several fields on the page: the planner sees them and picks.
                 talk = Talk()
-                talk.update(f"Type {json.dumps(act.arg, ensure_ascii=False)}", True)
+                talk.update(f"Type {json.dumps(text, ensure_ascii=False)}", True)
                 self.think(talk, str)
                 return
-            self.act("type", lambda: h.type(act.arg, look), act.arg)
+            self.act("type", lambda: h.type(text, look), text, meta={"node": destination or Planner.field(None, look, text)})
         elif act.kind == "open":
             self.act("open", lambda: h.open(act.arg), act.arg)
         elif act.kind == "scroll":
-            self.act("scroll", lambda: h.scroll(act.arg, act.amount), act.arg)
+            self.act("scroll", lambda: h.scroll(act.arg, act.amount), act.arg, meta={"amount": act.amount})
         elif act.kind == "key":
             self.act("key", lambda: h.key(act.keys), "+".join(act.keys))
         elif act.kind == "url":
@@ -683,6 +1209,7 @@ class Brain:
             strange = talk and talk.first and win and win["id"] == new and max(talk.first, self.touched) < at and not -1 < at - self.hands.led < 1
             if not (strange and another(was, self.hands.desk) and not kin(was, win)):
                 self.hands.front = win
+            self.harvest_hints(self.hands.look_now)
         return self.hands.look_now
 
     def world(self):
@@ -696,6 +1223,7 @@ class Brain:
 
     def begin(self, talk, left):
         """Think while the sentence is still going. When that fails, its end must not get lost."""
+        self.typed = False
         turn = self.turn
         try:
             self.think(talk, left)
@@ -705,7 +1233,18 @@ class Brain:
 
     def finish(self, talk, intent):
         """The utterance is over: do what is left of it, then give the planner the rest."""
+        self.typed = False
         text = talk.text
+        if undo.is_undo_intent(text):
+            if not getattr(talk, "own", True):
+                self.say("Only you can undo recent actions.")
+                return
+            if self.undo.can_undo():
+                self.perform_undo()
+                return
+            if not undo.is_plain_undo(text):
+                self.say("There is nothing recent to undo.")
+                return
         for _ in range(20):
             acts, rest = intent.feed(text, True, World(self.hands.apps, self.see(talk).names()))
             for a in acts:
@@ -732,6 +1271,14 @@ class Brain:
                     self.carry, self.whose, self.keep, self.short = rest.rstrip(" .,") + ":", talk.who, time.monotonic() + 12, False
                     self.say("What should I type?")
                     return
+                if not talk.typed and gsr is not None and head and norm(head[1]) in ("type", "dictate") and head[2].strip(" .,"):
+                    cleaned_body = self.clean_dictation(head[2].strip(), self.hands.look_now)
+                    if cleaned_body and cleaned_body != head[2].strip():
+                        retry = Intent()
+                        r_acts, r_rest = retry.feed(f"{head[1]} {cleaned_body}", True, World(self.hands.apps, self.see(talk).names()))
+                        if len(r_acts) == 1 and r_acts[0].kind == "type" and not r_rest:
+                            self.perform(r_acts[0], already_cleaned=True)
+                            return
                 self.think(talk, lambda _, rest=rest: rest)
                 return
             if not acts:
@@ -781,11 +1328,13 @@ class Brain:
 
     def note(self, text, ms=2200, short=""):
         """What is happening right now, beside the orb. short is all that is shown when the rest is on screen anyway."""
-        if self.report is not None and text:
+        in_undo = getattr(getattr(self, "mine", None), "in_undo", False)
+        if self.report is not None and text and not in_undo:
             self.report.append(text)
         if self.conf["orb"]["captions"] and not self.holding:
             self.hush, self.showing = time.monotonic() + 1, False
-            log("note", text=text)
+            if not in_undo:
+                log("note", text=text)
             self.shell.send(t="say", text=short or (text if len(text) < 90 else text[:88] + "…"), ms=ms)
 
     def say(self, text):
@@ -801,41 +1350,70 @@ class Brain:
     def stop(self):
         if (not self.busy or self.glancing) and self.jobs.empty():
             # Nothing is under way, so it is about what stays: the waiting and the drawings.
-            self.watches.clear()
+            with self._watch_lock():
+                self.watches.clear()
             self.clear()
+        self._cancel_settling()
         self.turn += 1
+        self.rest = getattr(self, "rest", 0) + 1
+        self.typed = False
         self.acted = self.took = -math.inf
         self.lost = ("", 0.0)
         self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
         log("stop")
         self.light, self.shown, self.showing = None, "", False
-        self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if self.watches else "listening")
+        with self._watch_lock():
+            has_watches = bool(self.watches)
+        self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if has_watches else "listening")
         self.shell.send(t="say", text="")
 
-    def ears(self, conf):
+    def ears(self, conf, gen=None):
+        with self._ear_lock():
+            if getattr(self, "_shut_down", False) or getattr(self, "muted", False) or (gen is not None and gen != getattr(self, "_ear_gen", 0)):
+                return
         try:
-            proc = self.ear = subprocess.Popen(
+            proc = subprocess.Popen(
                 [VOICE, here / "ears.py", json.dumps(settings.listener(conf))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
         except OSError:
             self.events.put({"t": "error", "text": "The voice part is not installed, so I can’t hear you. Run softfall setup, or click the orb to type."})
             return
+        with self._ear_lock():
+            if getattr(self, "_shut_down", False) or getattr(self, "muted", False) or (gen is not None and gen != getattr(self, "_ear_gen", 0)):
+                stale = True
+            else:
+                self.ear = proc
+                stale = False
+        if stale:
+            self._reap_ear(proc)
+            return
         told = False
-        for line in proc.stdout:
-            if proc is not self.ear:
-                return
-            self.events.put(json.loads(line))
-            told = '"t": "error"' in line
-        if not told and proc is self.ear:
-            self.events.put({"t": "error", "text": "I can’t hear you. Click the orb to type."})
+        try:
+            for line in proc.stdout:
+                if proc is not self.ear:
+                    return
+                self.events.put(json.loads(line))
+                told = '"t": "error"' in line
+            if not told and proc is self.ear:
+                self.events.put({"t": "error", "text": "I can’t hear you. Click the orb to type."})
+        except (OSError, ValueError, RuntimeError):
+            pass
+        finally:
+            with self._ear_lock():
+                if self.ear is proc:
+                    self.ear = None
+            self._reap_ear(proc)
 
     # ---- another speech model
 
     def reading(self, last=None):
         """Have it ready before the first sentence. It takes seconds to start."""
         if last:
-            last.close()
+            if hasattr(last, "closed"):
+                with contextlib.suppress(Exception):
+                    last.closed = True
+            threading.Thread(target=last.close, daemon=True).start()
         if reader := self.reader:
             with contextlib.suppress(Trouble), reader.lock:
                 reader.ready()
@@ -844,7 +1422,7 @@ class Brain:
         """Is it worth reading again? Plain orders, answers and stops are clear already, and talk that is not for Softfall stays here."""
         raw = gate.named(text)
         whole = f"{self.carry} {raw}".strip()
-        if not raw or who == "" or self.deaf or self.asked or self.holding or self.talk.planned or any(a.kind == "type" for a in self.intent.done):
+        if not raw or who == "" or self.deaf or self.asked or self.holding or (self.talk.planned and not self.talk.speculative) or any(a.kind == "type" for a in self.intent.done):
             return False
         if bare(raw) in NOW or bare(raw) in STOP or norm(raw) in CLOSE or self.whole(raw) or self.whole(whole):
             return False
@@ -858,12 +1436,21 @@ class Brain:
 
     def reread(self, e, sound):
         # What was decided here stands, however the other model spells the name.
-        self.unread = mine = {**e, "vouched": self.sure_of(f"{self.carry} {gate.named(e['text'])}".strip())}
+        spec_talk = self.talk if self.talk.speculative and self.talk.planned else None
+        self.unread = mine = {
+            **e,
+            "vouched": self.sure_of(f"{self.carry} {gate.named(e['text'])}".strip()),
+            "speculative": bool(spec_talk),
+            "speculative_talk": spec_talk,
+            "prior_carry": self.carry,
+            "spec_began": getattr(spec_talk, "began", None) if spec_talk else None,
+        }
+        hints = self.selected_hints(e["text"])
         reader, end = self.reader, time.monotonic() + self.conf["speech"]["wait"]
         self.shell.send(t="state", state="thinking") if not self.busy else None
 
         def alive():
-            if self.unread is not mine:
+            if self.unread is not mine or getattr(reader, "closed", False) is True:
                 raise Trouble("Nobody waits for it any more.")
             if time.monotonic() > end:
                 raise Trouble("The speech model took too long, so I went by what this computer heard.")
@@ -871,7 +1458,7 @@ class Brain:
         def job():
             began, text, why = time.monotonic(), "", ""
             try:
-                text = speech.sane(reader.read(sound, alive), e["text"])
+                text = speech.sane(_call_reader(reader, sound, alive, hints), e["text"])
             except Trouble as err:
                 why = str(err)
             except Exception:
@@ -880,7 +1467,7 @@ class Brain:
             log("reread", heard=e["text"], text=text, why=why, ms=round(1000 * (time.monotonic() - began)))
             self.events.put({"t": "read", "mine": mine, "event": {**e, "text": text or e["text"]}, "why": why, "since": began})
             with contextlib.suppress(Trouble), reader.lock:
-                if reader is self.reader:
+                if reader is self.reader and getattr(reader, "closed", False) is not True:
                     reader.ready()
 
         threading.Thread(target=job, daemon=True).start()
@@ -892,12 +1479,31 @@ class Brain:
         if e["why"] and not self.misread:
             self.say(e["why"])
         self.misread = bool(e["why"])
-        if not self.intent.begins(f"{self.carry} {gate.named(e['event']['text'])}"):
+        clear_spec_talk = None
+        if e["mine"].get("speculative"):
+            spec_talk = e["mine"].get("speculative_talk")
+            if spec_talk is self.talk and self.talk.planned:
+                if _transcript_diverged(e["mine"]["text"], e["event"]["text"]):
+                    # Reread materially changed the command: cancel speculative turn, revert speculative nav, and replan fresh.
+                    self.turn += 1
+                    prior_carry = e["mine"].get("prior_carry", "")
+                    spec_began = e["mine"].get("spec_began") or 0.0
+                    self.intent, self.carry, self.talk = Intent(), prior_carry, Talk()
+                    self.awaits = False
+                    top = self.undo.peek() if hasattr(self, "undo") else None
+                    if top and top.get("kind") in ("window", "scroll") and (not spec_began or top.get("at", 0.0) >= spec_began):
+                        self.do(self.perform_undo)
+                else:
+                    # Keep speculative=True until self.take() updates talk.text/talk.final to prevent stale-text wakeups.
+                    clear_spec_talk = spec_talk
+        elif not self.intent.begins(f"{self.carry} {gate.named(e['event']['text'])}"):
             e["event"]["text"] = e["mine"]["text"]  # its beginning is done already, and this one reads another beginning
         self.ago, self.vouched = time.monotonic() - e["since"], e["mine"]["vouched"]  # the pause after the sentence is partly over
         try:
-            self.take({k: v for k, v in e["event"].items() if k != "vouched"})
+            self.take({k: v for k, v in e["event"].items() if k not in ("vouched", "speculative", "speculative_talk", "prior_carry", "spec_began")})
         finally:
+            if clear_spec_talk is not None and clear_spec_talk.final:
+                clear_spec_talk.speculative = False
             self.ago, self.vouched = 0.0, (0, False)
         for one in later:
             self.take(one)
@@ -933,13 +1539,22 @@ class Brain:
 
     def whole(self, text):
         """Is this all there is to a plain order, with nothing left for the planner?"""
+        if undo.is_undo_intent(text) and self.undo.can_undo():
+            return True
         intent = Intent()
         acts, rest = intent.feed(text, True, self.world() if self.fresh.is_set() else World(self.hands.apps))
         return bool(acts) and not rest and not intent.left(text)
 
     def settle(self, wait, rest=None):
         """Come back to the waiting words after that time, unless there is new speech."""
-        threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest if rest is None else rest}]).start()
+        with self._settle_lock():
+            if timer := getattr(self, "settling", None):
+                timer.cancel()
+            if getattr(self, "_shut_down", False):
+                self.settling = None
+                return
+            self.settling = threading.Timer(max(0.0, wait), self.events.put, [{"t": "settle", "rest": self.rest if rest is None else rest}])
+            self.settling.start()
 
     def enough(self, talk):
         """The pause sounded or read unfinished, but the planner can act on the words as they are, so it need not be twice as long."""
@@ -956,7 +1571,7 @@ class Brain:
         follow = self.conf["voice"]["follow"]
         return not self.asked and (time.monotonic() - self.acted < follow or follow > 0 and self.spoke - self.took < SOON)
 
-    def unfinished(self, text, settled, over, who):
+    def unfinished(self, text, settled, over, who, pause_ms=None):
         """Was that only a pause? The voice says so when it stays up, and so does a sentence that hangs.
 
         Dictation gets a moment in any case: what is clear may be typed meanwhile, but nothing is sent.
@@ -970,11 +1585,20 @@ class Brain:
         short, mine = not hangs and not writes, max(self.talk.sure, gate.for_me(text, self.conf["voice"]["attention"], self.engaged()))
         if short and (self.conf["voice"]["write_pause"] <= 0 or not mine or self.whole(text)):
             return False
+        base_wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
+        # Dual-mode EoT: short imperatives with high turn-end confidence fire in <300ms without cutting off dictation.
+        if short and mine and pause_ms is not None and over is not None and over >= 0.85 and len(text.split()) <= 5:
+            already = max(0.0, float(pause_ms) / 1000.0)
+            target = 0.28
+            if already >= target:
+                return False
+            wait = max(0.0, min(base_wait, target - already))
+        else:
+            wait = base_wait
         self.clear_now = gate.clear(text)
         self.short, self.stray, self.awaits = short, not mine, mine == 2
         if mine == 2 and not self.busy:
             self.shell.send(t="state", state="thinking")  # Esc ends it from here on
-        wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
         self.carry, self.rest, self.whose, self.keep = text, self.rest + 1, who, time.monotonic() + 60
         self.since = time.monotonic()
         self.talk.update(text, False)  # the planner must not take the words before these for all of it
@@ -983,7 +1607,7 @@ class Brain:
         self.settle(wait)
         return True
 
-    def hear(self, text, final, who=None, typed=False, settled=False, over=None):
+    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None):
         """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
         (sure, direct), self.vouched = self.vouched, (0, False)
         if self.deaf:
@@ -1002,9 +1626,21 @@ class Brain:
             # Somebody else speaks, or a new order follows: the words before were all of it.
             self.hear("", True, self.whose, settled=True)
         self.talk.sure, self.talk.direct = max(self.talk.sure, sure), self.talk.direct or direct
-        if final and (bare(raw) in NOW or self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry)):
+        working = self.busy and not self.glancing or not self.jobs.empty()
+        is_idle_undo = (
+            final
+            and not working
+            and not self.holding
+            and not self.asked
+            and not self.carry
+            and undo.is_undo_intent(raw)
+            and hasattr(self, "undo")
+            and self.undo.can_undo()
+        )
+        if final and not is_idle_undo and (bare(raw) in NOW or self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry)):
             if bare(raw) == "stop watching":
-                self.watches.clear()
+                with self._watch_lock():
+                    self.watches.clear()
             self.stop()
             return
         text = f"{self.carry} {text}".strip() if self.carry else text
@@ -1014,7 +1650,7 @@ class Brain:
             if not gate.clear(text) and gate.for_me(both, self.conf["voice"]["attention"], False) and not self.whole(text):
                 text = both
         ended = final  # what was said has an end, even when more of the request may follow
-        if final and not typed and not self.asked and self.unfinished(text, settled, over, who):
+        if final and not typed and not self.asked and self.unfinished(text, settled, over, who, pause_ms=pause_ms):
             final = False
         self.heard = "" if final else text
         working = self.busy and not self.glancing or not self.jobs.empty()
@@ -1053,6 +1689,7 @@ class Brain:
                     self.intent, self.carry, self.talk = Intent(), "", Talk()
                     return  # it ends the request, which still has to be done
                 self.shell.send(t="say", text="")
+                self.shutdown()
                 sys.exit(0)
             intent, self.intent, self.carry, self.talk, self.awaits = self.intent, Intent(), "", Talk(), False
             if sure and talk.text and not typed:
@@ -1091,9 +1728,23 @@ class Brain:
         now = self.intent
         if now.held:
             talk.sure = max(talk.sure, sure)  # it was for me when the dictation began, whatever its words sound like by the end
-        # With another speech model the planner waits for its words.
-        if not acts and sure == 2 and not talk.broke and not self.reader and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
+        # For direct spoken dictation with GSR enabled, show live partials in the orb caption and commit clean GSR text on utterance end.
+        dictation_gsr = (
+            gsr is not None
+            and not typed
+            and (m := HEAD.match(text)) is not None
+            and norm(m[1]) in ("type", "dictate")
+            and not FORM.search(m[2])
+        )
+        # With another speech model, speculate only on high-confidence safe reversible navigation actions (open, scroll).
+        can_early = not self.reader or (
+            sure == 2
+            and (talk.direct or gate.certain(text, self.conf["voice"]["attention"]))
+            and _speculative_safe_prefix(text, self.world())
+        )
+        if not acts and not dictation_gsr and sure == 2 and not talk.broke and can_early and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
             talk.planned = True
+            talk.speculative = bool(self.reader)
             talk.doubt = not talk.direct and not gate.certain(text, self.conf["voice"]["attention"])
             talk.intent = now
             self.do(lambda: self.begin(talk, now.left), talk)
@@ -1102,19 +1753,21 @@ class Brain:
         self.events = queue.Queue()
         self.conf = settings.DEFAULTS
         self.start()
-        for target in (self.work, self.stdin, self.watch):
+        self._work_thread = threading.Thread(target=self.work, daemon=True)
+        self._work_thread.start()
+        for target in (self.stdin, self.watch):
             threading.Thread(target=target, daemon=True).start()
         self.hands.watch(self.events.put)
-        while (e := self.events.get())["t"] != "bye":
-            try:
-                self.take(e)
-            except Exception:
-                log("crash", error=traceback.format_exc())
-                traceback.print_exc()
-                self.stop()
-        self.stop()
-        if self.ear:
-            self.ear.terminate()
+        try:
+            while (e := self.events.get())["t"] != "bye":
+                try:
+                    self.take(e)
+                except Exception:
+                    log("crash", error=traceback.format_exc())
+                    traceback.print_exc()
+                    self.stop()
+        finally:
+            self.shutdown()
 
     def keep_marks(self, desk):
         """A mark on a window that moved, changed its page or went behind another would point at nothing."""
@@ -1141,10 +1794,13 @@ class Brain:
             was, now = self.hands.desk["focus"], time.monotonic()
             if e["focus"] and self.last != e["focus"]["id"]:
                 self.last = e["focus"]["id"]
+                self.typed = False
                 own = self.hands.awaited(e["focus"])
                 self.came = (None, 0.0) if own or now - self.touched < 1.5 else (e["focus"]["id"], now)
                 if own:
                     self.hands.front = e["focus"]
+            elif not e["focus"] or (was and (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])):
+                self.typed = False
             self.hands.set_desk(e)
             self.keep_marks(e)
             if self.busy and self.light:
@@ -1188,6 +1844,8 @@ class Brain:
             if not self.busy and (not self.fresh.is_set() or time.monotonic() - self.hands.look_now.at > 1 or another(self.hands.front, self.hands.desk)):
                 self.fresh.clear()
                 self.do(lambda talk=self.talk: self.see(talk))
+            elif self.fresh.is_set():
+                self.harvest_hints(self.hands.look_now)
         elif kind == "partial":
             self.who = e.get("who", self.who)
             self.hear(e["text"], False, self.who)
@@ -1201,9 +1859,10 @@ class Brain:
         elif kind == "final":
             if e["text"] and e.get("who") != "":
                 self.who = e.get("who")
-            self.hear(e["text"], True, e.get("who"), over=e.get("over"))
+            self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"))
         elif kind == "text":
             self.yielded = True
+            self.typed = False
             # Typing the request is not a takeover either.
             self.opened, self.touched, self.deaf = time.monotonic() - 1.0, 0.0, False
             if self.talk.text or self.unread:
@@ -1212,11 +1871,13 @@ class Brain:
             self.fresh.clear()
             self.hear(e["text"], True, typed=True)
         elif kind == "request":
+            self.typed = False
             self.request(e["id"], e["text"])
         elif kind == "user":
             # The click or shortcut that opened the orb is not a takeover.
             if time.monotonic() - self.opened > 1.5:
                 self.touched = time.monotonic()
+                self.typed = False
         elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread):
             self.stop()
         elif kind == "error":

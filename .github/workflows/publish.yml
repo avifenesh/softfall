@@ -1,6 +1,8 @@
 name: publish
 
-# Publishing the release on GitHub sends the same version to npm. Run by hand, it only publishes what is not there yet.
+# Publishes PyPI, crates.io, npm and signed/notarized macOS DMG/ZIP+SHA256 when a GitHub Release is published.
+# Tag pushes are gated by ci.yml (which creates the draft release); publishing that release triggers this workflow.
+# Every job checks if the version/assets are already published so re-runs are idempotent and never mutate checksums.
 on:
   release:
     types: [published]
@@ -8,27 +10,214 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm shows which run built it
+  id-token: write
 
 jobs:
-  npm:
+  verify:
     if: ${{ github.repository == 'avifenesh/softfall' }}
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m unittest tests/test_release.py
+      - id: meta
+        run: |
+          version=$(python3 -c 'import sys; sys.path.insert(0, "softfall"); import settings; print(settings.VERSION)')
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "Publishing requires the tag v$version." >&2
+            exit 1
+          fi
+          tagged=$(git rev-parse "refs/tags/v$version^{commit}")
+          if [ "$tagged" != "$GITHUB_SHA" ] || [ "$tagged" != "$(git rev-parse HEAD)" ]; then
+            echo "The tag and checkout must match the triggering commit." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  pypi:
+    if: ${{ github.repository == 'avifenesh/softfall' }}
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: check
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if curl -fsS "https://pypi.org/pypi/softfall/$VERSION/json" >/dev/null 2>&1; then
+            echo "softfall $VERSION is on PyPI already"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.skip != 'true'
+        run: python3 -m pip install --quiet --upgrade build && python3 -m build
+      - if: steps.check.outputs.skip != 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+
+  crates:
+    if: ${{ github.repository == 'avifenesh/softfall' }}
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if curl -fsS -A "softfall-publish" "https://crates.io/api/v1/crates/softfall/$VERSION" >/dev/null 2>&1; then
+            echo "softfall $VERSION is on crates.io already"
+          else
+            cargo test --locked
+            cargo publish --locked
+          fi
+
+  npm:
+    if: ${{ github.repository == 'avifenesh/softfall' }}
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: |
-          version=$(node -p 'require("./package.json").version')
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
           npm whoami
-          if [ "$(npm view "softfall@$version" version 2> /dev/null)" = "$version" ]; then
-            echo "softfall $version is on npm already"
-          elif [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
-            echo "softfall $version is not released from this ref"; exit 1
+          if [ "$(npm view "softfall@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "softfall $VERSION is on npm already"
           else
             npm publish --provenance --access public
           fi
+
+  mac:
+    if: ${{ github.repository == 'avifenesh/softfall' }}
+    needs: [verify]
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check if macOS release assets already exist
+        id: check
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          missing=0
+          for name in Softfall-mac-arm64.dmg Softfall-mac-arm64.dmg.sha256 Softfall-mac-arm64.zip Softfall-mac-arm64.zip.sha256; do
+            if ! printf '%s\n' "$assets" | grep -qx "$name"; then
+              missing=1
+              break
+            fi
+          done
+          if [ "$missing" -eq 0 ]; then
+            echo "macOS assets for $TAG are already uploaded; skipping to preserve checksums"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Select Xcode 26 if installed
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          for xc in /Applications/Xcode_26*.app; do
+            if [ -d "$xc" ]; then
+              sudo xcode-select -s "$xc/Contents/Developer"
+              break
+            fi
+          done
+          swiftc --version
+      - name: Import Apple Developer ID certificate and notary key
+        if: steps.check.outputs.skip != 'true'
+        id: certs
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          : "${APPLE_CERTIFICATE_BASE64:?Missing APPLE_CERTIFICATE_BASE64 secret}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Missing APPLE_CERTIFICATE_PASSWORD secret}"
+          : "${APPLE_SIGN_IDENTITY:?Missing APPLE_SIGN_IDENTITY secret}"
+          : "${APPLE_NOTARY_KEY_BASE64:?Missing APPLE_NOTARY_KEY_BASE64 secret}"
+          : "${APPLE_NOTARY_KEY_ID:?Missing APPLE_NOTARY_KEY_ID secret}"
+          : "${APPLE_NOTARY_ISSUER:?Missing APPLE_NOTARY_ISSUER secret}"
+          work=$(mktemp -d "${RUNNER_TEMP}/softfall-sign.XXXXXX")
+          chmod 700 "$work"
+          p12="$work/devid.p12"
+          keychain="$work/build.keychain-db"
+          notary_key="$work/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          kc_pass=$(openssl rand -hex 24)
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$p12"
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$notary_key"
+          chmod 600 "$p12" "$notary_key"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychain -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$kc_pass" "$keychain"
+          rm -f "$p12"
+          echo "work=$work" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+          echo "notary_key=$notary_key" >> "$GITHUB_OUTPUT"
+      - name: Build, sign and notarize macOS DMG and ZIP
+        if: steps.check.outputs.skip != 'true'
+        env:
+          RELEASE: "1"
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ steps.certs.outputs.notary_key }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: package/mac.sh
+      - name: Attach macOS artifacts to GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+            dist/Softfall-mac-arm64.dmg \
+            dist/Softfall-mac-arm64.dmg.sha256 \
+            dist/Softfall-mac-arm64.zip \
+            dist/Softfall-mac-arm64.zip.sha256
+      - name: Clean up signing material
+        if: always() && steps.check.outputs.skip != 'true'
+        env:
+          WORK: ${{ steps.certs.outputs.work }}
+          KEYCHAIN: ${{ steps.certs.outputs.keychain }}
+        run: |
+          [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          [ -z "${WORK:-}" ] || rm -rf "$WORK"

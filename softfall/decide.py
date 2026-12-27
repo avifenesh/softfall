@@ -1,10 +1,12 @@
 """Pass or hold: a small model says whether the planner is needed at all. Text goes in, one word comes out."""
 
+import contextlib
 import re
 import time
 
 import settings
-from models import Trouble, connect
+from hands import Stopped
+from models import ModelPool, Trouble, connect
 
 SYSTEM = """You are the gate in front of a computer assistant that the person talks to all day. You get text and answer with one word: pass or hold.
 
@@ -54,6 +56,21 @@ class Decider:
         self.brain = brain
         self.model, self.asked, self.told = None, 0, False
         self.pick = None  # which one that is
+        self.pool = None
+        self._pool_pick = None
+
+    def _close_pool(self):
+        pool, self.pool, self._pool_pick = self.pool, None, None
+        if pool is not None:
+            pool.close()
+
+    def close(self):
+        """Close the active model and shut down any pre-warmed standby pool."""
+        model, self.model, self.asked = self.model, None, 0
+        if model is not None:
+            with contextlib.suppress(Exception):
+                model.close()
+        self._close_pool()
 
     def follow(self):
         """The settings may mean another model now."""
@@ -61,17 +78,34 @@ class Decider:
             self.connect()
 
     def connect(self):
-        """Have a fresh model ready before it is needed."""
-        if self.model:
-            self.model.close()
-        self.model, self.asked = None, 0
+        """Have a fresh model ready before it is needed, backed by a 1-deep standby pool."""
+        if getattr(self.brain, "_shut_down", False) is True:
+            self.close()
+            return
+        old, self.model, self.asked = self.model, None, 0
         self.pick = pick = chosen(self.brain.conf)
-        if pick:
-            try:
-                self.model = connect({"planner": pick[0], pick[0]: pick[1]}, SYSTEM)
-            except Trouble as err:
-                # The same program as the planner's. When that is needed, it says itself what is wrong.
-                self.failed(err) if self.brain.conf["decider"]["use"] != "same" else self.brain.log("undecided", error=str(err))
+        if not pick:
+            if old is not None:
+                with contextlib.suppress(Exception):
+                    old.close()
+            self._close_pool()
+            return
+        if self.pool is not None and pick == self._pool_pick:
+            if old is not None:
+                self.pool.discard(old)
+            pool = self.pool
+        else:
+            if old is not None:
+                with contextlib.suppress(Exception):
+                    old.close()
+            self._close_pool()
+            pool = ModelPool(lambda p=pick: connect({"planner": p[0], p[0]: p[1]}, SYSTEM), prewarm=False)
+            self.pool, self._pool_pick = pool, pick
+        try:
+            self.model = pool.acquire()
+        except Trouble as err:
+            # The same program as the planner's. When that is needed, it says itself what is wrong.
+            self.failed(err) if self.brain.conf["decider"]["use"] != "same" else self.brain.log("undecided", error=str(err))
 
     def failed(self, err):
         self.brain.log("undecided", error=str(err))
@@ -94,6 +128,10 @@ class Decider:
 
         try:
             word = re.search(r"\b(pass|hold)\b", " ".join(self.model.ask(text, still, picture)), re.IGNORECASE)
+        except Stopped:
+            if getattr(self.brain, "_shut_down", False) is not True:
+                self.connect()
+            raise
         except Trouble as err:
             self.failed(err)
             self.connect()

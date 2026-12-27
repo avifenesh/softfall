@@ -4,6 +4,11 @@ Smart Turn v3 (Whisper features, 9 MB) listens to the last eight seconds. A voic
 stretches the last word goes on; one that falls is done.
 """
 
+import math
+import os
+import platform
+import sys
+
 import numpy as np
 import onnxruntime
 
@@ -12,6 +17,26 @@ from sound import RATE
 
 MODEL = settings.model("turn/smart-turn-v3.2-cpu.onnx")
 SPAN = 8 * RATE
+EOT_MIN_SILENCE_MS = 250
+EOT_POLL_MS = 100
+IMPERATIVE_MAX_VOICED_MS = 2500
+IMPERATIVE_OVER_THRESHOLD = 0.72
+
+
+def preferred_providers():
+    """Prefer CoreML (Neural Engine) on macOS arm64 when available, with CPU fallback."""
+    force = os.getenv("SOFTFALL_ORT_PROVIDER", "").strip().lower()
+    if force == "cpu" or os.getenv("SOFTFALL_NO_COREML") == "1":
+        return ["CPUExecutionProvider"]
+    if sys.platform == "darwin" and platform.machine() == "arm64":
+        get_avail = getattr(onnxruntime, "get_available_providers", None)
+        avail = list(get_avail()) if callable(get_avail) else []
+        if "CoreMLExecutionProvider" in avail:
+            return [
+                ("CoreMLExecutionProvider", {"MLComputeUnits": "CPUAndNeuralEngine"}),
+                "CPUExecutionProvider",
+            ]
+    return ["CPUExecutionProvider"]
 
 
 def mel_filters():
@@ -29,15 +54,83 @@ def mel_filters():
     return np.maximum(0, np.minimum(up, down)) * (2 / (edge[2:] - edge[:-2]))[:, None]
 
 
+def prosody(audio, pause_ms=0.0):
+    """Lightweight acoustic cadence cues over the active speech tail for dual-mode EoT."""
+    pause_ms = max(0.0, float(pause_ms))
+    n = len(audio)
+    if n == 0:
+        return {"voiced_ms": 0, "energy_slope": 0.0, "falling": False, "mode": "dictation"}
+    pause_samples = min(n, int(pause_ms * RATE / 1000.0))
+    voiced = audio[: n - pause_samples] if n > pause_samples else audio
+    frame_len = int(0.02 * RATE)  # 20ms frames
+    if len(voiced) < frame_len:
+        voiced_ms = round(len(voiced) * 1000.0 / RATE)
+        return {
+            "voiced_ms": voiced_ms,
+            "energy_slope": 0.0,
+            "falling": False,
+            "mode": "imperative" if 0 < voiced_ms <= IMPERATIVE_MAX_VOICED_MS and pause_ms >= EOT_MIN_SILENCE_MS else "dictation",
+        }
+    energies = []
+    for i in range(0, len(voiced) - frame_len + 1, frame_len):
+        chunk = voiced[i : i + frame_len]
+        energies.append(float(np.sqrt(np.mean(chunk * chunk))))
+    peak = max(energies) if energies else 0.0
+    floor = max(0.004, peak * 0.12)
+    voiced_frames = [e for e in energies if e >= floor]
+    voiced_ms = len(voiced_frames) * 20
+    # Compare final 250ms (12 frames) vs preceding 500ms (25 frames) of voiced energy.
+    tail_frames = voiced_frames[-12:] if voiced_frames else energies[-12:]
+    prev_frames = voiced_frames[-37:-12] if len(voiced_frames) > 12 else voiced_frames[: max(1, len(voiced_frames) // 2)]
+    tail_rms = sum(tail_frames) / len(tail_frames) if tail_frames else 1e-5
+    prev_rms = sum(prev_frames) / len(prev_frames) if prev_frames else tail_rms
+    energy_slope = round(20.0 * math.log10(max(tail_rms, 1e-5) / max(prev_rms, 1e-5)), 2)
+    falling = energy_slope <= -1.5
+    short_cmd = 0 < voiced_ms <= IMPERATIVE_MAX_VOICED_MS
+    mode = "imperative" if (short_cmd and pause_ms >= EOT_MIN_SILENCE_MS and (falling or voiced_ms <= 1200)) else "dictation"
+    return {
+        "voiced_ms": voiced_ms,
+        "energy_slope": energy_slope,
+        "falling": falling,
+        "mode": mode,
+    }
+
+
+def _uses_coreml(providers):
+    return any((p[0] if isinstance(p, tuple) else p) == "CoreMLExecutionProvider" for p in providers)
+
+
 class Turn:
-    def __init__(self):
+    def __init__(self, providers=None):
         self.model = None
+        self.providers = []
+        self.filters = None
+        self.window = None
         if MODEL.exists():
-            options = onnxruntime.SessionOptions()
-            options.intra_op_num_threads = 2
-            self.model = onnxruntime.InferenceSession(str(MODEL), options, providers=["CPUExecutionProvider"])
             self.filters, self.window = mel_filters(), np.hanning(401)[:-1]
-            self.done(np.zeros(RATE, np.float32))
+            primary = list(providers) if providers is not None else preferred_providers()
+            candidates = [primary]
+            if _uses_coreml(primary):
+                candidates.append(["CPUExecutionProvider"])
+            for cand in candidates:
+                try:
+                    options = onnxruntime.SessionOptions()
+                    options.intra_op_num_threads = 2
+                    try:
+                        options.log_severity_level = 3
+                    except AttributeError:
+                        pass
+                    self.model = onnxruntime.InferenceSession(str(MODEL), options, providers=cand)
+                    warm = self.done(np.zeros(RATE, np.float32))
+                    if warm is None or not math.isfinite(warm) or not (0.0 <= warm <= 1.0):
+                        raise ValueError(f"invalid warmup output: {warm!r}")
+                    self.providers = list(cand)
+                    break
+                except Exception:
+                    self.model = None
+                    self.providers = []
+                    if cand == candidates[-1]:
+                        raise
 
     def done(self, audio):
         """The chance that the speaker is finished, from 0 to 1. None without the model."""
@@ -51,3 +144,19 @@ class Turn:
         logs = np.log10(np.maximum(self.filters @ power.T, 1e-10))
         logs = (np.maximum(logs, logs.max() - 8) + 4) / 4
         return float(self.model.run(None, {"input_features": logs[None].astype(np.float32)})[0].reshape(-1)[0])
+
+    def evaluate(self, audio, pause_ms=0.0):
+        """Dual-mode end-of-turn assessment combining Smart Turn probability, pause duration, and prosody."""
+        over = self.done(audio)
+        cue = prosody(audio, pause_ms=pause_ms)
+        fast_final = bool(
+            over is not None
+            and over >= IMPERATIVE_OVER_THRESHOLD
+            and pause_ms >= EOT_MIN_SILENCE_MS
+            and cue["mode"] == "imperative"
+        )
+        return {
+            "over": over,
+            "pause_ms": round(float(pause_ms)),
+            "prosody": {**cue, "fast_final": fast_final},
+        }

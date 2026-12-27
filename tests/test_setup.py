@@ -192,5 +192,78 @@ class Setup(unittest.TestCase):
                 self.assertEqual((now["state"], "Also here" in now["text"]), (doctor.GOOD, False))
 
 
+class MacDoctor(unittest.TestCase):
+    def test_mac_hands_checks_binary_presence_and_doctor_json(self):
+        with mock.patch.object(doctor, "mac_helper", lambda: ""):
+            res, report = doctor.mac_hands()
+            self.assertEqual((res["name"], res["state"], report), ("Desktop", doctor.BAD, None))
+            self.assertIn("missing", res["text"])
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_path = Path(tmp) / "computer-use-mac"
+            bin_path.write_text("#!/bin/sh\n")
+            bin_path.chmod(0o644)
+            with mock.patch.object(doctor, "mac_helper", lambda: str(bin_path)):
+                res, report = doctor.mac_hands()
+                self.assertEqual((res["state"], report), (doctor.BAD, None))
+                self.assertIn("not executable", res["text"])
+            bin_path.chmod(0o755)
+            with mock.patch.object(doctor, "mac_helper", lambda: str(bin_path)), mock.patch.object(doctor, "run", lambda *a, **k: (1, "boom")):
+                res, report = doctor.mac_hands()
+                self.assertEqual((res["state"], report), (doctor.BAD, None))
+            payload = '{"version":"0.2.0","accessibility":true,"screen_recording":true}'
+            with mock.patch.object(doctor, "mac_helper", lambda: str(bin_path)), mock.patch.object(doctor, "run", lambda *a, **k: (0, payload)):
+                res, report = doctor.mac_hands()
+                self.assertEqual(res["state"], doctor.GOOD)
+                self.assertIn("0.2.0", res["text"])
+                self.assertEqual(report["accessibility"], True)
+
+    def test_mac_permissions_reports_tcc_states(self):
+        cases = (
+            ({"accessibility": True, "screen_recording": True, "microphone": "authorized"}, doctor.GOOD, "allowed"),
+            ({"accessibility": False, "screen_recording": True, "microphone": "authorized"}, doctor.BAD, "Accessibility"),
+            ({"accessibility": True, "screen_recording": True, "microphone": "denied"}, doctor.BAD, "Microphone"),
+            ({"accessibility": True, "screen_recording": False, "microphone": "authorized"}, doctor.NOTE, "Screen Recording"),
+            ({"accessibility": True, "screen_recording": True, "microphone": "not_determined"}, doctor.NOTE, "Microphone"),
+            ({"accessibility": None, "screen_recording": None, "microphone": None}, doctor.NOTE, "Could not read"),
+        )
+        for status, expected_state, needle in cases:
+            with mock.patch.object(doctor, "tcc_status", lambda _report=None, s=status: s):
+                got = doctor.mac_permissions()
+                self.assertEqual((got["name"], got["state"]), ("Permissions", expected_state), status)
+                self.assertIn(needle, got["text"], status)
+
+    def test_mac_microphone_uses_coreaudio_enumeration(self):
+        conf = {**settings.DEFAULTS, "voice": {**settings.DEFAULTS["voice"], "microphone": ""}}
+        with mock.patch.object(settings, "MAC", True):
+            with mock.patch.object(doctor, "mac_microphones", lambda: []):
+                got = doctor.microphone(conf)
+                self.assertEqual(got["state"], doctor.BAD)
+            with mock.patch.object(doctor, "mac_microphones", lambda: [("uid-1", "MacBook Pro Microphone")]):
+                got = doctor.microphone(conf)
+                self.assertEqual(got["state"], doctor.GOOD)
+                self.assertIn("MacBook Pro Microphone", got["text"])
+                missing_conf = {**conf, "voice": {**conf["voice"], "microphone": "uid-missing"}}
+                self.assertEqual(doctor.microphone(missing_conf)["state"], doctor.BAD)
+                chosen_conf = {**conf, "voice": {**conf["voice"], "microphone": "uid-1"}}
+                self.assertEqual(doctor.microphone(chosen_conf), doctor.item("Microphone", doctor.GOOD, "MacBook Pro Microphone"))
+            with mock.patch.object(doctor, "mac_microphones", lambda: [("uid-1", "Mic A"), ("uid-2", "Mic B")]):
+                got = doctor.microphone(conf)
+                self.assertEqual(got["state"], doctor.GOOD)
+                self.assertIn("2 available", got["text"])
+
+    def test_mac_checks_order_includes_desktop_permissions_and_microphone(self):
+        with (mock.patch.object(settings, "MAC", True),
+              mock.patch.object(doctor, "file", lambda: (settings.DEFAULTS, doctor.item("Settings", doctor.GOOD, "ok"))),
+              mock.patch.object(doctor, "mac_hands", lambda: (doctor.item("Desktop", doctor.GOOD, "ok"), {"accessibility": True, "screen_recording": True})),
+              mock.patch.object(doctor, "tcc_status", lambda _r=None: {"accessibility": True, "screen_recording": True, "microphone": "authorized"}),
+              mock.patch.object(doctor, "mac_microphones", lambda: [("uid-1", "Built-in Mic")]),
+              mock.patch.object(doctor, "ears", lambda _c: doctor.item("Speech", doctor.GOOD, "ok")),
+              mock.patch.object(doctor, "listener", lambda _c: []),
+              mock.patch.object(doctor, "planner", lambda _c: doctor.item("Model", doctor.GOOD, "ok")),
+              mock.patch.object(doctor, "gate", lambda _c: doctor.item("Small model", doctor.GOOD, "ok"))):
+            names = [row["name"] for row in doctor.checks()]
+        self.assertEqual(names, ["Settings", "Desktop", "Permissions", "Microphone", "Speech", "Model", "Small model"])
+
+
 if __name__ == "__main__":
     unittest.main()

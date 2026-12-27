@@ -1,6 +1,7 @@
 """What Softfall needs on this machine, whether it is there, and what to do when it is not."""
 
 import ast
+import ctypes
 import json
 import os
 import platform
@@ -25,18 +26,18 @@ AGENTS = {"claude": ("claude", "Claude Code", "https://claude.com/claude-code"),
 PACKAGES = {
     "debian": ("sudo apt install", {
         "gtk": "python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1", "layer": "gir1.2-gtk4layershell-1.0", "record": "pipewire-bin", "schemas": "libglib2.0-bin", "keyring": "libsecret-tools",
-        "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "x11-utils", "venv": "python3-venv"}),
+        "xss": "libxss1", "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "x11-utils", "venv": "python3-venv"}),
     "fedora": ("sudo dnf install", {
         "gtk": "python3-gobject python3-cairo gtk4 libadwaita", "layer": "gtk4-layer-shell", "record": "pipewire-utils", "schemas": "glib2", "keyring": "libsecret",
-        "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xprop"}),
+        "xss": "libXScrnSaver", "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xprop"}),
     "arch": ("sudo pacman -S", {
         "gtk": "python-gobject python-cairo gtk4 libadwaita", "layer": "gtk4-layer-shell", "record": "pipewire-audio", "schemas": "glib2", "keyring": "libsecret",
-        "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xorg-xprop"}),
+        "xss": "libxss", "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xorg-xprop"}),
     "suse": ("sudo zypper install", {
         "gtk": "python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1", "layer": "typelib-1_0-Gtk4LayerShell-1_0", "record": "pipewire-tools", "schemas": "glib2-tools", "keyring": "libsecret-tools",
-        "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xprop"}),
+        "xss": "libXss1", "xdotool": "xdotool", "wmctrl": "wmctrl", "xprop": "xprop"}),
 }
-NAMES = {"gtk": "PyGObject with GTK 4 and libadwaita", "layer": "gtk4-layer-shell", "record": "pw-record from PipeWire", "keyring": "secret-tool from libsecret"}
+NAMES = {"gtk": "PyGObject with GTK 4 and libadwaita", "layer": "gtk4-layer-shell", "record": "pw-record from PipeWire", "keyring": "secret-tool from libsecret", "xss": "libXss (X11 Screen Saver library)"}
 
 
 def family():
@@ -72,6 +73,7 @@ def missing(packaged=False):
     }
     if kind == "X11" and os.getenv("DISPLAY"):
         need["xdotool"] = not shutil.which("xdotool")
+        need["xss"] = not has_xss()
         if "i3" not in os.getenv("XDG_CURRENT_DESKTOP", "").lower() and not os.getenv("I3SOCK"):
             need |= {t: not shutil.which(t) for t in ("wmctrl", "xprop")}
     return [thing for thing, gone in need.items() if gone]
@@ -107,6 +109,22 @@ def desktop():
     return "GNOME" if "GNOME" in os.getenv("XDG_CURRENT_DESKTOP", "").upper() else "X11" if os.getenv("XDG_SESSION_TYPE") == "x11" or not os.getenv("WAYLAND_DISPLAY") else "Wayland"
 
 
+def has_xss():
+    """Can libXss.so.1 be loaded for X11 takeover and Escape monitoring?"""
+    try:
+        ctypes.CDLL("libXss.so.1")
+        return True
+    except OSError:
+        return False
+
+
+def takeover():
+    """X11 user-takeover and Escape-to-cancel monitoring."""
+    if desktop() != "X11" or not (os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE") == "x11") or has_xss():
+        return []
+    return [item("Takeover", BAD, "X11 takeover detection and Escape-to-cancel are unavailable because libXss is missing.", install("xss"))]
+
+
 def has(*libraries):
     """Can the system's Python load these? Asked in a process of its own."""
     code = "import cairo, gi, sys\ngi.require_foreign('cairo')\nfor x in sys.argv[1:]:\n    gi.require_version(*x.split('='))\n"
@@ -132,7 +150,136 @@ def orb():
     return item("Orb", GOOD, f"It can show on this desktop ({os.getenv('XDG_CURRENT_DESKTOP') or kind}).")
 
 
+def mac_helper():
+    """Computer Use Mac: inside Softfall.app (or SOFTFALL_COMPUTER / PATH)."""
+    env_override = os.getenv("SOFTFALL_COMPUTER")
+    if env_override:
+        return env_override
+    candidates = []
+    if app_bin := os.getenv("SOFTFALL_APP"):
+        candidates.append(Path(app_bin).with_name("computer-use-mac"))
+    candidates.extend([
+        Path.home() / "Applications/Softfall.app/Contents/MacOS/computer-use-mac",
+        Path("/Applications/Softfall.app/Contents/MacOS/computer-use-mac"),
+        Path(__file__).resolve().parents[1] / "mac/build/Softfall.app/Contents/MacOS/computer-use-mac",
+    ])
+    found = next((str(p) for p in candidates if p.exists()), None)
+    return found or shutil.which("computer-use-mac") or ""
+
+
+def mac_hands():
+    """Check that computer-use-mac is present, executable and responds to doctor."""
+    helper = mac_helper()
+    if not helper:
+        return item("Desktop", BAD, "Computer Use Mac is missing. Softfall sees and uses your windows through it.", "softfall setup"), None
+    if not Path(helper).is_file() or not os.access(helper, os.X_OK):
+        return item("Desktop", BAD, f"Computer Use Mac is not executable ({helper}).", "softfall setup"), None
+    code, out = run(helper, "doctor", seconds=15)
+    try:
+        report = json.loads(out)
+    except ValueError:
+        report = None
+    if code != 0 or not isinstance(report, dict):
+        return item("Desktop", BAD, "Computer Use Mac does not start.", "softfall setup"), None
+    ver = report.get("version") or ""
+    suffix = f" {ver}" if ver else ""
+    return item("Desktop", GOOD, f"Computer Use Mac{suffix} is ready."), report
+
+
+def _mac_tcc_accessibility():
+    try:
+        lib = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        lib.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(lib.AXIsProcessTrusted())
+    except (OSError, AttributeError):
+        return None
+
+
+def _mac_tcc_screen_recording():
+    try:
+        lib = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        lib.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        return bool(lib.CGPreflightScreenCaptureAccess())
+    except (OSError, AttributeError):
+        return None
+
+
+def _mac_tcc_microphone():
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        msg = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        cls = objc.objc_getClass(b"AVCaptureDevice")
+        sel = objc.sel_registerName(b"authorizationStatusForMediaType:")
+        media = cf.CFStringCreateWithCString(None, b"soun", 0x08000100)
+        if not cls or not sel or not media:
+            return None
+        try:
+            code = int(msg(cls, sel, media))
+        finally:
+            cf.CFRelease(media)
+        return {0: "not_determined", 1: "restricted", 2: "denied", 3: "authorized"}.get(code)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def tcc_status(report=None):
+    """Current macOS TCC permission status for Accessibility, Screen Recording and Microphone."""
+    report = report if isinstance(report, dict) else {}
+    ax = report.get("accessibility") if isinstance(report.get("accessibility"), bool) else _mac_tcc_accessibility()
+    sr = report.get("screen_recording") if isinstance(report.get("screen_recording"), bool) else _mac_tcc_screen_recording()
+    if isinstance(report.get("microphone"), str):
+        mic = report["microphone"]
+    elif os.getenv("SOFTFALL_APP"):
+        # Only query AVCaptureDevice in-process when running inside Softfall.app; a terminal CLI inspects the terminal's TCC state.
+        mic = _mac_tcc_microphone()
+    else:
+        mic = None
+    return {"accessibility": ax, "screen_recording": sr, "microphone": mic}
+
+
+def mac_permissions(report=None):
+    """Report macOS TCC permission status for Accessibility, Screen Recording and Microphone."""
+    status = tcc_status(report)
+    ax, sr, mic = status["accessibility"], status["screen_recording"], status["microphone"]
+    if ax is None and sr is None and mic is None:
+        return item("Permissions", NOTE, "Could not read macOS permission status.", "Check Privacy & Security in System Settings.")
+    blocked = []
+    if ax is False:
+        blocked.append("Accessibility")
+    if mic in ("denied", "restricted"):
+        blocked.append("Microphone")
+    optional_off = ["Screen Recording"] if sr is False else []
+    unasked = mic == "not_determined"
+    if blocked:
+        missing_names = blocked + optional_off
+        verb = "is" if len(missing_names) == 1 else "are"
+        tail = " Microphone has not been requested yet." if unasked else ""
+        return item("Permissions", BAD, f"{', '.join(missing_names)} {verb} not allowed.{tail}", "Switch Softfall on under Privacy & Security in System Settings.")
+    notes = []
+    if optional_off:
+        notes.append("Screen Recording is off.")
+    if unasked:
+        notes.append("Microphone has not been requested yet.")
+    elif mic is None:
+        notes.append("Microphone permission is checked inside Softfall.app.")
+    if notes:
+        fix = "Switch Softfall on under Privacy & Security in System Settings." if optional_off else "Open Softfall.app to check or allow Microphone access."
+        return item("Permissions", NOTE, " ".join(notes), fix)
+    return item("Permissions", GOOD, "Accessibility, Screen Recording and Microphone are allowed.")
+
+
 def hands():
+    if settings.MAC:
+        return mac_hands()[0]
     helper = settings.helper()
     if not helper:
         return item("Desktop", BAD, "Computer Use Linux is missing. Softfall sees and uses your windows through it.", "softfall setup")
@@ -159,8 +306,71 @@ def hands():
     return item("Desktop", GOOD, "It can see and use your windows.")
 
 
+def mac_microphones():
+    """(uid, name) of every CoreAudio input device on macOS."""
+    try:
+        ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    except OSError:
+        return []
+
+    class _AudioObjectPropertyAddress(ctypes.Structure):
+        _fields_ = [("mSelector", ctypes.c_uint32), ("mScope", ctypes.c_uint32), ("mElement", ctypes.c_uint32)]
+
+    def fourcc(tag):
+        return int.from_bytes(tag.encode("ascii"), "big")
+
+    system_obj = 1
+    scope_global = fourcc("glob")
+    scope_input = fourcc("inpt")
+    elem_main = 0
+    sel_devices = fourcc("dev#")
+    sel_streams = fourcc("stm#")
+    sel_uid = fourcc("uid ")
+    sel_name = fourcc("lnam")
+    utf8 = 0x08000100
+
+    cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+    addr = _AudioObjectPropertyAddress(sel_devices, scope_global, elem_main)
+    size = ctypes.c_uint32(0)
+    if ca.AudioObjectGetPropertyDataSize(system_obj, ctypes.byref(addr), 0, None, ctypes.byref(size)) != 0 or size.value == 0:
+        return []
+    count = size.value // ctypes.sizeof(ctypes.c_uint32)
+    devices = (ctypes.c_uint32 * count)()
+    if ca.AudioObjectGetPropertyData(system_obj, ctypes.byref(addr), 0, None, ctypes.byref(size), devices) != 0:
+        return []
+
+    def cfstr(dev_id, sel):
+        prop = _AudioObjectPropertyAddress(sel, scope_global, elem_main)
+        ref = ctypes.c_void_p()
+        sz = ctypes.c_uint32(ctypes.sizeof(ctypes.c_void_p))
+        if ca.AudioObjectGetPropertyData(dev_id, ctypes.byref(prop), 0, None, ctypes.byref(sz), ctypes.byref(ref)) != 0 or not ref.value:
+            return ""
+        try:
+            buf = ctypes.create_string_buffer(512)
+            return buf.value.decode("utf-8", "replace") if cf.CFStringGetCString(ref, buf, 512, utf8) else ""
+        finally:
+            cf.CFRelease(ref)
+
+    found = []
+    for dev_id in devices:
+        prop = _AudioObjectPropertyAddress(sel_streams, scope_input, elem_main)
+        sz = ctypes.c_uint32(0)
+        if ca.AudioObjectGetPropertyDataSize(dev_id, ctypes.byref(prop), 0, None, ctypes.byref(sz)) == 0 and sz.value > 0:
+            uid = cfstr(dev_id, sel_uid)
+            name = cfstr(dev_id, sel_name)
+            if uid or name:
+                found.append((uid or name, name or uid))
+    return found
+
+
 def microphones():
-    """(name, description) of every microphone PipeWire knows."""
+    """(name, description) of every microphone known to CoreAudio (macOS) or PipeWire (Linux)."""
+    if settings.MAC:
+        return mac_microphones()
     try:
         nodes = json.loads(run("pw-dump", seconds=5)[1] or "[]")
     except ValueError:
@@ -170,6 +380,14 @@ def microphones():
 
 
 def microphone(conf):
+    if settings.MAC:
+        found, mine = microphones(), conf["voice"]["microphone"]
+        if not found:
+            return item("Microphone", BAD, "No microphone is connected.", "Connect one, or check Sound in System Settings.")
+        if mine and mine not in [n for n, _ in found]:
+            return item("Microphone", BAD, "The microphone you chose is not connected.", "Connect it, or choose another under Listening.")
+        default_text = f"The system's own choice ({found[0][1]})." if len(found) == 1 else f"The system's own choice ({len(found)} available)."
+        return item("Microphone", GOOD, next((d for n, d in found if n == mine), default_text))
     if not shutil.which("pw-record"):
         return item("Microphone", BAD, "Recording needs PipeWire's pw-record.", install("record"))
     found, mine = microphones(), conf["voice"]["microphone"]
@@ -315,9 +533,9 @@ def loggedout():
 def checks():
     conf, mine = file()
     if settings.MAC:
-        # The app asks for the microphone and the desktop itself, and shows those under Permissions.
-        return [mine, ears(conf), *listener(conf), planner(conf), gate(conf)]
-    return [mine, orb(), hands(), microphone(conf), ears(conf), *listener(conf), planner(conf), gate(conf)]
+        desk, report = mac_hands()
+        return [mine, desk, mac_permissions(report), microphone(conf), ears(conf), *listener(conf), planner(conf), gate(conf)]
+    return [mine, orb(), hands(), *takeover(), microphone(conf), ears(conf), *listener(conf), planner(conf), gate(conf)]
 
 
 def main():

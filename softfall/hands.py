@@ -3,12 +3,19 @@
 What differs between the desktops is in linux.py, gnome.py and mac.py.
 """
 
+import base64
+import contextlib
+import io
 import re
 import threading
 import time
 
+import intent
 from intent import BROWSER, CMD, LEAVE, LOSES, RISKY, TERMINAL, closes, line_break, norm
 from models import Trouble
+
+PASTE_MIN = 40  # longer non-terminal dictation, multiline text, or non-ASCII/RTL/emoji goes in atomically via clipboard
+PASTE_WAIT = 0.06  # seconds for the target app to consume the clipboard before restoring the original contents
 
 CLICKABLE = {
     "button", "push button", "toggle button", "check box", "link", "menu item", "radio button", "check menu item",
@@ -77,14 +84,42 @@ class View:
         return self.box["x"] + x * self.box["w"] / self.w, self.box["y"] + y * self.box["h"] / self.h
 
 
+_ICON_CLOSE = re.compile(r"[×✕✖✗✘]")
+_ICON_DELETE = re.compile(r"[🗑🚮]")
+_IDE_APP = re.compile(
+    r"visual studio code|vs\s?code|^(?:code|vscodium|codium)(?:\s*-\s*insiders)?$|\bcursor\b|\bzed\b|windsurf|"
+    r"pycharm|intellij|webstorm|clion|goland|rustrover|rubymine|phpstorm|datagrip|rider|android studio|jetbrains",
+    re.IGNORECASE,
+)
+
+
 def label(node):
     """What a control says it does. One without a name goes by its text, as a list item often does. What stands in a field is no name."""
-    text = (node.get("text") or {}).get("content") if node.get("role") in CLICKABLE and "editable" not in node.get("states", []) else ""
-    said = next((t for t in (node.get("name"), (text or "").strip()[:200]) if re.search(r"\w", t or "")), "")  # an icon says nothing
+    role = (node.get("role") or "").lower()
+    is_editable = "editable" in node.get("states", []) or role in EDITABLE
+    text = (node.get("text") or {}).get("content") if not is_editable else ""
+    raw_name = (node.get("name") or "").strip()
+    said = next((t for t in (raw_name, (text or "").strip()[:200]) if re.search(r"\w", t or "")), "")
+    if not said and not is_editable and raw_name:
+        if _ICON_DELETE.search(raw_name):
+            return "Delete"
+        if _ICON_CLOSE.search(raw_name):
+            return "Close"
     # A row with more words than a button has shows a message or a file. Clicking it opens that, whatever it is about.
-    # Only one that begins with a risky order may be a choice in a menu: "Delete conversation with Dana for everyone".
-    row = node.get("role") in ("list item", "tree item", "table cell") and len(said.split()) > 4
-    return "" if row and not (LOSES.match(said) or RISKY.match(said)) else said
+    # Only one that contains a risky order counts for safety classification: "Permanently delete this repository and data".
+    row = role in ("list item", "tree item", "table cell") and len(said.split()) > 4
+    if row:
+        clean = re.sub(r"\s+", " ", said).strip()
+        hit = LOSES.search(clean) or RISKY.search(clean)
+        if not hit:
+            for word in (*intent.ask_words, *intent.hold_words):
+                if word and (m := re.search(rf"\b{re.escape(word)}\b", clean, re.IGNORECASE)):
+                    hit = m
+                    break
+        if not hit:
+            return ""
+        return clean[:80] if hit.end() <= 80 else clean[hit.start() : hit.start() + 80]
+    return said
 
 
 class Look:
@@ -146,6 +181,118 @@ def web(address):
     return address if re.match(r"https?://", address) else "https://" + address
 
 
+def should_paste(text, app="", node=None):
+    """True when text should be inserted atomically via clipboard instead of keystrokes."""
+    if not text:
+        return False
+    app_str = app or ""
+    if TERMINAL.search(app_str):
+        return False
+    if node:
+        role = (node.get("role") or "").lower()
+        name = (node.get("name") or "").strip()
+        if role == "terminal" or TERMINAL.search(name):
+            return False
+    elif _IDE_APP.search(app_str):
+        # When node is unknown (e.g. look.stale) in an IDE, caret may be in an integrated terminal.
+        return False
+    return len(text) > PASTE_MIN or "\n" in text or not text.isascii()
+
+
+def _box_from(node, look, place=None):
+    box = None
+    if callable(place):
+        with contextlib.suppress(Exception):
+            box = place(node, look)
+    if not box:
+        raw = node.get("bounds") or node.get("at")
+        if isinstance(raw, dict):
+            w, h = raw.get("width", raw.get("w")), raw.get("height", raw.get("h"))
+            if raw.get("x") is not None and raw.get("y") is not None and w and h and w > 0 and h > 0:
+                box = {"x": float(raw["x"]), "y": float(raw["y"]), "w": float(w), "h": float(h)}
+    return box
+
+
+def som_marks(look, place=None, max_marks=48):
+    """Build compact (tag, x, y, w, h) Set-of-Marks boxes in image pixel coordinates."""
+    pic = getattr(look, "picture", None)
+    if not pic or not getattr(pic, "w", 0) or not getattr(pic, "h", 0):
+        return []
+    win_box = getattr(pic, "box", None) or {}
+    bw, bh = float(win_box.get("w") or 0), float(win_box.get("h") or 0)
+    if bw <= 0 or bh <= 0:
+        return []
+    bx, by = float(win_box.get("x") or 0), float(win_box.get("y") or 0)
+    sx, sy = pic.w / bw, pic.h / bh
+    marks = []
+    for node in getattr(look, "nodes", None) or ():
+        if len(marks) >= max_marks:
+            break
+        role = (node.get("role") or "").lower()
+        states = node.get("states") or ()
+        if not (Look.clickable(node) or role in EDITABLE or "editable" in states):
+            continue
+        box = _box_from(node, look, place)
+        if not box:
+            continue
+        ix = (box["x"] - bx) * sx
+        iy = (box["y"] - by) * sy
+        iw = box["w"] * sx
+        ih = box["h"] * sy
+        if iw < 4 or ih < 4 or ix + iw <= 0 or iy + ih <= 0 or ix >= pic.w or iy >= pic.h:
+            continue
+        ix0, iy0 = max(0.0, ix), max(0.0, iy)
+        ix1, iy1 = min(float(pic.w), ix + iw), min(float(pic.h), iy + ih)
+        if ix1 - ix0 < 4 or iy1 - iy0 < 4:
+            continue
+        tag = str(node.get("index", len(marks)))
+        marks.append((tag, ix0, iy0, ix1 - ix0, iy1 - iy0))
+    # Sparse/canvas windows get lightweight 3x3 coordinate anchors so vision clicks have spatial landmarks.
+    if len(marks) < 4:
+        cols, rows = 3, 3
+        for r in range(rows):
+            for c in range(cols):
+                gx = (c + 0.5) * pic.w / cols
+                gy = (r + 0.5) * pic.h / rows
+                marks.append((f"G{r * cols + c + 1}", gx, gy, 0.0, 0.0))
+    return marks
+
+
+def annotate_image(data, marks):
+    """Draw compact numbered Set-of-Marks badges onto JPEG/PNG image data using Pillow if installed."""
+    if not data or not marks:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    is_str = isinstance(data, str)
+    raw = base64.b64decode(data) if is_str else bytes(data)
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception:
+        return None
+    draw = ImageDraw.Draw(img)
+    placed = []
+    for tag, x, y, w, h in marks:
+        if w > 0 and h > 0:
+            draw.rectangle([x, y, x + w, y + h], outline=(37, 99, 235), width=2)
+        tw = max(14, len(tag) * 7 + 8)
+        th = 16
+        lx = max(0, min(img.width - tw - 1, int(x)))
+        ly = max(0, min(img.height - th - 1, int(y)))
+        for px, py, pw, ph in placed:
+            if abs(lx - px) < max(tw, pw) and abs(ly - py) < max(th, ph):
+                ly = min(img.height - th - 1, py + ph + 2)
+        placed.append((lx, ly, tw, th))
+        draw.rectangle([lx, ly, lx + tw, ly + th], fill=(17, 24, 39), outline=(255, 255, 255), width=1)
+        draw.text((lx + 4, ly + 2), tag, fill=(255, 255, 255))
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=82)
+    encoded = out.getvalue()
+    return base64.b64encode(encoded).decode() if is_str else encoded
+
+
 class Hands:
     """The part every desktop shares. A desktop adds installed, read, picture, place, press, focus, insert and url."""
 
@@ -155,6 +302,7 @@ class Hands:
     into = None  # the window that a text belongs to, while it is typed
     there = ""  # what of that text is typed already, as far as it is known
     begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
+    clipboard_enabled = None  # override for tests; subclasses auto-detect when None
 
     def __init__(self, shell, alive):
         self.shell, self.alive = shell, alive  # alive() raises Stopped once the task is cancelled
@@ -248,6 +396,46 @@ class Hands:
             time.sleep(min(left, 0.03))
         self.alive()
 
+    def _desk_sig(self):
+        desk = getattr(self, "desk", None) or {}
+        focus = desk.get("focus") or {}
+        return (focus.get("id"), focus.get("title"), len(desk.get("windows") or ()))
+
+    def settle_after(self, before, max_wait=0.15, min_wait=0.05):
+        """Wait briefly for a click/focus change, cutting short once the desktop state already updated."""
+        end = time.monotonic() + max_wait
+        changed = getattr(self, "changed", None)
+        tick = getattr(self, "tick", None)
+        while (left := end - time.monotonic()) > 0:
+            self.alive()
+            if tick:
+                tick()
+            if self._desk_sig() != before:
+                self.pause(min(min_wait, left))
+                return
+            step = min(left, 0.03)
+            if changed is not None:
+                with changed:
+                    if self._desk_sig() != before:
+                        continue
+                    changed.wait(step)
+            else:
+                time.sleep(step)
+        self.alive()
+
+    def annotate(self, look):
+        """Overlay lightweight Set-of-Marks numbered badges onto look.picture when Pillow is available."""
+        pic = getattr(look, "picture", None)
+        if not pic or not getattr(pic, "data", None):
+            return None
+        marks = som_marks(look, getattr(self, "place", None))
+        if not marks:
+            return None
+        annotated = annotate_image(pic.data, marks)
+        if not annotated:
+            return None
+        return View(annotated, pic.w, pic.h, dict(pic.box))
+
     # ---- doing
 
     def open(self, app):
@@ -260,7 +448,7 @@ class Hands:
             while time.monotonic() < end:
                 self.alive()
                 focus = self.desk["focus"]
-                if focus and focus["title"] and (focus["id"] not in before or not was or focus["id"] != was["id"]):
+                if focus and (focus.get("title") or self.desk_app(focus) == app) and (focus["id"] not in before or not was or focus["id"] != was["id"]):
                     return
                 if focus and was and focus["id"] == was["id"] and self.desk_app(focus) == app:
                     return
@@ -315,8 +503,9 @@ class Hands:
 
     def tap(self, x, y, times=1, button="left"):
         """A real click. The app needs a moment to move its focus, or the next words land where it was before."""
+        was = self._desk_sig()
         self.send("click", x=x, y=y, times=times, button=button)
-        self.pause(0.3)
+        self.settle_after(was, max_wait=0.15, min_wait=0.05)
 
     def drag(self, look, start, end):
         """From one place to another. Each is a control, or a place in the picture."""
@@ -366,18 +555,63 @@ class Hands:
         else:
             raise Elsewhere
 
+    def can_paste(self):
+        return bool(self.clipboard_enabled)
+
+    def paste_keys(self):
+        return (CMD, "v")
+
+    def clipboard_save(self):
+        return None
+
+    def clipboard_set(self, text):
+        return False
+
+    def clipboard_restore(self, saved):
+        pass
+
+    def paste(self, text):
+        """Insert text via Cmd/Ctrl+V while saving and unconditionally restoring the original clipboard."""
+        saved = self.clipboard_save()
+        if saved is None:
+            return False
+        dirty = False
+        try:
+            dirty = True
+            if not self.clipboard_set(text):
+                dirty = False
+                return False
+            self.alive()
+            self.stay()
+            if self.send("secret"):
+                raise Trouble("I don’t type passwords.")
+            self.begun = True
+            self.send("key", keys=list(self.paste_keys()))
+            self.pause(PASTE_WAIT)
+            return True
+        finally:
+            if dirty:
+                with contextlib.suppress(Exception):
+                    self.clipboard_restore(saved)
+
     def write(self, text, look, node, replace):
         node = node or look.field(text)
         self.caret = not node
+        if node and ("password" in (node.get("role") or "").lower() or SECRET.search(node.get("name") or "")):
+            raise Trouble("I don’t type passwords.")
         if node:
             at = self.glide(node, look, wait=0.05)
             if "focused" not in node.get("states", []):
                 self.focus(node, look, at)
+                if getattr(self, "look_now", None) is not None:
+                    self.look_now.stale = True
+                look.stale = True
         # GTK 4 calls a password field a plain text box, but it tells the input method what it is.
-        if (node and "password" in (node.get("role") or "")) or self.send("secret"):
+        if self.send("secret"):
             raise Trouble("I don’t type passwords.")
         self.alive()
         self.stay()
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         self.note(f"Typing {text}", short="Typing")
         if replace:
             self.key((CMD, "a"))
@@ -385,8 +619,19 @@ class Hands:
         elif node and self.insert(node, look, text):
             self.there = text
             return
-        keys = line_break((self.desk["focus"] or {}).get("app") or "")
-        lines = text.rstrip("\n").split("\n")
+        app = (self.desk["focus"] or {}).get("app") or (look.win or {}).get("app") or ""
+        body = text.rstrip("\n")
+        if replace and not body:
+            self.stay()
+            self.key(("BackSpace",))
+            self.there = ""
+            return
+        if body and self.can_paste() and should_paste(body, app, node):
+            if self.paste(body):
+                self.there = body
+                return
+        keys = line_break(app)
+        lines = body.split("\n")
         for i, line in enumerate(lines):
             if i:
                 self.stay()
@@ -395,7 +640,6 @@ class Hands:
             if line:
                 self.stay()
                 self.send("type", text=line)
-                self.pause(0.012 * len(line) / 8 + 0.05)
             self.there = "\n".join(lines[: i + 1])
 
     def insert(self, node, look, text):
@@ -409,11 +653,20 @@ class Hands:
         if CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or ""):
             # Words that follow are for the new window, and the old one would get the first of them.
             end = time.monotonic() + 0.7
+            changed = getattr(self, "changed", None)
             while [(self.desk["focus"] or was).get(k) for k in ("id", "title")] == [was.get(k) for k in ("id", "title")]:
                 if time.monotonic() > end:
                     return
-                self.pause(0.03)
-            self.pause(0.15)  # it takes keys a moment after it is drawn
+                if changed is not None:
+                    self.alive()
+                    self.tick()
+                    with changed:
+                        if [(self.desk["focus"] or was).get(k) for k in ("id", "title")] != [was.get(k) for k in ("id", "title")]:
+                            break
+                        changed.wait(0.03)
+                else:
+                    self.pause(0.03)
+            self.pause(0.08)  # it takes keys a moment after it is drawn
 
     def scroll(self, way, amount=0.5, over=None, look=None):
         win = self.desk["focus"]

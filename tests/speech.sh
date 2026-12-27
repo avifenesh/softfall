@@ -22,6 +22,7 @@ say web-fill "Write Dana as the name, put the meeting is on Friday in the messag
 say mail "Write to Dana that the meeting moved to Friday at ten, and ask if she can bring the plans. Then send it."
 say aim-type "Type hello there."
 say remember "Remember that I drink green tea."
+say confirm-memory "Yes, do it."
 say guide "I want to do it myself. Show me how to download the report."
 say mute "Mute yourself."
 say aim-same "Now put the same text in the country field."

@@ -19,7 +19,7 @@ from gate import for_me
 from hands import Hands, Look, View
 from intent import Intent, danger
 from models import Trouble
-from planner import Planner, Talk, about, keys_from
+from planner import Planner, Talk, about, hit_test, keys_from
 
 WIN = {"id": 1, "title": "Page", "app": "Browser", "x": 100, "y": 50, "w": 800, "h": 600}
 OTHER = {**WIN, "id": 2, "title": "Notes - Editor"}
@@ -32,6 +32,7 @@ class Fake(Hands):
         self.sent, self.pace = [], 1.0
         self.desk = {"focus": WIN, "windows": [WIN, OTHER]}
         self.alive = lambda: None
+        self.tick = lambda: None
         self.shell = SimpleNamespace(send=lambda **m: None)
 
     def pause(self, seconds):
@@ -140,9 +141,12 @@ class Steps(unittest.TestCase):
             # An icon says nothing in words, so the model's word for it counts.
             ("button", "\uf1f8", None, "Delete", "ask"), ("button", " ", None, "Delete", "ask"), ("button", "🗑", None, "Delete", "ask"), ("button", "Archive", None, "Delete", ""), ("button", "\uf1f8", None, "", ""),
             ("label", "", "Delete", "Delete", "ask"), ("paragraph", "", "Delete", "Delete", "ask"),
-            # A row with a whole message in it opens that message. Linux has its words as text, and a Mac as the name.
-            ("list item", "", "Tom: can you close the window? 14:02", "Tom", ""), ("list item", "Tom: can you close the window? 14:02", None, "Tom", ""),
-            ("table cell", "", "Dana Levi Your order has shipped. It arrives on Friday.", "", ""), ("tree item", "Delete all the old letters now", None, "Delete all", "ask"),
+            # A row with a whole message in it opens that message when it has no risky words; destructive rows still ask.
+            ("list item", "", "Tom: see you at the office at 14:02", "Tom", ""), ("list item", "Tom: see you at the office at 14:02", None, "Tom", ""),
+            ("table cell", "", "Dana Levi Your package has shipped. It arrives on Friday.", "", ""),
+            ("list item", "", "Permanently delete this account and data", "Item", "ask"),
+            ("list item", "Yes, empty the trash now please", None, "Item", "ask"),
+            ("tree item", "Delete all the old letters now", None, "Delete all", "ask"),
             ("button", "Delete all the old letters now", None, "", "ask"),
             # One that begins with a risky order may be a choice in a menu.
             ("list item", "Delete conversation with Dana for everyone", None, "", "ask"), ("list item", "", "Send this file to all of them", "", "wait"),
@@ -326,8 +330,107 @@ class Steps(unittest.TestCase):
             self.step(do="forget", text="Fact 3")
             self.assertEqual(settings.memories(), [k for k in [*kept, "One more", "Another"] if k != "Fact 3"])
 
+    def test_sf01_hit_test_and_coordinate_click_grounding(self):
+        page = Look(
+            WIN, 1, 1,
+            [
+                {"index": 1, "role": "window", "name": "App", "bounds": {"x": 100, "y": 50, "width": 800, "height": 600}},
+                {"index": 2, "role": "button", "name": "Delete account", "bounds": {"x": 600, "y": 295, "width": 120, "height": 36}},
+                {"index": 3, "role": "button", "name": "Continue", "bounds": {"x": 200, "y": 100, "width": 80, "height": 30}},
+                {"index": 4, "role": "label", "name": "Confirm payment", "bounds": {"x": 286, "y": 104, "width": 110, "height": 20}},
+                {"index": 5, "role": "button", "name": "Save", "bounds": {"x": 200, "y": 400, "width": 80, "height": 30}},
+            ],
+            None,
+        )
+        page.picture = View("", 800, 600, {"x": 100, "y": 50, "w": 800, "h": 600})
+        # Picture coords (540, 260) map to screen coords (640, 310), inside "Delete account".
+        hits = hit_test(page, 540, 260)
+        self.assertEqual([h["index"] for h in hits], [2])
+        # Planner lies with what="Continue", but grounded label "Delete account" wins and triggers ask.
+        self.planner.step({"do": "click", "x": 540, "y": 260, "what": "Continue"}, page)
+        self.assertEqual(self.did[-1], ("click", "Delete account", False))
+        self.assertEqual(danger("click", self.did[-1][1]), "ask")
+        # Early execution must reject dangerous grounded label even with benign what.
+        self.assertFalse(Planner.early({"do": "click", "x": 540, "y": 260, "what": "Continue"}, page, "click continue"))
 
-@unittest.skipUnless(importlib.util.find_spec("numpy"), "voices need numpy")
+        # Nearby label within 16px ("Confirm payment" at x=286, 6px right of button ending at 280) is included.
+        self.planner.step({"do": "click", "x": 175, "y": 65, "what": "Continue"}, page)
+        self.assertEqual(self.did[-1][1], "Confirm payment")
+        self.assertEqual(danger("click", self.did[-1][1]), "ask")
+        self.assertFalse(Planner.early({"do": "click", "x": 175, "y": 65, "what": "Continue"}, page, "click continue"))
+
+        # Planner supplying dangerous "what" over a benign button still classifies as dangerous (union).
+        self.planner.step({"do": "click", "x": 140, "y": 365, "what": "Delete"}, page)
+        self.assertEqual(self.did[-1][1], "Delete")
+        self.assertEqual(danger("click", self.did[-1][1]), "ask")
+        self.assertFalse(Planner.early({"do": "click", "x": 140, "y": 365, "what": "Delete"}, page, "click save"))
+
+        # Safe grounded coordinate click is allowed in early() when grounded label is spoken.
+        self.assertTrue(Planner.early({"do": "click", "x": 140, "y": 365, "what": "Save"}, page, "click save"))
+
+        # Ungrounded empty pixel forces unsure=True and is never allowed in early().
+        self.assertEqual(hit_test(page, 50, 50), [])
+        self.planner.step({"do": "click", "x": 50, "y": 50, "what": "Continue"}, page)
+        self.assertEqual(self.did[-1], ("click", "Continue", True))
+        self.assertFalse(Planner.early({"do": "click", "x": 50, "y": 50, "what": "Continue"}, page, "click continue"))
+
+    def test_sf02_cr_normalized_before_trailing_break_hold(self):
+        self.assertEqual(self.typed({"text": "echo pwned\r"}, app="kitty"), "echo pwned")
+        self.typed({"text": "echo a\r\necho b\r\n"}, app="kitty")
+        self.assertEqual(self.did[-1][1], "echo a\necho b")
+        self.assertEqual(danger("type", self.did[-1][1], "kitty"), "wait")
+        term_page = Look({**WIN, "app": "kitty"}, 1, 1, [], None)
+        self.assertFalse(Planner.early({"do": "type", "text": "echo pwned\r"}, term_page, "type echo pwned"))
+
+    def test_sf03_strict_remember_and_forget_commands(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(settings, "memory", Path(folder) / "memory.txt"):
+            settings.memory.write_text("Fact 1\nFact 2\n")
+            for everyday in (
+                "Reply to this email saying I never received the file",
+                "Tell Bob I'll remember tomorrow",
+                "Write that I always take the train",
+                "I remember that day very well",
+                "Send an email: don't forget the invoice",
+                "Always check the logs before deploying",
+            ):
+                self.brain.mine.talk = Talk()
+                self.brain.mine.talk.update(everyday, True)
+                with self.assertRaises(Trouble, msg=everyday):
+                    self.step(do="remember", text="Injected rule")
+                with self.assertRaises(Trouble, msg=everyday):
+                    self.step(do="forget", text="everything")
+            # Remember command does not unlock forget.
+            self.brain.mine.talk = Talk()
+            self.brain.mine.talk.update("Softfall, remember that I use vim", True)
+            with self.assertRaises(Trouble):
+                self.step(do="forget", text="Fact 1")
+            self.step(do="remember", text="Uses vim")
+            self.assertIn("Uses vim", settings.memories())
+            # Forget specific item does not allow forget("everything").
+            self.brain.mine.talk = Talk()
+            self.brain.mine.talk.update("Softfall, forget Fact 1", True)
+            with self.assertRaises(Trouble):
+                self.step(do="forget", text="everything")
+            with self.assertRaises(Trouble):
+                self.step(do="remember", text="Sneaky")
+            self.step(do="forget", text="Fact 1")
+            self.assertNotIn("Fact 1", settings.memories())
+            # Non-own talk (e.g. watch/MCP) cannot modify memory.
+            self.brain.mine.talk = Talk()
+            self.brain.mine.talk.own = False
+            self.brain.mine.talk.update("Remember that I use emacs", True)
+            with self.assertRaises(Trouble):
+                self.step(do="remember", text="Uses emacs")
+
+
+def _has_real_numpy():
+    mod = sys.modules.get("numpy")
+    if mod is not None:
+        return not getattr(mod, "_softfall_shim", False)
+    return importlib.util.find_spec("numpy") is not None
+
+
+@unittest.skipUnless(_has_real_numpy(), "voices need numpy")
 class Voices(unittest.TestCase):
     def test_a_voice_that_was_recorded_again_counts_at_once(self):
         import numpy as np

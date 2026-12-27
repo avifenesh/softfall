@@ -127,6 +127,25 @@ def voice():
     call(python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:", *VOICE, what=no)
 
 
+def apple_speech_available(app=None):
+    """True on macOS 26+ Apple silicon when Softfall --speech reports SpeechAnalyzer is ready."""
+    if not settings.MAC or platform.machine() != "arm64":
+        return False
+    try:
+        major = int(platform.mac_ver()[0].split(".")[0])
+    except (ValueError, IndexError):
+        return False
+    if major < 26:
+        return False
+    binary = Path(app) if app else Path.home() / "Applications/Softfall.app/Contents/MacOS/Softfall"
+    if not binary.exists():
+        return False
+    try:
+        return subprocess.run([str(binary), "--speech", "--check"], check=False, capture_output=True, timeout=3.0).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def speech_models():
     say("Speech models")
     for name, size, sha, url in (() if settings.speech() else MODELS) + SMALL:
@@ -257,8 +276,8 @@ def signer(app):
 def mac_app():
     say(f"Softfall.app {settings.VERSION}")
     name, app = "Softfall-mac-arm64.zip", Path.home() / "Applications/Softfall.app"
-    if platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 15:
-        raise Stop("Softfall needs a Mac with Apple silicon and macOS 15 or later.")
+    if platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 14:
+        raise Stop("Softfall needs a Mac with Apple silicon and macOS 14 or later.")
     info = app / "Contents/Info.plist"
     if info.exists() and plistlib.loads(info.read_bytes()).get("CFBundleShortVersionString") == settings.VERSION:
         return app  # a new copy would lose the permissions for nothing

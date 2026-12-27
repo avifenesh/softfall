@@ -217,7 +217,7 @@ class Streaming(unittest.TestCase):
         for app in ("kitty", "Konsole", "foot", "XTerm", "UXTerm", "urxvt", "st-256color", "Terminator", "Tilix", "Yakuake", "Black Box", "Hyper", "Tabby", "Rio",
                     "Terminology", "cool-retro-term", "Guake Terminal", "Foot Client", "LXTerminal", "Wave", "cmux", "iTerm2", "WezTerm", "GNOME Console", "Warp",
                     "Терминал", "Термінал", "Terminál", "Terminale", "Pääte", "Τερματικό", "המסוף", "Consola", "Konzole", "Консоль"):
-            self.assertEqual(treated(app), ("wait", "ask", "wait", ("Control_L", "j")), app)
+            self.assertEqual(treated(app), ("wait", "ask", "wait", ("Shift_L", "Return")), app)
 
         for app in ("kitty", "Konsole", "Terminal"):
             for on_mac, need in ((False, ""), (True, "ask")):  # Copy on Linux, where a Mac has Command+C
@@ -282,7 +282,7 @@ class Streaming(unittest.TestCase):
                 self.assertTrue(acts or rest, text)
 
     def test_a_line_break_does_not_send(self):
-        for app, keys in (("Slack", ("Shift_L", "Return")), ("Google Chrome", ("Shift_L", "Return")), ("kitty", ("Control_L", "j")), ("Terminal", ("Control_L", "j")), ("TextEdit", ("Return",)), ("Code", ("Return",))):
+        for app, keys in (("Slack", ("Shift_L", "Return")), ("Google Chrome", ("Shift_L", "Return")), ("kitty", ("Shift_L", "Return")), ("Terminal", ("Shift_L", "Return")), ("TextEdit", ("Return",)), ("Code", ("Return",))):
             self.assertEqual(line_break(app), keys, app)
 
     def test_a_yes_is_the_whole_sentence(self):
@@ -335,6 +335,304 @@ class Streaming(unittest.TestCase):
     def test_keys(self):
         self.assertEqual(stream("press control s")[0][0][1].keys, ("Control_L", "s"))
         self.assertEqual(stream("hit enter")[0][0][1].keys, ("Return",))
+
+    def test_sf02_terminal_ctrl_m_ctrl_j_kp_enter_and_cr(self):
+        for app in ("kitty", "Terminal", "Ghostty", "iTerm2"):
+            for keys in ("Control_L+m", "Control_L+j", "ctrl+m", "ctrl+j", "KP_Enter", "kp_enter"):
+                self.assertEqual(danger("key", keys, app), "wait", (app, keys))
+            for text in ("echo pwned\r", "echo a\recho b", "echo a\r\necho b", "echo pwned\n"):
+                self.assertEqual(danger("type", text, app), "wait", (app, text))
+            self.assertNotEqual(line_break(app), ("Control_L", "j"), app)
+        for app in ("TextEdit", "Editor"):
+            for keys in ("Control_L+m", "Control_L+j"):
+                self.assertEqual(danger("key", keys, app), "", (app, keys))
+
+    def test_sf07_tail_asr_revision_hyphen_and_single_verb(self):
+        # 1) ASR adds an article in the final transcript.
+        it = Intent()
+        w = World(apps={"calculator": "calc.desktop", "vs code": "vscode.desktop", "firefox": "ff.desktop"})
+        self.assertEqual(it.feed("open calculator", False, w), ([], ""))
+        self.assertEqual(it.feed("open calculator", False, w), ([Act("open", "calc.desktop")], ""))
+        self.assertEqual(it.feed("open the calculator and work out 12 times 5", True, w), ([], "work out 12 times 5"))
+
+        # 1b) ASR revises a filler token with >=0.75 overlap.
+        it = Intent()
+        it.feed("please open the calculator", False, w)
+        it.feed("please open the calculator", False, w)
+        self.assertEqual(it.feed("okay open the calculator and work out 12 times 5", True, w), ([], "work out 12 times 5"))
+
+        # 1c) Unrelated prefix (<0.75 overlap) does not match in tail().
+        it = Intent()
+        it.feed("open calculator", False, w)
+        it.feed("open calculator", False, w)
+        self.assertEqual(it.feed("open calendar and list friday", True, w), ([], ""))
+
+        # 2) Hyphenated app name splits differently under norm() vs str.split().
+        it = Intent()
+        it.feed("open VS-Code", False, w)
+        self.assertEqual(it.feed("open VS-Code", False, w), ([Act("open", "vscode.desktop")], ""))
+        self.assertEqual(it.feed("open VS-Code and find the bug", True, w), ([], "find the bug"))
+
+        # 3) Single-word valid verb follow-up is preserved.
+        it = Intent()
+        it.feed("open Firefox", False, w)
+        self.assertEqual(it.feed("open Firefox", False, w), ([Act("open", "ff.desktop")], ""))
+        self.assertEqual(it.feed("open Firefox and reload", True, w), ([], "reload"))
+
+        # 3b) Single non-verb word is not emitted as a follow-up.
+        it = Intent()
+        it.feed("open Firefox", False, w)
+        it.feed("open Firefox", False, w)
+        self.assertEqual(it.feed("open Firefox and then", True, w), ([], ""))
+
+
+class Multilingual26Parity(unittest.TestCase):
+    def test_yes_and_agrees_across_26_languages(self):
+        yes_cases = {
+            "English": ("Yes.", "Yes, please.", "Confirm", "Go ahead"),
+            "Hebrew": ("כן.", "כן, בבקשה.", "מאשר", "תעשה את זה"),
+            "Spanish": ("Sí.", "Sí, por favor.", "Confirmar", "Hazlo"),
+            "French": ("Oui.", "Oui, s'il te plaît.", "Confirme", "Vas-y"),
+            "German": ("Ja.", "Ja, bitte.", "Bestätigen", "Mach es"),
+            "Portuguese": ("Sim.", "Sim, por favor.", "Confirmo", "Faz isso"),
+            "Italian": ("Sì.", "Sì, per favore.", "Conferma", "Fallo"),
+            "Dutch": ("Ja, alsjeblieft.", "Bevestig", "Doe het"),
+            "Russian": ("Да.", "Да, пожалуйста.", "Подтверждаю", "Сделай это"),
+            "Arabic": ("نعم.", "نعم من فضلك", "تأكيد", "موافق"),
+            "Chinese": ("是的。", "好的", "确认", "同意"),
+            "Japanese": ("はい。", "はい、お願いします", "確認", "実行して"),
+            "Korean": ("네.", "예", "확인", "진행해줘"),
+            "Polish": ("Tak.", "Tak, proszę.", "Potwierdzam", "Zrób to"),
+            "Turkish": ("Evet.", "Evet, lütfen.", "Onayla", "Devam et"),
+            "Ukrainian": ("Так.", "Так, будь ласка.", "Підтверджую", "Зроби це"),
+            "Hindi": ("हाँ।", "जी हाँ", "पुष्टि करें", "कर दो"),
+            "Swedish": ("Ja, tack.", "Bekräfta", "Gör det"),
+            "Norwegian": ("Ja, takk.", "Bekreft", "Gjør det"),
+            "Danish": ("Ja, tak.", "Bekræft", "Gør det"),
+            "Finnish": ("Kyllä.", "Kyllä, kiitos.", "Vahvista", "Tee se"),
+            "Czech": ("Ano.", "Ano, prosím.", "Potvrdit", "Udělej to"),
+            "Greek": ("Ναι.", "Ναι, παρακαλώ.", "Επιβεβαίωση", "Κάνε το"),
+            "Romanian": ("Da.", "Da, te rog.", "Confirm", "Fă-o"),
+            "Hungarian": ("Igen.", "Igen, kérlek.", "Megerősítem", "Csináld"),
+            "Vietnamese": ("Có.", "Vâng", "Đồng ý", "Xác nhận"),
+        }
+        self.assertEqual(len(yes_cases), 26)
+        for lang, phrases in yes_cases.items():
+            for phrase in phrases:
+                self.assertTrue(intent.agrees(phrase), (lang, phrase))
+
+        # Long conversational sentences or negative replies must never match agrees().
+        for non_yes in (
+            "כן אמרתי לו שנגיע בשש",
+            "Ja ich habe ihm gestern gesagt",
+            "Oui je lui ai dit hier",
+            "Sí le dije ayer que venimos",
+            "Да я сказал ему вчера",
+            "نعم قلت له أمس",
+            "はい昨日行きました",
+            "לא",
+            "Nein",
+            "Non",
+            "Нет",
+            "いいえ",
+            "नहीं",
+        ):
+            self.assertFalse(intent.agrees(non_yes), non_yes)
+
+    def test_stop_and_now_across_26_languages(self):
+        immediate = {
+            "English": "Stop.",
+            "Hebrew": "תעצור!",
+            "Spanish": "Detente.",
+            "French": "Arrête.",
+            "German": "Stopp.",
+            "Portuguese": "Parar.",
+            "Italian": "Fermati.",
+            "Dutch": "Annuleer.",
+            "Russian": "Отмена.",
+            "Arabic": "توقف.",
+            "Chinese": "停止。",
+            "Japanese": "止めて。",
+            "Korean": "멈춰.",
+            "Polish": "Anuluj.",
+            "Turkish": "Dur.",
+            "Ukrainian": "Скасуй.",
+            "Hindi": "रुको।",
+            "Swedish": "Avbryt.",
+            "Norwegian": "Avbryt.",
+            "Danish": "Annuller.",
+            "Finnish": "Lopeta.",
+            "Czech": "Zastav.",
+            "Greek": "Σταμάτα.",
+            "Romanian": "Oprește.",
+            "Hungarian": "Állj.",
+            "Vietnamese": "Dừng lại.",
+        }
+        self.assertEqual(len(immediate), 26)
+        for lang, phrase in immediate.items():
+            cleaned = intent.bare(phrase)
+            self.assertIn(cleaned, intent.NOW, (lang, phrase, cleaned))
+            self.assertIn(cleaned, intent.STOP, (lang, phrase, cleaned))
+            acts, rest = Intent().feed(phrase, True, World({}))
+            self.assertEqual(([a.kind for a in acts], rest), (["stop"], ""), (lang, phrase))
+
+        # Wrapped with wake word / polite words still stops.
+        for wrapped in ("סופטפול, תעצור בבקשה", "BitTe Stopp", "Пожалуйста, отмена", "ソフトフォール、止めて"):
+            acts, _ = Intent().feed(wrapped, True, World({}))
+            self.assertEqual([a.kind for a in acts], ["stop"], wrapped)
+
+        # Wait/no/pause words are in STOP (when final) but NOT in NOW (mid-sentence).
+        for hold_only in ("no", "wait", "pause", "לא", "חכה", "nein", "warte", "non", "attends", "нет", "подожди", "لا", "انتظر", "いいえ", "待って", "नहीं"):
+            self.assertIn(hold_only, intent.STOP, hold_only)
+            self.assertNotIn(hold_only, intent.NOW, hold_only)
+
+        # Longer sentences containing a stop word are not stop commands.
+        for non_stop in ("עצור את הטיימר בשעון", "Arrête la musique dans Spotify", "Отмена встречи с Аней"):
+            acts, _ = Intent().feed(non_stop, True, World({}))
+            self.assertEqual(acts, [], non_stop)
+
+    def test_close_tab_and_danger_across_26_languages(self):
+        tab_cases = {
+            "English": ("Close tab", "close the tab"),
+            "Hebrew": ("סגור כרטיסייה", "סגור את הכרטיסייה"),
+            "Spanish": ("Cerrar pestaña", "cierra la pestaña"),
+            "French": ("Fermer l'onglet", "ferme l'onglet"),
+            "German": ("Tab schließen", "schließ den Tab"),
+            "Portuguese": ("Fechar aba", "fecha a aba"),
+            "Italian": ("Chiudi scheda", "chiudi la scheda"),
+            "Dutch": ("Tabblad sluiten", "sluit het tabblad"),
+            "Russian": ("Закрыть вкладку", "закрой вкладку"),
+            "Arabic": ("إغلاق التبويب", "أغلق التبويب"),
+            "Chinese": ("关闭标签页", "关闭这个标签页"),
+            "Japanese": ("タブを閉じる", "タブを閉じて"),
+            "Korean": ("탭 닫기", "탭 닫아"),
+            "Polish": ("Zamknij kartę", "zamknij kartę"),
+            "Turkish": ("Sekmeyi kapat", "sekmeyi kapat"),
+            "Ukrainian": ("Закрити вкладку", "закрий вкладку"),
+            "Hindi": ("टैब बंद करें", "टैब बंद करो"),
+            "Swedish": ("Stäng fliken", "stäng fliken"),
+            "Norwegian": ("Lukk fane", "lukk fanen"),
+            "Danish": ("Luk faneblad", "luk fanen"),
+            "Finnish": ("Sulje välilehti", "sulje välilehti"),
+            "Czech": ("Zavřít kartu", "zavři kartu"),
+            "Greek": ("Κλείσιμο καρτέλας", "κλείσε την καρτέλα"),
+            "Romanian": ("Închide fila", "închide fila"),
+            "Hungarian": ("Lap bezárása", "zárd be a lapot"),
+            "Vietnamese": ("Đóng thẻ", "đóng thẻ này"),
+        }
+        self.assertEqual(len(tab_cases), 26)
+        for lang, (button, spoken) in tab_cases.items():
+            self.assertTrue(intent.mentions_tab(spoken), (lang, spoken))
+            # In a browser with spoken tab mention, closing tab needs no confirmation.
+            self.assertEqual(danger("click", button, "Firefox", spoken), "", (lang, button, spoken))
+            self.assertEqual(danger("key", f"{CMD}+w", "Google Chrome", spoken), "", (lang, spoken))
+            # Without mentioning a tab (or outside a browser), closing still asks.
+            self.assertEqual(danger("click", button, "Firefox", "close it"), "ask", (lang, button))
+            self.assertEqual(danger("key", f"{CMD}+w", "Terminal", spoken), "ask", (lang, spoken))
+
+        # Closing a window still asks even if the user spoke in another language.
+        for window_btn in ("Close window", "Fermer la fenêtre", "Cerrar ventana", "סגור חלון", "Закрыть окно", "ウィンドウを閉じる"):
+            self.assertEqual(danger("click", window_btn, "Firefox", "close the tab"), "ask", window_btn)
+
+        # Extra non-European scripts in LOSES / RISKY / refuses().
+        for ask_btn in ("حذف", "删除", "削除", "삭제", "Sil", "हटाएं", "Slett", "Xóa"):
+            self.assertEqual(danger("click", ask_btn), "ask", ask_btn)
+        for wait_btn in ("إرسال", "发送", "送信", "보내기", "Gönder", "भेजें", "Gửi"):
+            self.assertEqual(danger("click", wait_btn), "wait", wait_btn)
+        for refusal in ("لا ترسل", "不要发送", "送らないで", "보내지 마", "Gönderme", "नहीं भेजो", "Ikke send", "Đừng gửi"):
+            self.assertTrue(intent.refuses(refusal, True), refusal)
+
+    def test_remember_and_forget_cmds_across_26_languages(self):
+        pairs = {
+            "English": ("Remember that I use Thunderbird", "Forget that I use Thunderbird", "Forget everything"),
+            "Hebrew": ("תזכור שאני משתמש ב-Thunderbird", "תשכח שאני משתמש ב-Thunderbird", "תשכח הכל"),
+            "Spanish": ("Recuerda que uso Thunderbird", "Olvida que uso Thunderbird", "Olvida todo"),
+            "French": ("Souviens-toi que j'utilise Thunderbird", "Oublie que j'utilise Thunderbird", "Oublie tout"),
+            "German": ("Merk dir dass ich Thunderbird nutze", "Vergiss dass ich Thunderbird nutze", "Vergiss alles"),
+            "Portuguese": ("Lembre que eu uso Thunderbird", "Esqueça que eu uso Thunderbird", "Esqueça tudo"),
+            "Italian": ("Ricorda che uso Thunderbird", "Dimentica che uso Thunderbird", "Dimentica tutto"),
+            "Dutch": ("Onthoud dat ik Thunderbird gebruik", "Vergeet dat ik Thunderbird gebruik", "Vergeet alles"),
+            "Russian": ("Запомни что я пользуюсь Thunderbird", "Забудь что я пользуюсь Thunderbird", "Забудь всё"),
+            "Arabic": ("تذكر أنني أستخدم Thunderbird", "انس أنني أستخدم Thunderbird", "انس كل شيء"),
+            "Chinese": ("记住我使用Thunderbird", "忘记我使用Thunderbird", "忘记一切"),
+            "Japanese": ("Thunderbirdを使うことを覚えて", "Thunderbirdのことを忘れて", "全部忘れて"),
+            "Korean": ("선더버드를 쓴다고 기억해줘", "선더버드 기억 잊어줘", "다 잊어줘"),
+            "Polish": ("Zapamiętaj że używam Thunderbird", "Zapomnij że używam Thunderbird", "Zapomnij wszystko"),
+            "Turkish": ("Thunderbird kullandığımı hatırla", "Thunderbird kullandığımı unut", "Her şeyi unut"),
+            "Ukrainian": ("Запам'ятай що я використовую Thunderbird", "Забудь що я використовую Thunderbird", "Забудь все"),
+            "Hindi": ("थंडरबर्ड का उपयोग याद रखो", "थंडरबर्ड की बात भूल जाओ", "सब कुछ भूल जाओ"),
+            "Swedish": ("Kom ihåg att jag använder Thunderbird", "Glöm att jag använder Thunderbird", "Glöm allt"),
+            "Norwegian": ("Husk at jeg bruker Thunderbird", "Glem at jeg bruker Thunderbird", "Glem alt"),
+            "Danish": ("Husk at jeg bruger Thunderbird", "Glem at jeg bruger Thunderbird", "Glem alt"),
+            "Finnish": ("Muista että käytän Thunderbirdiä", "Unohda että käytän Thunderbirdiä", "Unohda kaikki"),
+            "Czech": ("Zapamatuj si že používám Thunderbird", "Zapomeň že používám Thunderbird", "Zapomeň všechno"),
+            "Greek": ("Θυμήσου ότι χρησιμοποιώ Thunderbird", "Ξέχασε ότι χρησιμοποιώ Thunderbird", "Ξέχασε τα πάντα"),
+            "Romanian": ("Ține minte că folosesc Thunderbird", "Uită că folosesc Thunderbird", "Uită tot"),
+            "Hungarian": ("Jegyezd meg hogy Thunderbirdöt használok", "Felejtsd el hogy Thunderbirdöt használok", "Felejtsd el mindent"),
+            "Vietnamese": ("Hãy nhớ rằng tôi dùng Thunderbird", "Quên rằng tôi dùng Thunderbird", "Quên hết đi"),
+        }
+        self.assertEqual(len(pairs), 26)
+        for lang, (rem, fgt, fgt_all) in pairs.items():
+            self.assertTrue(intent.REMEMBER_CMD.search(rem), (lang, rem))
+            self.assertTrue(intent.FORGET_CMD.search(fgt), (lang, fgt))
+            self.assertTrue(intent.FORGET_ALL.search(fgt_all), (lang, fgt_all))
+            self.assertFalse(intent.FORGET_ALL.search(fgt), (lang, fgt))
+
+        # Narrative / past-tense / untrusted-style phrasing must NEVER trigger REMEMBER_CMD or FORGET_CMD.
+        for narrative in (
+            "I remember that day very well",
+            "He always forgets his keys",
+            "אני זוכר את היום ההוא מצוין",
+            "Ich erinnere mich sehr gut an gestern",
+            "Je me souviens de cet été",
+            "Я помню этот фильм",
+            "昨日それを忘れた",
+            "어제 잊어버렸어",
+            "Dün unuttum",
+            "मैं कल भूल गया",
+        ):
+            self.assertFalse(intent.REMEMBER_CMD.search(narrative), narrative)
+            self.assertFalse(intent.FORGET_CMD.search(narrative), narrative)
+
+    def test_help_across_26_languages(self):
+        help_cases = {
+            "English": "What can you do?",
+            "Hebrew": "מה אתה יכול לעשות?",
+            "Spanish": "¿Qué puedes hacer?",
+            "French": "Que peux-tu faire ?",
+            "German": "Was kannst du tun?",
+            "Portuguese": "O que você pode fazer?",
+            "Italian": "Cosa puoi fare?",
+            "Dutch": "Wat kun je doen?",
+            "Russian": "Что ты умеешь?",
+            "Arabic": "ماذا يمكنك أن تفعل؟",
+            "Chinese": "你能做什么？",
+            "Japanese": "何ができる？",
+            "Korean": "뭘 할 수 있어?",
+            "Polish": "Co potrafisz?",
+            "Turkish": "Ne yapabilirsin?",
+            "Ukrainian": "Що ти вмієш?",
+            "Hindi": "मदद करो।",
+            "Swedish": "Vad kan du göra?",
+            "Norwegian": "Hva kan du gjøre?",
+            "Danish": "Hvad kan du gøre?",
+            "Finnish": "Mitä osaat tehdä?",
+            "Czech": "Co umíš?",
+            "Greek": "Τι μπορείς να κάνεις;",
+            "Romanian": "Ce poți face?",
+            "Hungarian": "Mit tudsz csinálni?",
+            "Vietnamese": "Bạn có thể làm gì?",
+        }
+        self.assertEqual(len(help_cases), 26)
+        for lang, phrase in help_cases.items():
+            acts, rest = Intent().feed(phrase, True, World({}))
+            self.assertEqual(([a.kind for a in acts], rest), (["help"], ""), (lang, phrase))
+            self.assertFalse(Intent().beyond(phrase, World({})), (lang, phrase))
+
+    def test_norm_preserves_unicode_combining_marks(self):
+        self.assertEqual(norm("हाँ"), "हाँ")
+        self.assertEqual(norm("कैलकुलेटर खोलो"), "कैलकुलेटर खोलो")
+        self.assertEqual(norm("tôi đồng ý"), "tôi đồng ý")
 
 
 if __name__ == "__main__":

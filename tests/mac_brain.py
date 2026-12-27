@@ -63,6 +63,24 @@ def read():
 threading.Thread(target=read, daemon=True).start()
 if not ready.wait(60):
     sys.exit("the ears never opened")
+
+
+def finished(since):
+    # A partial can finish an early action before the final transcript arrives.
+    final = False
+    for line in opened.read_text().splitlines(keepends=True):
+        if not line.endswith("\n"):
+            break
+        event = json.loads(line)
+        if event["at"] <= since:
+            continue
+        if event.get("event", {}).get("t") == "final":
+            final = True
+        elif final and event["t"] in ("idle", "ignored", "hold", "unclear", "stop"):
+            return True
+    return False
+
+
 bad = 0
 for sample, want in (("scroll", ["scroll"]), ("chatter", []), ("save", ["type_text", "perform_action"]), ("close", []), ("close-it", ["press_key"]), ("close", []), ("no", []), ("banana", ["type_text", "perform_action"])):
     src = wavs / f"{sample}.wav"
@@ -71,10 +89,20 @@ for sample, want in (("scroll", ["scroll"]), ("chatter", []), ("save", ["type_te
     (folder / "tmp").write_bytes(src.read_bytes())
     began = time.monotonic()
     (folder / "tmp").rename(folder / "next.wav")
-    time.sleep(length + (8 if sample == "banana" else 2))
+    time.sleep(length + 2)
+    deadline = began + length + 8
+    while not finished(began) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not finished(began):
+        p.stdin.close()
+        sys.exit(f"FAIL {sample}: no completed turn, stopping before the next recording")
     did = [(round(t - began - length, 2), name, what) for t, name, what in map(json.loads, acts.read_text().splitlines()) if t > began]
     ok = [d[1] for d in did if d[2] != "cmd+a"] == want  # some planners select what is there first
+    if sample in ("save", "banana"):
+        expected = "hello world" if sample == "save" else "banana"
+        ok = ok and [(n, v) for _, n, v in did if v != "cmd+a"] == [("type_text", expected), ("perform_action", 1)]
     bad += not ok
     print("ok  " if ok else "FAIL", sample, did, [text for t, text in said if t > began], flush=True)
 p.stdin.close()
-sys.exit(bool(bad))
+status = p.wait(timeout=10)
+sys.exit(bool(bad) or status)

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 import SwiftUI
 
@@ -61,12 +62,139 @@ struct Shortcut {
         }
     }
     var text: String { [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")].filter { mods & $0.0 != 0 }.map(\.1).joined() + " " + name }
+
+    private static let specialKeys: [Int: String] = [
+        kVK_Return: "Return", kVK_ANSI_KeypadEnter: "Enter", kVK_Tab: "Tab", kVK_Space: "Space",
+        kVK_Delete: "Delete", kVK_ForwardDelete: "Forward Delete", kVK_Escape: "Escape",
+        kVK_LeftArrow: "Left", kVK_RightArrow: "Right", kVK_DownArrow: "Down", kVK_UpArrow: "Up",
+        kVK_Home: "Home", kVK_End: "End", kVK_PageUp: "Page Up", kVK_PageDown: "Page Down", kVK_Help: "Help",
+        kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5",
+        kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10",
+        kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15",
+        kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19",
+    ]
+
+    static func keyName(for e: NSEvent) -> String? {
+        if let special = specialKeys[Int(e.keyCode)] { return special }
+        let raw = (e.charactersIgnoringModifiers ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let scalar = raw.unicodeScalars.first,
+              !CharacterSet.controlCharacters.contains(scalar),
+              !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
+        return raw.uppercased()
+    }
+}
+
+/// Optional single-modifier key: hold to talk, or tap to toggle the orb.
+enum HoldKey: String, CaseIterable {
+    case off = "off"
+    case fn = "fn"
+    case rightOption = "rightOption"
+
+    static var saved: HoldKey {
+        get { HoldKey(rawValue: UserDefaults.standard.string(forKey: "holdKey") ?? "") ?? .off }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "holdKey") }
+    }
+
+    var label: String {
+        switch self {
+        case .off: "Off"
+        case .fn: "Fn (Globe)"
+        case .rightOption: "Right Option (⌥)"
+        }
+    }
+
+    static var options: [(String, String)] { allCases.map { ($0.rawValue, $0.label) } }
+}
+
+/// Live microphone list that refreshes when audio devices are plugged in or unplugged.
+final class MicList: ObservableObject {
+    @Published var items: [(String, String)] = []
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        refresh()
+        let nc = NotificationCenter.default
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification, NSApplication.didBecomeActiveNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let dead = (name == AVCaptureDevice.wasDisconnectedNotification) ? (n.object as? AVCaptureDevice)?.uniqueID : nil
+                self?.refresh(excluding: dead)
+            })
+        }
+    }
+
+    deinit {
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    func refresh(excluding deadID: String? = nil) {
+        let live = Mic.all().filter { $0.isConnected && $0.uniqueID != deadID }
+        let next = [("", "System default")] + live.map { ($0.uniqueID, $0.localizedName) }
+        if next.count != items.count || zip(next, items).contains(where: { $0.0 != $1.0 || $0.1 != $1.1 }) {
+            items = next
+        }
+    }
+}
+
+enum ShellSplitError: Error, LocalizedError {
+    case unclosedQuote
+    case trailingEscape
+    var errorDescription: String? {
+        switch self {
+        case .unclosedQuote: return "No closing quotation"
+        case .trailingEscape: return "No escaped character"
+        }
+    }
+}
+
+/// POSIX shell-style tokenization matching Python's shlex.split for command fields.
+func shellSplit(_ input: String) throws -> [String] {
+    enum Quote { case none, single, double }
+    var tokens: [String] = [], current = "", hasToken = false, quote = Quote.none, escaping = false
+    for c in input {
+        if escaping {
+            if quote == .double, c != "\"", c != "\\" { current.append("\\") }
+            current.append(c)
+            escaping = false
+            hasToken = true
+        } else if quote == .single {
+            if c == "'" { quote = .none } else { current.append(c) }
+            hasToken = true
+        } else if quote == .double {
+            if c == "\"" { quote = .none } else if c == "\\" { escaping = true } else { current.append(c) }
+            hasToken = true
+        } else if c.isWhitespace {
+            if hasToken { tokens.append(current); current = ""; hasToken = false }
+        } else if c == "'" {
+            quote = .single; hasToken = true
+        } else if c == "\"" {
+            quote = .double; hasToken = true
+        } else if c == "\\" {
+            escaping = true; hasToken = true
+        } else {
+            current.append(c); hasToken = true
+        }
+    }
+    if escaping { throw ShellSplitError.trailingEscape }
+    if quote != .none { throw ShellSplitError.unclosedQuote }
+    if hasToken { tokens.append(current) }
+    return tokens
+}
+
+/// POSIX shell-style quoting matching Python's shlex.join for command fields.
+func shellJoin(_ args: [String]) -> String {
+    let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-")
+    return args.map { arg in
+        if arg.isEmpty { return "''" }
+        if arg.unicodeScalars.allSatisfy({ safe.contains($0) }) { return arg }
+        return "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }.joined(separator: " ")
 }
 
 /// The settings file, the models and the voices, through bridge.py.
 final class Store: ObservableObject {
     @Published var conf: J = [:]
     @Published var wrong = ""
+    @Published var keyRevision = 0
     @Published var voices: [String] = []
     @Published var people: [String] = []
     @Published var kept: [String] = []
@@ -256,8 +384,9 @@ private struct Switch: View {
 private struct Scale: View {
     @EnvironmentObject var store: Store
     let c: Palette, name: String, range: ClosedRange<Double>, step: Double
-    var unit = "", none = ""
+    var unit = "", none = "", label = ""
     @State private var held: Double?
+    @FocusState private var focused: Bool
     var body: some View {
         let now = held ?? (store.value(name) as? NSNumber)?.doubleValue ?? range.lowerBound, part = min(1, max(0, (now - range.lowerBound) / (range.upperBound - range.lowerBound)))
         let said = !none.isEmpty && now == 0 ? none : now.formatted(.number.precision(.fractionLength(0...2))) + (unit.isEmpty ? "" : " " + unit)
@@ -267,10 +396,50 @@ private struct Scale: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(c.line).frame(height: 4)
                     Capsule().fill(c.accent).frame(width: 16 + (g.size.width - 16) * part, height: 4)
+                    if focused {
+                        Circle().stroke(c.accent.opacity(0.45), lineWidth: 3).frame(width: 22, height: 22).offset(x: (g.size.width - 16) * part - 3)
+                    }
                     Circle().fill(c.accent).frame(width: 16, height: 16).offset(x: (g.size.width - 16) * part)
-                }.frame(maxHeight: .infinity).contentShape(.rect).gesture(DragGesture(minimumDistance: 0).onChanged { held = value($0.location.x, g.size.width) }.onEnded { set(value($0.location.x, g.size.width)) })
+                }.frame(maxHeight: .infinity).contentShape(.rect).gesture(DragGesture(minimumDistance: 0).onChanged { focused = true; held = value($0.location.x, g.size.width) }.onEnded { set(value($0.location.x, g.size.width)) })
             }.frame(width: 180, height: 26)
-        }.accessibilityElement().accessibilityLabel(name).accessibilityValue(said).accessibilityAdjustableAction { set(min(range.upperBound, max(range.lowerBound, now + ($0 == .increment ? step : -step)))) }
+        }
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress { press in
+            let big = press.modifiers.contains(.shift) ? 5.0 : 1.0
+            switch press.key {
+            case .leftArrow, .downArrow:
+                nudge(now - step * big)
+                return .handled
+            case .rightArrow, .upArrow:
+                nudge(now + step * big)
+                return .handled
+            case .pageDown:
+                nudge(now - step * 5)
+                return .handled
+            case .pageUp:
+                nudge(now + step * 5)
+                return .handled
+            case .home:
+                nudge(range.lowerBound)
+                return .handled
+            case .end:
+                nudge(range.upperBound)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label.isEmpty ? name : label)
+        .accessibilityValue(said)
+        .accessibilityAdjustableAction { nudge(now + ($0 == .increment ? step : -step)) }
+    }
+    private func nudge(_ raw: Double) {
+        let clamped = min(range.upperBound, max(range.lowerBound, raw))
+        let snapped = range.lowerBound + ((clamped - range.lowerBound) / step).rounded() * step
+        set(min(range.upperBound, max(range.lowerBound, snapped)))
     }
     private func value(_ x: Double, _ w: Double) -> Double { range.lowerBound + (min(1, max(0, (x - 8) / (w - 16))) * (range.upperBound - range.lowerBound) / step).rounded() * step }
     private func set(_ v: Double) { let v = (v * 100).rounded() / 100; held = nil; store.save(name, step >= 1 ? Int(v) : v as Any) }
@@ -286,10 +455,30 @@ private struct Field: View {
             .overlay { RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(on ? c.accent : .clear, lineWidth: 1.5) }
             .onAppear(perform: read).onChange(of: json(store.value(name) ?? "")) { if !on { read() } }.onSubmit(write).onChange(of: on) { if !on { write() } }.onDisappear { if on { write() } }
     }
-    private func read() { text = (store.value(name) as? [String])?.joined(separator: words ? " " : ", ") ?? store.value(name) as? String ?? "" }
+    private func read() {
+        if let items = store.value(name) as? [String] {
+            text = words ? shellJoin(items) : items.joined(separator: ", ")
+        } else {
+            text = store.value(name) as? String ?? ""
+        }
+    }
     private func write() {
         let clean = text.trimmingCharacters(in: .whitespaces)
-        let new: Any = list ? clean.split(separator: words ? " " : ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } : clean
+        let new: Any
+        if list {
+            if words {
+                do {
+                    new = try shellSplit(text)
+                } catch {
+                    store.wrong = "I can’t read that: \(error.localizedDescription)"
+                    return
+                }
+            } else {
+                new = clean.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+        } else {
+            new = clean
+        }
         if json(new) != json(store.value(name) ?? "") { store.save(name, new) }
     }
 }
@@ -321,10 +510,17 @@ private struct Browse: View {
     @State private var browsing = false
     @State private var note = ""
     @State private var search = ""
+    @State private var gen = 0
     var body: some View {
         Button("Browse") {
+            gen += 1
+            let token = gen
             (browsing, note, names) = (true, "Loading…", [])
-            store.settled(["do": "models", "name": kind]) { ok, error in names = ok as? [String] ?? []; note = error ?? (names.isEmpty ? "It lists no models. Type the name instead." : "") }
+            store.settled(["do": "models", "name": kind]) { ok, error in
+                guard token == gen else { return }
+                names = ok as? [String] ?? []
+                note = error ?? (names.isEmpty ? "It lists no models. Type the name instead." : "")
+            }
         }.buttonStyle(Plain(c)).popover(isPresented: $browsing) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Search", text: $search).textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 34).background(c.lift, in: .rect(cornerRadius: 11))
@@ -394,6 +590,7 @@ private struct Key: View {
     @State private var key = ""
     @State private var kept = "Save"
     @State private var now: J = [:]
+    @State private var saveReset: DispatchWorkItem?
     var body: some View {
         let there = now["there"] as? Bool ?? false, origin = now["where"] as? String ?? "", page = now["page"] as? String ?? ""
         HStack(spacing: 20) {
@@ -405,15 +602,25 @@ private struct Key: View {
             }
             Spacer(minLength: 0)
             SecureField("Paste it here", text: $key).textFieldStyle(.plain).padding(.horizontal, 12).frame(width: 180, height: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous)).onSubmit(save)
-            Button(kept, action: save).buttonStyle(Plain(c)).padding(.leading, -12)
-            if there && origin == "keyring" { Button("Remove") { store.ask(["do": "drop_key", "name": kind]) { _, _ in look() } }.buttonStyle(Plain(c)).padding(.leading, -12) }
-        }.padding(.vertical, 12).overlay(alignment: .bottom) { c.line.frame(height: 1) }.onAppear(perform: look)
+            Button(kept, action: save).buttonStyle(Plain(c, main: kept == "Saved")).padding(.leading, -12)
+            if there && origin == "keyring" { Button("Remove") { store.ask(["do": "drop_key", "name": kind]) { _, _ in look(); store.keyRevision += 1 } }.buttonStyle(Plain(c)).padding(.leading, -12) }
+        }.padding(.vertical, 12).overlay(alignment: .bottom) { c.line.frame(height: 1) }.onAppear(perform: look).onChange(of: store.keyRevision) { look() }.onDisappear { saveReset?.cancel(); saveReset = nil }
     }
     private func look() { store.ask(["do": "about_key", "name": kind]) { ok, _ in now = ok as? J ?? [:] } }
     private func save() {
         let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
         key = ""
-        if !secret.isEmpty { store.ask(["do": "key", "name": kind, "value": secret]) { ok, _ in kept = ok as? Bool == true ? "Save" : "Not saved"; look(); store.objectWillChange.send() } }
+        guard !secret.isEmpty else { return }
+        store.ask(["do": "key", "name": kind, "value": secret]) { ok, _ in
+            let saved = ok as? Bool == true
+            saveReset?.cancel()
+            kept = saved ? "Saved" : "Not saved"
+            let reset = DispatchWorkItem { kept = "Save" }
+            saveReset = reset
+            DispatchQueue.main.asyncAfter(deadline: .now() + (saved ? 2.0 : 3.0), execute: reset)
+            look()
+            store.keyRevision += 1
+        }
     }
 }
 
@@ -425,7 +632,7 @@ private struct Agents: View {
         let now = store.value(name) as? [String] ?? []
         if !store.agents.isEmpty {
             LazyVGrid(columns: two, spacing: 10) {
-                ForEach(store.agents, id: \.name) { a in Tile(c: c, name: a.name, about: a.command.joined(separator: " "), on: a.command == now, ready: true) { store.save(name, a.command) } }
+                ForEach(store.agents, id: \.name) { a in Tile(c: c, name: a.name, about: shellJoin(a.command), on: a.command == now, ready: true) { store.save(name, a.command) } }
             }.padding(.top, 14)
         }
         Row(c: c, name: "Command", why: "What starts the agent in ACP mode") { Field(c: c, name: name, hint: "qwen --acp", list: true, words: true) }
@@ -491,7 +698,7 @@ private struct InUse: View {
                 }.buttonStyle(Plain(c, main: true)).disabled(busy)
             }
         }.padding(.horizontal, 22).padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
-            .onAppear(perform: look).onChange(of: json(store.conf)) { said = ""; look() }
+            .onAppear(perform: look).onChange(of: json(store.conf)) { said = ""; look() }.onChange(of: store.keyRevision) { said = ""; look() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look(); store.logins() }  // they may have logged in meanwhile
     }
     /// A slow answer about an earlier choice must not take the place of the one for the newer.
@@ -564,8 +771,10 @@ private struct Deciding: View {
             if use != "same", use != "off" {
                 if use == "harness" { Row(c: c, name: "Command", why: "It must speak the Agent Client Protocol") { Field(c: c, name: "decider.command", hint: "qwen --acp", list: true, words: true) } }
                 if ["openai", "anthropic", "local", "systemone"].contains(use) {
+                    let direct = store.value("decider.url") as? String ?? ""
+                    let url = direct.isEmpty ? (store.value("\(use).url") as? String ?? "") : direct
                     Row(c: c, name: "Address", why: use == "systemone" ? "One that answers at /systemone, such as llama-server" : "Empty means the one set for that model above") { Field(c: c, name: "decider.url", hint: store.value("\(use).url") as? String ?? "http://127.0.0.1:9931/v1", width: 320) }
-                    Key(c: c, kind: "decider").id(use)
+                    Key(c: c, kind: "decider").id("\(use)|\(url)")
                 }
                 Row(c: c, name: "Model", why: "The smaller the better") {
                     Field(c: c, name: "decider.model", hint: use == "systemone" ? "The one it serves" : (store.value("\(use).model") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (use == "local" ? "The one it has loaded" : "Its own quick model"))
@@ -589,6 +798,7 @@ private struct Deciding: View {
 private struct ListeningPage: View {
     @EnvironmentObject var store: Store
     let c: Palette
+    @StateObject private var mics = MicList()
     @State private var teaching = false
     @State private var testing = false
     @State private var loud = 0.0
@@ -598,6 +808,8 @@ private struct ListeningPage: View {
     @State private var note = ""
     var body: some View {
         let use = store.value("speech.use") as? String ?? "here"
+        let currentMic = store.value("voice.microphone") as? String ?? ""
+        let micOptions = mics.items.contains(where: { $0.0 == currentMic }) || currentMic.isEmpty ? mics.items : mics.items + [(currentMic, "Disconnected microphone")]
         Head(c: c, title: "Listening", text: "The microphone is on only while the orb is open, and a model on this Mac always hears first.")
         Group_(c: c, name: "Who writes down what you say")
         LazyVGrid(columns: two, spacing: 10) {
@@ -620,14 +832,14 @@ private struct ListeningPage: View {
                     Browse(c: c, kind: "speech", name: "speech.model")
                 }
                 Row(c: c, name: "Language", why: "Such as en or de. Empty means it finds out") { Field(c: c, name: "speech.language", hint: "any", width: 120) }
-                Row(c: c, name: "Wait for it", why: "After that the words this Mac heard count") { Scale(c: c, name: "speech.wait", range: 1...30, step: 0.5, unit: "s") }
+                Row(c: c, name: "Wait for it", why: "After that the words this Mac heard count") { Scale(c: c, name: "speech.wait", range: 1...30, step: 0.5, unit: "s", label: "Wait for it") }
             }
         }.id(use)
         Row(c: c, name: "Is it hearing me?", why: heard) {
             ZStack(alignment: .leading) { Capsule().fill(c.line); Capsule().fill(c.accent).frame(width: 180 * loud) }.frame(width: 180, height: 5).accessibilityHidden(true)
             Button("Test") { test(use) }.buttonStyle(Plain(c, main: true)).disabled(testing).padding(.leading, 2)
         }
-        Row(c: c, name: "Microphone", why: "") { Choice(c: c, name: "voice.microphone", options: [("", "System default")] + Mic.all().map { ($0.uniqueID, $0.localizedName) }) }
+        Row(c: c, name: "Microphone", why: "") { Choice(c: c, name: "voice.microphone", options: micOptions) }.onAppear { mics.refresh() }
         Group_(c: c, name: "Who and when")
         Row(c: c, name: "Answer to", why: "Softfall drops everything else before a model sees it, except right after a request") { Choice(c: c, name: "voice.attention", options: [("smart", "Requests"), ("name", "“Softfall …” only"), ("all", "Every word")]) }
         Row(c: c, name: "Voices it knows", why: "Once it knows one, it ignores strangers. Voice prints stay on this machine.") {
@@ -652,12 +864,12 @@ private struct ListeningPage: View {
             }.padding(.vertical, 16)
         }
         Group_(c: c, name: "Timing")
-        Row(c: c, name: "Stay with you after a request", why: "Until then everything you say goes straight to the model, as if you had said “Softfall”") { Scale(c: c, name: "voice.follow", range: 0...300, step: 10, unit: "s", none: "Off") }
-        Row(c: c, name: "Pause that ends a sentence", why: "Shorter answers sooner, longer lets you think") { Scale(c: c, name: "voice.pause", range: 0.2...1.5, step: 0.05, unit: "s") }
-        Row(c: c, name: "Pause while I dictate", why: "Time to think in a long text. Twice that in mid-sentence, half of it in other requests") { Scale(c: c, name: "voice.write_pause", range: 0...5, step: 0.1, unit: "s") }
+        Row(c: c, name: "Stay with you after a request", why: "Until then everything you say goes straight to the model, as if you had said “Softfall”") { Scale(c: c, name: "voice.follow", range: 0...300, step: 10, unit: "s", none: "Off", label: "Stay with you after a request") }
+        Row(c: c, name: "Pause that ends a sentence", why: "Shorter answers sooner, longer lets you think") { Scale(c: c, name: "voice.pause", range: 0.2...1.5, step: 0.05, unit: "s", label: "Pause that ends a sentence") }
+        Row(c: c, name: "Pause while I dictate", why: "Time to think in a long text. Twice that in mid-sentence, half of it in other requests") { Scale(c: c, name: "voice.write_pause", range: 0...5, step: 0.1, unit: "s", label: "Pause while I dictate") }
         Fold(c: c) {
-            Row(c: c, name: "How alike a voice must sound", why: "From 0 to 1. Higher keeps more strangers out and may miss you") { Scale(c: c, name: "voice.match", range: 0.1...0.6, step: 0.01) }
-            Row(c: c, name: "Processor threads", why: "For speech recognition on this Mac") { Scale(c: c, name: "voice.threads", range: 1...16, step: 1) }
+            Row(c: c, name: "How alike a voice must sound", why: "From 0 to 1. Higher keeps more strangers out and may miss you") { Scale(c: c, name: "voice.match", range: 0.1...0.6, step: 0.01, label: "How alike a voice must sound") }
+            Row(c: c, name: "Processor threads", why: "For speech recognition on this Mac") { Scale(c: c, name: "voice.threads", range: 1...16, step: 1, label: "Processor threads") }
         }
     }
     /// One sentence through the microphone, and what each model made of it.
@@ -689,14 +901,14 @@ private struct ActingPage: View {
         Row(c: c, name: "Ask before it closes or deletes", why: "Closing, quitting, deleting and buying need your yes") { Switch(c: c, name: "behavior.ask", title: "Ask before it closes or deletes") }
         Row(c: c, name: "Safe word", why: "Only this lets it go on. Two words are heard best") { Field(c: c, name: "behavior.safe_word", hint: "close it, or yes") }
         Row(c: c, name: "Also ask about", why: "More button words, separated by commas") { Field(c: c, name: "behavior.ask_words", hint: "merge, deploy", list: true) }
-        Row(c: c, name: "Wait for my answer", why: "No answer means no") { Scale(c: c, name: "behavior.ask_for", range: 3...30, step: 1, unit: "s") }
-        Row(c: c, name: "Wait before it sends", why: "Your time to cancel a send or a publish") { Scale(c: c, name: "behavior.hold", range: 0...10, step: 0.5, unit: "s", none: "At once") }
+        Row(c: c, name: "Wait for my answer", why: "No answer means no") { Scale(c: c, name: "behavior.ask_for", range: 3...30, step: 1, unit: "s", label: "Wait for my answer") }
+        Row(c: c, name: "Wait before it sends", why: "Your time to cancel a send or a publish") { Scale(c: c, name: "behavior.hold", range: 0...10, step: 0.5, unit: "s", none: "At once", label: "Wait before it sends") }
         Row(c: c, name: "Also wait on", why: "More button words, separated by commas") { Field(c: c, name: "behavior.hold_words", hint: "share, reply", list: true) }
         Group_(c: c, name: "Other agents")
         Row(c: c, name: "Accept their requests", why: "Lets an agent ask Softfall for something while the orb is open. You see every step") { Switch(c: c, name: "behavior.accept_requests", title: "Accept their requests") }
         Fold(c: c) {
-            Row(c: c, name: "Give way to my hands", why: "How long it stays back after you move the mouse or type") { Scale(c: c, name: "behavior.yield_for", range: 0...5, step: 0.1, unit: "s") }
-            Row(c: c, name: "Give up watching after", why: "For something you asked it to wait for") { Scale(c: c, name: "behavior.watch_for", range: 5...240, step: 5, unit: "min") }
+            Row(c: c, name: "Give way to my hands", why: "How long it stays back after you move the mouse or type") { Scale(c: c, name: "behavior.yield_for", range: 0...5, step: 0.1, unit: "s", label: "Give way to my hands") }
+            Row(c: c, name: "Give up watching after", why: "For something you asked it to wait for") { Scale(c: c, name: "behavior.watch_for", range: 5...240, step: 5, unit: "min", label: "Give up watching after") }
         }
     }
 }
@@ -736,20 +948,64 @@ private struct YouPage: View {
 /// Its colors as they move on screen, with what each one says.
 private struct Lights: View {
     let c: Palette
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 3)
+    private let states: [(String, String)] = [
+        ("listening", "Listening"), ("hearing", "Hearing you"), ("thinking", "Thinking"),
+        ("acting", "Acting"), ("done", "Done"), ("hold", "Waits for you"),
+        ("watching", "Watching"), ("paused", "Paused"), ("muted", "Muted"),
+    ]
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach([("listening", "Listening"), ("hearing", "Hearing you"), ("thinking", "Thinking"), ("acting", "Acting"), ("done", "Done"), ("hold", "Waits for you")], id: \.0) { s in
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(states, id: \.0) { s in
                 VStack(spacing: 6) {
                     TimelineView(.animation) { _ in
-                        let t = still ? 0 : CGFloat(CACurrentMediaTime().truncatingRemainder(dividingBy: 1000)), acts = s.0 == "acting"
+                        let t = still || s.0 == "muted" ? 0 : CGFloat(CACurrentMediaTime().truncatingRemainder(dividingBy: 1000))
+                        let acts = s.0 == "acting"
                         Canvas { g, size in
-                            g.withCGContext { paint($0, CGPoint(x: size.width / 2 - (acts ? 7 : 0), y: size.height / 2 - (acts ? 10 : 0)), Look(r: 13, tint: shade(s.0), level: s.0 == "hearing" ? 0.35 + 0.3 * sin(t * 5) * sin(t * 1.3) : 0, sharp: acts ? 1 : 0, t: t)) }
+                            g.withCGContext {
+                                paint(
+                                    $0,
+                                    CGPoint(x: size.width / 2 - (acts ? 7 : 0), y: size.height / 2 - (acts ? 10 : 0)),
+                                    Look(
+                                        r: 13,
+                                        tint: shade(s.0),
+                                        level: s.0 == "hearing" ? 0.35 + 0.3 * sin(t * 5) * sin(t * 1.3) : 0,
+                                        sharp: acts ? 1 : 0,
+                                        t: t,
+                                        turn: s.0 == "watching" ? (still ? -.pi / 2 : t * 1.4) : nil,
+                                        slash: s.0 == "muted"
+                                    )
+                                )
+                            }
                         }
-                    }.frame(height: 64).accessibilityHidden(true)
+                    }.frame(height: 60).accessibilityHidden(true)
                     Text(s.1).font(.system(size: 12.5)).foregroundStyle(c.quiet)
                 }.frame(maxWidth: .infinity)
             }
-        }.padding(.vertical, 18).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
+        }.padding(.vertical, 18).padding(.horizontal, 8).background(c.lift, in: .rect(cornerRadius: 20, style: .continuous)).padding(.top, 20)
+    }
+}
+
+private struct HoldKeyPicker: View {
+    let c: Palette, changedKey: () -> Void
+    @State private var chosen = HoldKey.saved
+    var body: some View {
+        Menu {
+            ForEach(HoldKey.allCases, id: \.self) { option in
+                Button {
+                    chosen = option
+                    HoldKey.saved = option
+                    changedKey()
+                } label: {
+                    if option == chosen { Label(option.label, systemImage: "checkmark") } else { Text(option.label) }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(chosen.label).fontWeight(.medium).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(c.quiet)
+            }.padding(.horizontal, 13).frame(minHeight: 34).background(c.lift, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
 }
 
@@ -766,13 +1022,16 @@ private struct OrbPage: View {
         Row(c: c, name: "Shortcut", why: "Opens and closes the orb") {
             Button(listening == nil ? shown : "Press the new keys") { listening == nil ? record() : end() }.buttonStyle(Plain(c))
         }.onDisappear(perform: end)
+        Row(c: c, name: "Hold to talk", why: "Hold a modifier key to speak, or tap it to toggle the orb") {
+            HoldKeyPicker(c: c, changedKey: changedKey)
+        }
     }
     private func record() {
         listening = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             let f = e.modifierFlags, mods = (f.contains(.control) ? controlKey : 0) | (f.contains(.option) ? optionKey : 0) | (f.contains(.shift) ? shiftKey : 0) | (f.contains(.command) ? cmdKey : 0)
-            if Int(e.keyCode) == kVK_Escape { end(); return nil }
-            guard mods & ~shiftKey != 0 else { return nil }
-            Shortcut.saved = Shortcut(code: Int(e.keyCode), mods: mods, name: Int(e.keyCode) == kVK_Space ? "Space" : (e.charactersIgnoringModifiers ?? "").uppercased())
+            if Int(e.keyCode) == kVK_Escape, mods == 0 { end(); return nil }
+            guard mods & ~shiftKey != 0, let name = Shortcut.keyName(for: e) else { return nil }
+            Shortcut.saved = Shortcut(code: Int(e.keyCode), mods: mods, name: name)
             end()
             changedKey()
             return nil
@@ -814,23 +1073,32 @@ private struct CheckupPage: View {
     let c: Palette
     @State private var note = "Looking …"
     @State private var sure = false
+    @State private var perms = [Allowed.hands, Allowed.eyes, Allowed.ears]
     var body: some View {
         Head(c: c, title: "Checkup", text: "What Softfall needs on this Mac, and what to do when something is missing.")
         VStack(spacing: 0) {
             if store.checks.isEmpty { Text(note).foregroundStyle(c.quiet).frame(maxWidth: .infinity, alignment: .leading) } else {
-                one("Control", Allowed.hands ? "good" : "bad", Allowed.hands ? "It may click, type and scroll." : "macOS does not let it click and type.", Allowed.hands ? "" : "Allow Accessibility under Permissions, in the menu of the Dock icon.")
-                one("Sight", Allowed.eyes ? "good" : "bad", Allowed.eyes ? "It may look at the window you work in." : "macOS does not let it see your windows.", Allowed.eyes ? "" : "Allow Screen Recording under Permissions, in the menu of the Dock icon.")
-                one("Microphone", Allowed.ears ? "good" : "bad", Allowed.ears ? "It may hear you while the orb is open." : "macOS does not let it hear you.", Allowed.ears ? "" : "Allow Microphone under Permissions, in the menu of the Dock icon.")
+                one("Control", perms[0] ? "good" : "bad", perms[0] ? "It may click, type and scroll." : "macOS does not let it click and type.", perms[0] ? "" : "Switch Softfall on under Accessibility in System Settings.", allow: perms[0] ? nil : { Allowed.askHands() })
+                one("Sight", perms[1] ? "good" : "bad", perms[1] ? "It may look at the window you work in." : "macOS does not let it see your windows.", perms[1] ? "" : "Switch Softfall on under Screen Recording in System Settings.", allow: perms[1] ? nil : { Allowed.askEyes() })
+                one("Microphone", perms[2] ? "good" : "bad", perms[2] ? "It may hear you while the orb is open." : "macOS does not let it hear you.", perms[2] ? "" : "Switch Softfall on under Microphone in System Settings.", allow: perms[2] ? nil : { Allowed.askEars { DispatchQueue.main.async { refreshPerms() } } })
             }
             ForEach(store.checks, id: \.self) { m in one(m["name"] ?? "", m["state"] ?? "", m["text"] ?? "", m["fix"] ?? "") }
-        }.padding(.top, 14).onAppear { store.ask(["do": "checks"]) { ok, error in store.checks = ok as? [[String: String]] ?? []; note = error ?? "" } }
+        }.padding(.top, 14)
+            .onAppear {
+                refreshPerms()
+                store.ask(["do": "checks"]) { ok, error in store.checks = ok as? [[String: String]] ?? []; note = error ?? "" }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPerms() }
         Group_(c: c, name: "The settings file")
         Text("Everything here is in \((store.file as NSString).abbreviatingWithTildeInPath). You can edit it yourself, and an open orb follows at once. A new file says at every line what it does.").font(.system(size: 13)).foregroundStyle(c.quiet).fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
             Button("Open the file") {
                 store.ask(["do": "file"]) { ok, _ in
                     guard let path = ok as? String else { return }
-                    NSWorkspace.shared.open([URL(filePath: path)], withApplicationAt: URL(filePath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                    let url = URL(filePath: path)
+                    if !NSWorkspace.shared.open(url) {
+                        NSWorkspace.shared.open([url], withApplicationAt: URL(filePath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                    }
                 }
             }.buttonStyle(Plain(c))
             Button(sure ? "Put every setting back?" : "Start over") {
@@ -840,7 +1108,8 @@ private struct CheckupPage: View {
         }.padding(.top, 14)
         Text("Softfall \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""), \(Bundle.main.object(forInfoDictionaryKey: "SoftfallBuild") as? String ?? "")").font(.system(size: 13)).foregroundStyle(c.quiet).padding(.top, 24)
     }
-    private func one(_ name: String, _ state: String, _ text: String, _ fix: String) -> some View {
+    private func refreshPerms() { perms = [Allowed.hands, Allowed.eyes, Allowed.ears] }
+    private func one(_ name: String, _ state: String, _ text: String, _ fix: String, allow: (() -> Void)? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
             Circle().fill(state == "good" ? c.accent : state == "bad" ? c.warn : c.quiet).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
@@ -849,6 +1118,7 @@ private struct CheckupPage: View {
                 if !fix.isEmpty { Text(fix).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 11).padding(.vertical, 6).background(c.lift, in: .rect(cornerRadius: 9, style: .continuous)).padding(.top, 5) }
             }
             Spacer(minLength: 0)
+            if let allow { Button("Allow", action: allow).buttonStyle(Plain(c)) }
         }.padding(.vertical, 12).overlay(alignment: .bottom) { c.line.frame(height: 1) }
     }
 }

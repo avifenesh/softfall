@@ -1,6 +1,6 @@
 """Right and double clicks, dragging, switching windows, marks, watching, memory and mute, on a real desktop with a real planner.
 
-usage: tests/desk.sh /usr/bin/python3 tests/more.py [NAME ...]     DESKTOP=X11 and Hyprland work too
+usage: [SOFTFALL_TEST_PLANNER=codex] tests/desk.sh /usr/bin/python3 tests/more.py [NAME ...]     DESKTOP=X11 and Hyprland work too
 """
 
 import json
@@ -65,8 +65,9 @@ def seen(what, since):
 LOG.unlink(missing_ok=True)
 WAV.unlink(missing_ok=True)
 settings.path.unlink(missing_ok=True)
+settings.save("planner", os.getenv("SOFTFALL_TEST_PLANNER", "claude"))
 settings.save("behavior.accept_requests", True)
-chrome = ["google-chrome-stable", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--force-renderer-accessibility", "--window-size=1000,760", f"--ozone-platform={'x11' if kind == 'X11' else 'wayland'}"]
+chrome = ["google-chrome-stable", f"--user-data-dir={os.environ['XDG_CONFIG_HOME']}/more-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--force-renderer-accessibility", "--window-size=1000,760", f"--ozone-platform={'x11' if kind == 'X11' else 'wayland'}"]
 subprocess.Popen([*chrome, f"file://{root}/tests/chat.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 check(until(lambda: "Chat 0" in titles()), "the first window is open")
 subprocess.Popen([*chrome, "--new-window", f"file://{root}/tests/pad.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -90,6 +91,12 @@ def task(name, request, good, shown=None, seconds=8, aloud=False):
     if aloud:
         _, end = say(name)
         time.sleep(end - at + 1)
+        if name == "remember":
+            prompt = wait(lambda e: e["t"] == "hold" and e["what"].startswith("Remember") and "green tea" in e["what"].lower(), seconds, at)
+            check(prompt and not settings.memories(), "memory waits for confirmation")
+            if not prompt:
+                return
+            say("confirm-memory")
     else:
         def job():
             while "busy" in (answer := ask(request)) and time.monotonic() - at < 30:
