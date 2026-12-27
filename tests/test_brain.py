@@ -815,7 +815,7 @@ class Words(unittest.TestCase):
         self.until(lambda: not self.b.carry and any("Find the message from Dana" in x for x in self.asked), 12)
 
     def test_close_it_is_understood_when_it_was_asked_for(self):
-        for heard, yes in (("Close it.", True), ("Softfall, close it.", True), ("Okay, close it now.", True), ("Clothes it.", True), ("Closes.", True), ("Don't close it.", False), ("Yeah.", False), ("Close.", False), ("Closed.", False)):
+        for heard, yes in (("Close it.", True), ("Softfall, close it.", True), ("Okay, close it now.", True), ("Clothes it.", True), ("Closes.", True), ("Close eight.", True), ("Closet, closet, closet", True), ("Mm close it.", True), ("Hmm, close it?", False), ("Close the other window.", False), ("Don't close it.", False), ("Yeah.", False), ("Close.", False), ("Closed.", False)):
             did = len(self.b.hands.did)
             self.b.events.put({"t": "text", "text": "save it"})
             self.until(lambda did=did: len(self.b.hands.did) > did and not self.b.busy)

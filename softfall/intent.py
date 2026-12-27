@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 MAC = sys.platform == "darwin"
 CMD = "Super_L" if MAC else "Control_L"  # the key that shortcuts use
-FILLER = r"(?:(?:um+|uh+|please|okay|ok|so|now|just|hey|hi|softfall|can you|could you|would you|will you|i want you to|i need you to|i'd like you to|let's|go ahead and|and|then|also)\b[\s,.]*)*"
+FILLER = r"(?:(?:um+|uh+|mm+|hm+|please|okay|ok|so|now|just|hey|hi|softfall|can you|could you|would you|will you|i want you to|i need you to|i'd like you to|let's|go ahead and|and|then|also)\b[\s,.]*)*"
 VERB = (
     r"(?:open(?: up)?|launch|start|switch (?:over )?to|focus(?: on)?|bring up|"
     r"scroll|click(?: on)?|press|tap(?: on)?|hit|select|choose|toggle|check|"
@@ -185,10 +185,14 @@ ASSISTANT = re.compile(r"chatgpt|claude|codex|gemini|copilot|cursor|antigravity|
 BROWSER = re.compile(r"chrom|firefox|safari|brave|edge|vivaldi|opera|\bzen\b|\barc\b", re.IGNORECASE)
 # A recognizer writes "Yeah." for coughs, noise and sometimes for "no", so that word alone is not a yes.
 YES = re.compile(r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*")
+IT = "(?:it|eat|eight|ate|hit|that|this)"
 # How the speech models write "close it" and "delete it" when they get them wrong. Only an answer to that question may sound like this.
 SOUNDS = {
-    "close it": re.compile(r"(?:close[ds]?|clothes?|clothing) (?:it|eat|that|this)(?: (?:please|now))*|closes"),
-    "delete it": re.compile(r"deleted? (?:it|eat|that|this)(?: (?:please|now))*|deleted"),
+    answer: re.compile(rf"(?:yes )*(?:(?:{words})(?: |$))+") for answer, words in {
+        "close it": rf"(?:close[ds]?|clothes?|clothing) {IT}|closet|closes",
+        "delete it": rf"deleted? {IT}|deleted",
+        "yes, do it": rf"yes (?:do|to|due|dew) {IT}",
+    }.items()
 }
 # "write Dana as the name, put ... in the message, and send it" fills in a form. Only the planner can do that.
 FORM = re.compile(
@@ -225,6 +229,8 @@ def bare(text):
 
 def agrees(text, answer=""):
     """Is this a yes to a question that asked for these words?"""
+    if re.match(r"\W*(?:mm+|hm+)\b.*\?", text, re.IGNORECASE):
+        return False  # "Hmm, close it?" only reads the question
     said = bare(text)
     return any(YES.fullmatch(x) for x in (norm(text), said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
 

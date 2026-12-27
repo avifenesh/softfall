@@ -291,6 +291,21 @@ class Streaming(unittest.TestCase):
         for text in ("yeah", "yep", "yeah yeah", "yes i told him", "please", "softfall", "no", "yes but not now", "close", "ok"):
             self.assertFalse(YES.fullmatch(text), text)
 
+    def test_the_answer_counts_however_it_was_heard(self):
+        for answer, heard in (
+            ("close it", ("Close eight.", "Closet, closet, closet", "Mm close it.", "Hmm, close it please.", "Close ate.", "Clothes hit.", "Close it, close it.", "Closes.", "Yes, close eight.")),
+            ("delete it", ("Delete eight.", "Mm delete it.", "Deleted, deleted.")),
+            ("yes, do it", ("Yes, do eight.", "Yes to it.", "Mm yes, do it.", "Yes. Do it, do it.")),
+        ):
+            for text in heard:
+                self.assertTrue(intent.agrees(text, answer), text)
+        for answer in intent.SOUNDS:
+            for text in ("Close eight tabs.", "Closet door.", "Closed.", "Don't close it.", "Mm no.", "Close the other window.", "Close it and open mail.", "Yeah.", "Mm-hmm.", "Mm.", "Delete eight files.", "Buy eight.",
+                         "Do eight.", "To it.", "Hmm, close it?", "Mm, delete it?", "Close it? No.", "Yes, do it later.", "Yes to eight people.", "Close the text editor."):
+                self.assertFalse(intent.agrees(text, answer), (text, answer))
+        for text in ("Close eight.", "Closet."):  # only where these words were asked for
+            self.assertFalse(intent.agrees(text, "yes, do it") or intent.agrees(text, "delete it"), text)
+
     def test_open_requests_go_to_the_planner(self):
         got, rest = stream("Write an email to Dana about Friday")
         self.assertEqual((got, rest), ([], "Write an email to Dana about Friday"))
