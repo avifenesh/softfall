@@ -17,7 +17,7 @@ for at in ../../../agent-sh/computer-use-mac ../../computer-use-mac; do [ -n "$h
 if [ -z "$helper" ]; then
   helper=$PWD/build/computer-use-mac
   git clone -q https://github.com/agent-sh/computer-use-mac "$helper"
-  git -C "$helper" checkout -q 53a5d0696c0decba5a5aabb92a75edb3b9c4b354
+  git -C "$helper" checkout -q b6af40d7d5b4088d9b9fd3b20b25fb83cd21c1ad
 fi
 "$helper/build.sh"
 grep -q visible_only= "$helper/build/computer-use-mac" || { echo "computer-use-mac in $helper is older than Softfall needs. Update it."; exit 1; }
