@@ -312,6 +312,40 @@ class Typing(unittest.TestCase):
 
 
 class Memory(unittest.TestCase):
+    def test_common_words_do_not_share_other_requests_or_installed_apps(self):
+        asked = []
+        now = time.monotonic()
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
+                                see=self.fail, lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail,
+                                steps=[(now - 30, "Typing private text", "Draft"), (now - 1, "Clicked save", "Page")])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={"private app": "app"}, desk={"windows": []}, pause=self.fail), brain)
+        planner.past = ["An old private request", "Save this page"]
+        planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
+        for words in ("What buttons are there?", "Use the last line and then scroll down.", "Write that it works.", "Do that again."):
+            question = Talk()
+            question.update(words, True)
+            planner.steps(question, str, window())
+        self.assertEqual(len(asked), 4)
+        self.assertFalse(any("private" in text for text in asked))
+        self.assertEqual([i for i, text in enumerate(asked) if "Save this page" in text], [3])
+        self.assertFalse(any("Clicked save" in text for text in asked))
+        self.assertFalse(any('"for":' in text for text in asked))
+
+    def test_app_lookup_cannot_request_history(self):
+        replies = iter(['{"do":"look","for":"step"}', '{"do":"done"}'])
+        asked = []
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
+                                see=window, fresh=threading.Event(), lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail,
+                                steps=[(time.monotonic() - 1, "Private step", "Page")])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={"notes": "app"}, desk={"windows": []}, pause=lambda _: None), brain)
+        planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or [next(replies)])
+        question = Talk()
+        question.update("Launch the notebook", True)
+        planner.steps(question, str, window())
+        self.assertIn('"for":"apps"', asked[0])
+        self.assertNotIn('"step"', asked[0])
+        self.assertNotIn("Private step", "".join(asked))
+
     def test_language_alone_does_not_share_history_or_the_app_list(self):
         asked, replies = [], iter(['{"do":"done"}', '{"do":"look","for":"answer"}', '{"do":"done"}',
                                    '{"do":"look","for":"apps"}', '{"do":"done"}'])

@@ -59,10 +59,12 @@ ASKS = re.compile(r"\b(?:is|are)[.?\s]*$", re.IGNORECASE)  # "how much 12 times 
 TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|send|say|saying|note|let (?:\w+ ){1,3}know)\b", re.IGNORECASE)  # dictation without a word such as "write"
 QUICK = "\nAnswer at once, without thinking first."
 MEMORY = 600  # seconds that a step is worth mentioning
-FOLLOW_UP = re.compile(r"\b(again|same|other|previous|earlier|last|before|undo|redo|repeat|back|instead|continue|another|more|it|that|those|them|there|then|too)\b", re.I)
+HISTORY_CUE = re.compile(r"\b(again|same|other one|previously|earlier|undo|redo|repeat|continue|(?:last|previous) (?:step|action)|did (?:you|I) (?:just )?do)\b", re.I)
+APP_CUE = re.compile(r"\b(open|launch|start|switch|bring|run|apps?|applications?|programs?|installed)\b", re.I)
+FOLLOW_UP = re.compile(r"\b(?:the same(?: thing)? (?:in|on|as before)|(?:do|repeat|undo|redo) (?:it|that)|as (?:before|last time))\b|^(?:again|repeat|undo|redo)[.!?]*$", re.I)
 LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last |previous )?(?:answer|reply))\b", re.I)
 LAST_REQUEST = re.compile(r"\b(?:did I (?:just )?(?:ask|say|request|tell)|my (?:last |previous )?(?:question|request))\b", re.I)
-APP_REQUEST = re.compile(r"\b(open|launch|start|switch|bring|run|use|using|app[s]?|applications?|programs?|installed)\b", re.I)
+APP_REQUEST = re.compile(r"\b(?:what|which|list|show|available|installed)\b.*\b(?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:installed|available)\b", re.I)
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 DENSE = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff"  # Thai, Chinese, Japanese and others write no spaces
 ENDS = re.compile(rf"(?:[^\s(\[{{¿¡“‘«„/@_{DENSE}-]|(?<!\w)-)$")  # a space may follow
@@ -457,6 +459,37 @@ def recent(steps, now):
     return "Your own steps for earlier requests, oldest first. The request below is new and still has to be done, even when it sounds the same:\n" + "\n".join(lines) + "\n\n" if lines else ""
 
 
+def request_context(text, past, steps, apps, began):
+    """Return the context the person named and the specific lookups to offer."""
+    send, choices = "", {}
+    english = gate.is_english(text)
+    history = [s for s in steps if s[0] < began]
+    now = time.monotonic()
+    last = f"Previous request: {past[-1]}\n" if past else "No previous request.\n"
+    answer = recent([s for s in history if s[1].startswith("Said: ")][-1:], now) or "No recent answer.\n"
+    step = recent(history[-1:], now) or "No recent step.\n"
+    if LAST_ANSWER.search(text):
+        send += answer
+    elif LAST_REQUEST.search(text):
+        send += last
+    elif FOLLOW_UP.search(text):
+        send += last if past else step
+    elif not english or HISTORY_CUE.search(text):
+        choices.update(request=last, answer=answer, step=step)
+
+    if not english or APP_CUE.search(text):
+        names = "Apps: " + (", ".join(sorted(apps)[:90]) or "(none)") + "\n\n"
+        if APP_REQUEST.search(text):
+            send += names
+        else:
+            choices["apps"] = names
+    if choices:
+        labels = {"apps": "installed app names", "request": "last request", "answer": "last answer", "step": "last action"}
+        options = ", ".join(f'"{k}" for {labels[k]}' for k in choices)
+        send += f'Only if needed, request context with {{"do":"look","for":"{next(iter(choices))}"}}. Options: {options}.\n'
+    return send, choices
+
+
 def called(node, what=""):
     """What to call a control. what: the model's word for it, if it says nothing itself."""
     if name := label(node):
@@ -822,7 +855,7 @@ class Planner:
             if self.asked:  # what was held back is no context for the next request
                 # A new request starts clean, with the next process already loading.
                 if self.took:  # other talk is no context for the next request
-                    self.past.append(left(talk.text))
+                    self.past = [left(talk.text)]
                 if getattr(self.brain, "_shut_down", False) is not True:
                     self.connect()
 
@@ -834,9 +867,8 @@ class Planner:
     def steps(self, talk, left, look):
         hands, brain = self.hands, self.brain
         talk.began = talk.began or time.monotonic()
-        ask = ""
-        sent_history = sent_apps = False
-        requested = None
+        ask, requested = "", ""
+        lookup = None
         did = self.did = talk.did
         trouble, base, rounds, idle = "", None, 0, 0
         self.tail, self.part = (self.tail, self.part) if did else ("", None)
@@ -894,32 +926,9 @@ class Planner:
             # continuation may introduce a reference missing from the prefix.
             if sent is None:
                 ask += about(brain.conf)
-            # The English cues below do not cover every language. Offer a
-            # lookup instead of attaching earlier conversations to every turn.
-            lookup = final and not gate.is_english(text)
-            if lookup and not requested:
-                ask += 'Only if needed, ask for missing context with {"do":"look","for":"apps"} (installed names), or use "request", "answer" or "step" for the last one.\n'
-            if not sent_history:
-                history = [s for s in brain.steps if s[0] < talk.began]
-                if requested == "answer" or LAST_ANSWER.search(text):
-                    ask += recent([s for s in history if s[1].startswith("Said: ")][-1:], time.monotonic())
-                    sent_history = True
-                elif requested == "request" or LAST_REQUEST.search(text):
-                    if self.past:
-                        ask += f"Previous request: {self.past[-1]}\n"
-                    sent_history = True
-                elif requested == "step":
-                    ask += recent(history[-1:], time.monotonic())
-                    sent_history = True
-                elif FOLLOW_UP.search(text):
-                    if self.past:
-                        ask += "Completed requests: " + "; ".join(self.past[-5:]) + "\n"
-                    ask += recent(history, time.monotonic())
-                    sent_history = True
-            if not sent_apps and (requested == "apps" or APP_REQUEST.search(text)):
-                ask += "Apps: " + (", ".join(sorted(hands.apps)[:90]) or "(none)") + "\n\n"
-                sent_apps = True
-            requested = None
+            if final and lookup is None:
+                context, lookup = request_context(text, self.past, brain.steps, hands.apps, talk.began)
+                ask += context
             rounds += final
             words = json.dumps(text, ensure_ascii=False)
             if look.win:
@@ -990,8 +999,10 @@ class Planner:
                     step["n"] = meant(step, look)
                 if do == "look":
                     want = step.get("for")
-                    if lookup and ((want == "apps" and not sent_apps) or (want in ("answer", "request", "step") and not sent_history)):
-                        requested, more = want, True
+                    if lookup and isinstance(want, str) and want in lookup:
+                        requested, more = lookup.pop(want), True
+                        if want != "apps":
+                            lookup = {k: v for k, v in lookup.items() if k == "apps"}
                         break  # no new screen or pause for a context lookup
                     more = looked = True
                     break
@@ -1076,7 +1087,7 @@ class Planner:
                 raise Trouble(words[:200] or "I didn’t get an answer from the planner.")
             if not more and spoke and not moved and self.settled(talk, left, base):
                 return
-            ask = ""
+            ask, requested = requested, ""
             idle = idle + 1 if looked and len(did) == before else 0
             if looked or len(did) > before or trouble:
                 # Asked to look again with nothing done since: something is still loading, so wait longer each time.
