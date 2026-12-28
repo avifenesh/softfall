@@ -879,11 +879,15 @@ class Words(unittest.TestCase):
         self.assertEqual(brain.question("key", "Alt_L+F4", "Google Chrome")[0], "Close this Google Chrome window?")
 
     def test_close_confirmation_names_the_actual_scope(self):
-        self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "window")[0], "Close this TextEdit window?")
-        self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "document")[0], "Close this document in TextEdit?")
-        self.assertEqual(brain.question("key", "Super_L+Shift_L+w", "Firefox", "window")[0], "Close this Firefox window and its tabs?")
-        self.assertEqual(brain.question("key", "Super_L+q", "Firefox", "app")[0], "Quit Firefox?")
-        self.assertEqual(brain.question("key", "Super_L+w", "Editor", "it")[0], "Close this in Editor?")
+        with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
+            self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "window")[0], "Close this TextEdit window?")
+            self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "document")[0], "Close this document in TextEdit?")
+            self.assertEqual(brain.question("key", "Super_L+Shift_L+w", "Firefox", "window")[0], "Close this Firefox window and its tabs?")
+            self.assertEqual(brain.question("key", "Super_L+q", "Firefox", "app")[0], "Quit Firefox?")
+            self.assertEqual(brain.question("key", "Super_L+w", "Editor", "it")[0], "Close this in Editor?")
+        with mock.patch.multiple(intent, MAC=False, CMD="Control_L"):
+            self.assertEqual(brain.question("key", "Alt_L+F4", "Editor", "window")[0], "Close this Editor window?")
+            self.assertEqual(brain.question("key", "Control_L+w", "Editor", "it")[0], "Close this in Editor?")
 
     def test_a_waiting_sentence_survives_a_question(self):
         self.slow(1)
