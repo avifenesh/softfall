@@ -269,8 +269,10 @@ class OpenCodeAndHarnessTests(AdapterBase):
                 m = json.loads(line)
                 seen["messages"].append(m)
                 if log_path:
-                    with open(log_path, "w") as f:
+                    # The reader can overlap a fire-and-forget session/close.
+                    with open(log_path + ".tmp", "w") as f:
                         json.dump(seen, f)
+                    os.replace(log_path + ".tmp", log_path)
                 method = m.get("method")
                 if method == "initialize":
                     caps = {{"promptCapabilities": {{"image": False}}}} if mode == "no_img_cap" else {{"sessionCapabilities": {{"close": {{}}}}}}
