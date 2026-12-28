@@ -240,6 +240,16 @@ class CodexAdapterTests(AdapterBase):
 
 
 class OpenCodeAndHarnessTests(AdapterBase):
+    def test_a_version_timeout_cannot_select_the_unfiltered_legacy_path(self):
+        command = str(self.bin_dir / "opencode")
+        timeout = subprocess.TimeoutExpired(command, 1)
+        with mock.patch.object(subprocess, "check_output", side_effect=[timeout, b"opencode v2.6.7\n"]) as check:
+            self.assertTrue(models.opencode_context_hook(command))
+            self.assertEqual(check.call_count, 2)
+        with mock.patch.object(subprocess, "check_output", return_value=b"unknown"):
+            with self.assertRaises(models.Trouble):
+                models.opencode_context_hook(command + "-unknown")
+
     def _write_acp_script(self, name, mode="normal", log_file=None, delay=0.0):
         return self.make_executable(
             name,

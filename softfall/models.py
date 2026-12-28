@@ -586,15 +586,25 @@ class Harness(Rpc):
 @functools.cache
 def opencode_context_hook(executable):
     """The 2.6 plugin API labels individual instruction sources."""
-    if executable:
+    if not executable:
+        raise Trouble("OpenCode isn’t installed.")
+    # A cold start can time out. Only cache a confirmed version. Guessing
+    # 'legacy' would start configured MCP servers on a modern installation.
+    for attempt in range(2):
         try:
             version = subprocess.check_output([executable, "--version"], stdin=subprocess.DEVNULL,
                                               stderr=subprocess.DEVNULL, timeout=1)
+        except subprocess.TimeoutExpired:
+            if attempt == 0:
+                continue
+            break
         except (subprocess.SubprocessError, OSError):
-            return False
+            break
         match = re.search(rb"\b[vV]?(\d+)\.(\d+)\.", version)
-        return bool(match and tuple(map(int, match.groups())) >= (2, 6))
-    return False
+        if match:
+            return tuple(map(int, match.groups())) >= (2, 6)
+        break
+    raise Trouble("Could not check the OpenCode version. Please check opencode --version.")
 
 
 class OpenCode(Harness):
