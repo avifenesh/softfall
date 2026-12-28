@@ -19,6 +19,8 @@ import shutil
 import signal
 import ssl
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -425,11 +427,31 @@ class Codex(Rpc):
     OFF = ("shell_tool", "unified_exec", "apps", "plugins", "memories", "multi_agent", "collaboration_modes", "goals", "code_mode_host",
            "browser_use", "computer_use", "in_app_browser", "image_generation", "view_image", "tool_suggest", "sleep_tool", "hooks")
     WORDS = ("userMessage", "agentMessage", "reasoning")
+    CONTEXT = {
+        "skills.include_instructions": False, "skills.bundled.enabled": False, "project_doc_max_bytes": 0,
+        "include_environment_context": False, "include_apps_instructions": False,
+        "include_collaboration_mode_instructions": False, "include_permissions_instructions": False,
+        "personality": "none",
+    }
+
+    @staticmethod
+    def command():
+        cmd = ["codex", "app-server", *(x for f in Codex.OFF for x in ("--disable", f)), "-c", 'web_search="disabled"', "-c", "notify=[]"]
+        # project_doc_max_bytes only controls project files. The app server
+        # reads global instructions separately. Keep the real login and its
+        # refresh lock in place and limit file reads for this child only.
+        if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
+            root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+            files = [root / "AGENTS.md", root / "AGENTS.override.md"]
+            if any(p.is_file() for p in files):
+                profile = '(version 1)(allow default)(deny file-read-data (literal (param "DOC")) (literal (param "OVERRIDE")))'
+                cmd = ["/usr/bin/sandbox-exec", "-D", f"DOC={files[0]}", "-D", f"OVERRIDE={files[1]}", "-p", profile, *cmd]
+        return cmd
 
     def __init__(self, *args):
         super().__init__(*args)
         self.thread = None
-        self.start(["codex", "app-server", *(x for f in self.OFF for x in ("--disable", f)), "-c", 'web_search="disabled"', "-c", "notify=[]"])
+        self.start(self.command())
         try:
             self.hello = self.request("initialize", clientInfo={"name": "softfall", "version": settings.VERSION})
         except BaseException:
@@ -458,7 +480,7 @@ class Codex(Rpc):
         servers = self.reply(self.request("config/read"), alive)["config"].get("mcp_servers") or {}
         self.thread = self.reply(self.request(
             "thread/start", cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=model,
-            baseInstructions=self.system, config={f"mcp_servers.{s}.enabled": False for s in servers},
+            baseInstructions=self.system, config=self.CONTEXT | {f"mcp_servers.{s}.enabled": False for s in servers},
         ), alive)["thread"]["id"]
 
     def send(self, message, picture):
@@ -511,7 +533,8 @@ class Harness(Rpc):
         self.start([os.path.expanduser(x) for x in self.conf["command"]] + quiet)  # Qwen Code would keep every question on disk
 
     def open(self, alive=lambda: None):
-        self.can = (self.reply(self.hello, alive) or {}).get("agentCapabilities") or {}
+        if not hasattr(self, "can"):
+            self.can = (self.reply(self.hello, alive) or {}).get("agentCapabilities") or {}
         if self._uses_vision():
             prompt_caps = self.can.get("promptCapabilities")
             if isinstance(prompt_caps, dict) and prompt_caps.get("image") is False:
@@ -546,6 +569,9 @@ class Harness(Rpc):
         if e.get("method") == "session/request_permission":
             self.write(jsonrpc="2.0", id=e["id"], result={"outcome": {"outcome": "cancelled"}})
         elif e.get("method") == "session/update":
+            origin = e["params"].get("sessionId")
+            if origin and (not self.session or origin != self.session["sessionId"]):
+                return ""
             new = e["params"]["update"]
             if new["sessionUpdate"] == "agent_message_chunk":
                 return new["content"].get("text", "")
@@ -565,8 +591,39 @@ class OpenCode(Harness):
 
     def launch(self):
         agent = {"mode": "primary", "prompt": self.system, "permission": {"*": "deny"}}
-        conf = {"permission": {"*": "deny"}, "agent": {"softfall": agent}, "default_agent": "softfall"}
-        self.start(["opencode", "acp"], OPENCODE_CONFIG_CONTENT=json.dumps(conf))
+        agents = {"softfall": agent, "title": {"disable": True}, "summary": {"disable": True}}
+        conf = {"permission": {"*": "deny"}, "agent": agents, "default_agent": "softfall"}
+        # Load provider configuration at its original path without also
+        # discovering the user's coding instructions, agents and skills.
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or config / "opencode")
+        files = [p for name in ("config.json", "opencode.json", "opencode.jsonc") if (p := root / name).is_file()]
+        self.directory = tempfile.TemporaryDirectory(prefix="softfall-opencode-")
+        env = {"OPENCODE_CONFIG_DIR": self.directory.name, "OPENCODE_CONFIG_PROJECT_DISABLE": "1",
+               "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+        try:
+            if len(files) == 1 and not os.environ.get("OPENCODE_CONFIG"):
+                env["OPENCODE_CONFIG"] = str(files[0].absolute())
+            else:
+                for path in files:
+                    (Path(self.directory.name) / path.name).symlink_to(path.absolute())
+            self.start(["opencode", "acp"], OPENCODE_CONFIG_CONTENT=json.dumps(conf), **env)
+        except BaseException:
+            self.directory.cleanup()
+            raise
+
+    def forget(self):
+        # A new ACP session keeps the connection but drops the transcript.
+        session, self.session = self.session, None
+        if session and "close" in (self.can.get("sessionCapabilities") or {}):
+            # No need to block the next decision on detaching the old session.
+            # The next reply loop ignores responses to other request IDs.
+            with contextlib.suppress(Trouble):
+                self.request("session/close", sessionId=session["sessionId"])
+
+    def close(self):
+        super().close()
+        self.directory.cleanup()
 
 
 class Pi(Program):
@@ -773,6 +830,10 @@ class Http(Model):
         self.seen = None  # the newest picture, and which message brought it
         self._ask_cancel = None
         self._ask_alive = None
+
+    def forget(self):
+        self.messages.clear()
+        self.seen = None
 
     def headers(self):
         if self.secret is None:

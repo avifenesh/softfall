@@ -160,6 +160,11 @@ class Streaming(unittest.TestCase):
         for short in ("Type we will see you all soon Dana and click", "Type we will see you all soon Dana and click the send button"):
             self.assertFalse(Intent().beyond(short, world), short)
 
+    def test_screen_question_waits_for_its_object_before_the_first_image(self):
+        for words in ("What are the names of the two", "Where is the icon I need to", "How many rows are in the first"):
+            self.assertFalse(Intent().beyond(words, world))
+        self.assertTrue(Intent().beyond("Put the new order in the latest message from Dana", world))
+
     def test_dictation_keeps_a_word_that_began_like_an_order(self):
         # Every word is typed or handed on, also when "check" was heard before "checked".
         for heard, said in (

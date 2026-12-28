@@ -326,6 +326,15 @@ class Memory(unittest.TestCase):
         self.assertNotIn("Ancient", asked[0])
         self.assertEqual(recent([], now), "")
 
+        planner.past = ["Write the private message to Dana."]
+        planner.hands.apps = {"unrelated editor": "editor"}
+        question = Talk()
+        question.update("What buttons are on the screen?", True)
+        planner.steps(question, str, window())
+        self.assertNotIn("Dana", asked[1])
+        self.assertNotIn("unrelated editor", asked[1])
+        self.assertIn("What buttons", asked[1])
+
 
 class SafetyAndLocalization(unittest.TestCase):
     """Regression coverage for SF-04, SF-02 line splitting, SF-06 label(), and SF-20 open()/mac indexing."""

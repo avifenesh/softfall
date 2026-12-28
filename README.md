@@ -120,7 +120,9 @@ model = "some/model"
 <summary><b>The small model in front</b></summary>
 <br>
 
-Most half sentences and much other talk need no planner, and asking one costs far more than reading a line. So a small model comes first and answers with one word, pass or hold. Only a pass reaches the planner. If it fails or takes too long, the planner is asked.
+The small model answers with one word, pass or hold. It judges one thing at a time. While you speak, it checks whether there is a complete step to take. Once you finish, it checks whether you meant to ask the computer. When watching a window, it checks for the change you requested. A clear final request can go ahead while a check of the first few words is still running. If the check fails or times out, the planner is asked.
+
+Each check starts without earlier decisions. OpenCode keeps the connection open and starts a fresh session with the chosen model and effort. Softfall loads the OpenCode settings file separately from project rules and skills. With Codex it switches off the skill list and project instructions. On macOS it also restricts the child process from reading the global Codex `AGENTS.md` files when `sandbox-exec` is available. Your usual coding sessions keep their settings.
 
 By default it is the cheapest model of the same account, such as Claude Haiku. When it holds something that sounded like a request, the orb shows "Not for me" with the words it heard. Begin with "Softfall" and it always counts.
 
@@ -154,6 +156,7 @@ Claude is not in this list, because Claude Code's voice input is not open to oth
 | | Goes out | Stays |
 |---|---|---|
 | Plain commands: open, scroll, click, press | nothing | everything, unless a page is opened |
+| Small model | the current words and kinds of steps already taken, or the condition and window being watched, including a picture if enabled and available | your voice and voice print |
 | Longer requests | your words as text, the text and a picture of the window in use, and the titles of the others, to **the model you chose** | your voice, your voice print, the settings and keys |
 | Another speech model, if you choose one | the sound of finished sentences for Softfall. For a minute after a request that is everything you say | plain commands, other talk before and after that, strangers once it knows your voice |
 | A local model | nothing | everything |

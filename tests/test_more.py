@@ -556,6 +556,24 @@ class Watching(unittest.TestCase):
         self.assertIs(planner.happened(Watch("x", "", 1, 0), look()), False)
         self.assertEqual(asked, [])
 
+    def test_watch_guard_gets_status_without_unrelated_fields_or_a_disabled_picture(self):
+        seen, planner = [], Planner.__new__(Planner)
+        guard = SimpleNamespace(ask=lambda text, alive, pic, **kw: seen.append((text, pic)) or False)
+        planner.brain = SimpleNamespace(conf={"behavior": {"see": False}}, decider=guard)
+        planner.hands, planner.model = SimpleNamespace(alive=None), object()
+        state = look()
+        state.picture = View("cached", 400, 300, {})
+        state.nodes.extend([
+            {"index": 5, "role": "entry", "name": "Draft", "states": ["editable"], "text": {"content": "Unrelated draft"}},
+            {"index": 6, "role": "label", "name": "Download complete"},
+        ])
+        self.assertFalse(planner.happened(Watch("download finished", "", 1, 0), state))
+        text, picture = seen[0]
+        self.assertIsNone(picture)
+        self.assertIn("Download complete", text)
+        self.assertNotIn("Unrelated draft", text)
+        self.assertNotIn("Other windows", text)
+
     def test_a_closed_window_ends_it(self):
         brain, said = Brain.__new__(Brain), []
         brain.hands, brain.say = SimpleNamespace(desk={"focus": None, "windows": []}), said.append

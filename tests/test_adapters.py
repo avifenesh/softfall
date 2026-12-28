@@ -158,7 +158,13 @@ class CodexAdapterTests(AdapterBase):
         self.assertIn("shell_tool", recorded["argv"])
         self.assertIn('web_search="disabled"', recorded["argv"])
         thread_req = next(x for x in recorded["messages"] if x.get("method") == "thread/start")
-        self.assertEqual(thread_req["params"]["config"], {"mcp_servers.fs.enabled": False})
+        config = thread_req["params"]["config"]
+        self.assertIs(config["mcp_servers.fs.enabled"], False)
+        self.assertIs(config["skills.include_instructions"], False)
+        self.assertIs(config["skills.bundled.enabled"], False)
+        self.assertEqual(config["project_doc_max_bytes"], 0)
+        self.assertIs(config["include_environment_context"], False)
+        self.assertEqual(thread_req["params"]["baseInstructions"], "sys")
         self.assertEqual(thread_req["params"]["sandbox"], "read-only")
 
         # Tool attempt triggers immediate SIGKILL + Trouble.
@@ -207,7 +213,10 @@ class OpenCodeAndHarnessTests(AdapterBase):
             mode = {mode!r}
             log_path = {str(log_file) if log_file else None!r}
             delay = {delay!r}
-            seen = {{"argv": sys.argv[1:], "env_conf": os.environ.get("OPENCODE_CONFIG_CONTENT"), "messages": []}}
+            seen = {{"argv": sys.argv[1:], "env_conf": os.environ.get("OPENCODE_CONFIG_CONTENT"), "messages": [],
+                    "config": os.getenv("OPENCODE_CONFIG"), "directory": os.getenv("OPENCODE_CONFIG_DIR"),
+                    "project_off": os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE"), "claude_off": os.getenv("OPENCODE_DISABLE_CLAUDE_CODE")}}
+            sessions = 0
             for line in sys.stdin:
                 m = json.loads(line)
                 seen["messages"].append(m)
@@ -216,9 +225,10 @@ class OpenCodeAndHarnessTests(AdapterBase):
                         json.dump(seen, f)
                 method = m.get("method")
                 if method == "initialize":
-                    caps = {{"promptCapabilities": {{"image": False}}}} if mode == "no_img_cap" else {{}}
+                    caps = {{"promptCapabilities": {{"image": False}}}} if mode == "no_img_cap" else {{"sessionCapabilities": {{"close": {{}}}}}}
                     print(json.dumps({{"id": m["id"], "result": {{"agentCapabilities": caps}}}}), flush=True)
                 elif method == "session/new":
+                    sessions += 1
                     if delay:
                         time.sleep(delay)
                     cur_mode = "wrong" if mode == "bad_mode" else "softfall"
@@ -227,7 +237,7 @@ class OpenCodeAndHarnessTests(AdapterBase):
                         {{"id": "model", "currentValue": "m1", "options": [{{"value": "m1"}}, {{"value": "m2"}}]}},
                         {{"id": "reasoning_effort", "currentValue": "low", "options": [{{"value": "low"}}]}},
                     ]
-                    print(json.dumps({{"id": m["id"], "result": {{"sessionId": "s1", "configOptions": opts}}}}), flush=True)
+                    print(json.dumps({{"id": m["id"], "result": {{"sessionId": "s" + str(sessions), "configOptions": opts}}}}), flush=True)
                 elif method == "session/set_config_option":
                     print(json.dumps({{"id": m["id"], "result": {{"ok": True}}}}), flush=True)
                 elif method == "session/prompt":
@@ -249,6 +259,41 @@ class OpenCodeAndHarnessTests(AdapterBase):
                     print(json.dumps({{"id": m["id"], "result": {{"stopReason": "end_turn"}}}}), flush=True)
             """,
         )
+
+    def test_opencode_guard_reuses_process_without_history_or_project_rules(self):
+        root = Path(self.dir.name)
+        log = root / "guard.json"
+        config = root / "opencode.jsonc"
+        config.write_text("{}")
+        (root / "AGENTS.md").write_text("Unrelated project rules")
+        self._write_acp_script("opencode", log_file=log)
+        brain = SimpleNamespace(conf=settings.DEFAULTS, log=lambda *_, **__: None, say=self.fail)
+        guard = decide.Decider(brain)
+        self.addCleanup(guard.close)
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(root), OPENCODE_CONFIG=""):
+            model = models.OpenCode("opencode", {"model": "m2", "effort": "low"}, decide.SYSTEM)
+            guard.model = model
+            guard.ask("SPEECH THAT ENDED: Dinner is ready", lambda: None)
+            guard.ask("WAIT FOR: Done\n\nNot yet", lambda: None)
+        self.assertIs(guard.model, model)
+        seen = json.loads(log.read_text())
+        self.assertEqual(seen["project_off"], "1")
+        self.assertEqual(seen["claude_off"], "1")
+        self.assertEqual(seen["config"], str(config))
+        self.assertFalse((Path(seen["directory"]) / "AGENTS.md").exists())
+        prompts = [r["params"] for r in seen["messages"] if r["method"] == "session/prompt"]
+        self.assertEqual([p["sessionId"] for p in prompts], ["s1", "s2"])
+        self.assertNotIn("Dinner", str(prompts[1]))
+        self.assertIn(decide.RULES["SPEECH THAT ENDED"], prompts[0]["prompt"][0]["text"])
+        self.assertNotIn(decide.RULES["WAIT FOR"], prompts[0]["prompt"][0]["text"])
+        self.assertIn(decide.RULES["WAIT FOR"], prompts[1]["prompt"][0]["text"])
+        self.assertNotIn(decide.RULES["SPEECH THAT ENDED"], prompts[1]["prompt"][0]["text"])
+        self.assertEqual(sum(r["method"] == "initialize" for r in seen["messages"]), 1)
+        self.assertIn("s1", [r["params"]["sessionId"] for r in seen["messages"] if r["method"] == "session/close"])
+        options = [r["params"] for r in seen["messages"] if r["method"] == "session/set_config_option"]
+        for session in ("s1", "s2"):
+            self.assertEqual({p["configId"]: p["value"] for p in options if p["sessionId"] == session},
+                             {"reasoning_effort": "low", "model": "m2"})
 
     def test_opencode_config_permission_cancel_and_tool_sigkill(self):
         log_file = Path(self.dir.name) / "opencode_seen.json"

@@ -76,6 +76,25 @@ class Asking(unittest.TestCase):
         for word, want in (("pass", True), ("Hold.", False), ("I cannot say", True)):
             self.assertIs(self.decider(lambda *_, word=word: [word])[0].ask("x", lambda: None), want, word)
 
+    def test_http_guard_drops_the_previous_picture_and_words(self):
+        requests = []
+        out, _ = self.decider(None)
+        model = out.model = models.OpenAI("openai", settings.DEFAULTS["openai"], decide.SYSTEM)
+        self.addCleanup(model.close)
+
+        def respond(events, plain, seen, *_):
+            requests.append(seen or plain)
+            events.put({"choices": [{"delta": {"content": "hold"}}]})
+            events.put({"end": True})
+
+        model.fetch = respond
+        out.ask("WAIT FOR: Done\n\nPrivate title", lambda: None, "cGlj")
+        out.ask("SPEECH SO FAR: open the", lambda: None)
+        self.assertEqual(len(requests), 2)
+        self.assertIn("Private title", str(requests[0]))
+        self.assertNotIn("Private title", str(requests[1]))
+        self.assertNotIn("cGlj", str(requests[1]))
+
     def test_a_broken_one_lets_everything_through_and_says_so_once(self):
         def broken(*_):
             raise Trouble("Not reachable.")
@@ -207,6 +226,28 @@ class Speech(unittest.TestCase):
         gated, planned = self.plan("Open the settings of the page.", True, [], doubt=False)
         self.assertEqual((len(gated), len(planned)), (0, 1))
 
+    def test_clear_final_supersedes_a_slow_partial_check_only_for_a_known_speaker(self):
+        finished = "Can you put the word apricot in the note and save it?"
+        self.assertTrue(gate.certain(finished, "smart"))
+        for who, text, expect in (("known", finished, True), ("", finished, False), ("known", "Can you bring water?", False)):
+            talk = Talk()
+            talk.doubt = True
+            talk.update("Can you put the word apricot in the world?", False)
+            waited, accepted = [], []
+
+            def decide_partial(message, alive):
+                talk.who = who
+                talk.update(text, True)
+                alive()
+                waited.append(message)
+                return False
+
+            brain = SimpleNamespace(conf={"voice": {"attention": "smart"}}, accepted=lambda: accepted.append(1),
+                                    log=lambda *a, **kw: None, decider=SimpleNamespace(ask=decide_partial))
+            planner = Planner(SimpleNamespace(alive=lambda: None), brain)
+            self.assertEqual(planner.needed(talk.text, False, False, talk, []), expect)
+            self.assertEqual((bool(waited), bool(accepted)), (not expect, expect))
+
     def test_half_a_sentence_waits_for_the_rest(self):
         gated, planned = self.plan("Open the", False, [False], doubt=False, then="Open the settings of this page.")
         self.assertEqual((len(gated), len(planned)), (1, 1))
@@ -219,6 +260,15 @@ class Speech(unittest.TestCase):
         self.assertIn("The whole request", planned[0])
         self.assertIn(final, planned[0])
         self.assertNotIn("nose", planned[0])
+
+    def test_partial_guard_gets_completed_actions_without_typed_text_or_window_changes(self):
+        seen = []
+        brain = SimpleNamespace(decider=SimpleNamespace(ask=lambda text, *_: seen.append(text) or False))
+        planner = Planner(SimpleNamespace(alive=lambda: None), brain)
+        did = [{"step": '{"do":"type","text":"Personal draft"}', "status": "ok", "observed_diff": "window -> Dana"},
+               {"step": '{"do":"click","what":"Unsent"}', "status": "failed"}]
+        planner.needed("then scroll", False, False, Talk(), did)
+        self.assertEqual(seen, ["SPEECH SO FAR: then scroll\nDone already: type"])
 
     def test_said_to_softfall_it_goes_straight_to_the_planner(self):
         gated, planned = self.plan("and a bit lower", True, [], direct=True)

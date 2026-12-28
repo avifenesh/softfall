@@ -1016,6 +1016,10 @@ class Intent:
         if act and act.kind == "type" and n + 1 < len(clauses):
             # Dictation waits for what follows it, so that is what counts.
             left, act = " ".join(clauses[n + 1 :]), self.match(clauses[n + 1], True, world)
+        # An answer must wait for the whole question. Asking halfway sends
+        # the screen twice and queues the real question behind a "wait".
+        if re.match(r"^(?:what|where|when|which|who|why|how)\b", bare(left)):
+            return False
         return act is None and len(left.split()) >= 7
 
     def tail(self, clause):
