@@ -574,6 +574,19 @@ class Watching(unittest.TestCase):
         self.assertNotIn("Unrelated draft", text)
         self.assertNotIn("Other windows", text)
 
+        state.nodes.extend([
+            {"index": 7, "role": "entry", "name": "Address and search bar", "text": {"content": "https://private.invalid"}},
+            {"index": 8, "role": "entry", "name": "Email", "text": {"content": "Private message"}},
+            {"index": 9, "role": "entry", "name": "", "states": ["editable"], "text": {"content": "Private line\nSearch results ready"}},
+        ])
+        state.typing["address_bar"] = 7
+        self.assertFalse(planner.happened(Watch("Search results ready", "", 1, 0), state))
+        status = seen[-1][0].split("\n\n", 1)[1]
+        self.assertIn("Search results ready", status)
+        self.assertNotIn("private", status.lower())
+        self.assertFalse(planner.happened(Watch("the address bar has changed", "", 1, 0), state))
+        self.assertIn("https://private.invalid", seen[-1][0])
+
     def test_a_closed_window_ends_it(self):
         brain, said = Brain.__new__(Brain), []
         brain.hands, brain.say = SimpleNamespace(desk={"focus": None, "windows": []}), said.append

@@ -94,6 +94,15 @@ class Asking(unittest.TestCase):
         self.assertIn("Private title", str(requests[0]))
         self.assertNotIn("Private title", str(requests[1]))
         self.assertNotIn("cGlj", str(requests[1]))
+        # A single image was too large. The model still accepts smaller ones.
+        model.blind = True
+        model.reads_only = False
+        model.forget()
+        out.ask("WAIT FOR: Visible", lambda: None, "c21hbGw=")
+        self.assertIn("c21hbGw=", str(requests[-1]))
+        model.blind = model.reads_only = True
+        model.forget()
+        self.assertTrue(model.blind)
 
     def test_a_broken_one_lets_everything_through_and_says_so_once(self):
         def broken(*_):

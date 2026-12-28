@@ -834,6 +834,7 @@ class Http(Model):
     def forget(self):
         self.messages.clear()
         self.seen = None
+        self.blind = self.reads_only  # a single oversized image need not disable the next one
 
     def headers(self):
         if self.secret is None:

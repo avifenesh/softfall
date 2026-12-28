@@ -335,6 +335,15 @@ class Memory(unittest.TestCase):
         self.assertNotIn("unrelated editor", asked[1])
         self.assertIn("What buttons", asked[1])
 
+        steps.append((now - 1, "Said: The square is green.", "Page"))
+        for words, expected, unrelated in (("What did you just say?", "green", "Dana"),
+                                            ("What did I just ask you?", "private message", "green")):
+            question = Talk()
+            question.update(words, True)
+            planner.steps(question, str, window())
+            self.assertIn(expected, asked[-1])
+            self.assertNotIn(unrelated, asked[-1])
+
 
 class SafetyAndLocalization(unittest.TestCase):
     """Regression coverage for SF-04, SF-02 line splitting, SF-06 label(), and SF-20 open()/mac indexing."""

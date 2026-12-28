@@ -60,6 +60,8 @@ TELL = re.compile(r"\b(?:tell|message|text|email|mail|ask|remind|send|say|saying
 QUICK = "\nAnswer at once, without thinking first."
 MEMORY = 600  # seconds that a step is worth mentioning
 FOLLOW_UP = re.compile(r"\b(again|same|other|previous|earlier|last|before|undo|redo|repeat|back|instead|continue|another|more|it|that|those|them|there|then|too)\b", re.I)
+LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last |previous )?(?:answer|reply))\b", re.I)
+LAST_REQUEST = re.compile(r"\b(?:did I (?:just )?(?:ask|say|request|tell)|my (?:last |previous )?(?:question|request))\b", re.I)
 APP_REQUEST = re.compile(r"\b(open|launch|start|switch|bring|run|use|using|app[s]?|applications?|programs?|installed)\b", re.I)
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 DENSE = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff"  # Thai, Chinese, Japanese and others write no spaces
@@ -333,8 +335,27 @@ def _window_offset(look):
     return 0.0, 0.0
 
 
+def watched_field(name, text, target, address):
+    """A watch needs a field value only when the condition names the field."""
+    if address:
+        explicit = re.search(r"\b(?:address(?: and search)?|url|location) bar\b", target)
+    else:
+        field = norm(name)
+        explicit = field and f" {field} " in target and re.search(r"\b(?:field|box|input|entry|editor)\b", target)
+    if explicit:
+        return name, text
+    # A terminal or an unnamed field can carry a status. Reveal only a
+    # matching final line, never a private prefix or an unrelated draft.
+    line = text.rsplit("\n", 1)[-1].strip()
+    status = norm(line)
+    if not address and status and f" {status} " in target and (" " in status or status in {"done", "complete", "finished", "failed", "ready"}):
+        return "", line
+    return None
+
+
 def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
     q_all = norm(query).split() if query else []
+    target = " " + " ".join(q_all) + " " if watching else ""
     q_terms = [t for t in q_all if len(t) > 1 and t not in _QUERY_STOP] or q_all
     q_phrase = " ".join(q_terms)
     items, bar = [], look.typing.get("address_bar")
@@ -345,11 +366,15 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
         text = "" if is_secret else ((n.get("text") or {}).get("content") or "").strip()
         if role in ("window", "application", "generic", "group", "panel", "filler") or not (name or text or "editable" in n.get("states", [])):
             continue
-        if watching and (is_secret or "editable" in n.get("states", []) or n["index"] == bar):
-            # Do not include the contents of unrelated form fields in a
-            # status check. A field explicitly named in the condition counts.
-            if is_secret or not set(norm(name).split()).intersection(q_terms):
+        if watching:
+            if is_secret:
                 continue
+            address = n["index"] == bar or norm(name) in {"address bar", "address and search bar", "url bar", "location bar"}
+            if address or "editable" in n.get("states", []) or role in {"entry", "text box", "editbar", "search box", "text field", "text area", "textbox"}:
+                field = watched_field(name, text, target, address)
+                if not field:
+                    continue
+                name, text = field
         if text == name:
             text = ""
         flags = [s for s in ("focused", "checked", "selected", "editable", "expanded") if s in n.get("states", [])]
@@ -869,11 +894,20 @@ class Planner:
             if sent is None:
                 ask += about(brain.conf)
             english = gate.is_english(text)
-            if not sent_history and (not english or FOLLOW_UP.search(text)):
-                if self.past:
-                    ask += "Completed requests: " + "; ".join(self.past[-5:]) + "\n"
-                ask += recent([s for s in brain.steps if s[0] < talk.began], time.monotonic())
-                sent_history = True
+            if not sent_history:
+                history = [s for s in brain.steps if s[0] < talk.began]
+                if LAST_ANSWER.search(text):
+                    ask += recent([s for s in history if s[1].startswith("Said: ")][-1:], time.monotonic())
+                    sent_history = True
+                elif LAST_REQUEST.search(text):
+                    if self.past:
+                        ask += f"Previous request: {self.past[-1]}\n"
+                    sent_history = True
+                elif not english or FOLLOW_UP.search(text):
+                    if self.past:
+                        ask += "Completed requests: " + "; ".join(self.past[-5:]) + "\n"
+                    ask += recent(history, time.monotonic())
+                    sent_history = True
             if not sent_apps and hands.apps and (not english or APP_REQUEST.search(text)):
                 ask += "Apps: " + ", ".join(sorted(hands.apps)[:90]) + "\n\n"
                 sent_apps = True
