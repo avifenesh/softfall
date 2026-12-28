@@ -162,6 +162,8 @@ class CodexAdapterTests(AdapterBase):
         self.assertIs(config["mcp_servers.fs.enabled"], False)
         self.assertIs(config["skills.include_instructions"], False)
         self.assertIs(config["skills.bundled.enabled"], False)
+        self.assertIs(config["tools.experimental_request_user_input.enabled"], False)
+        self.assertIs(config["tools.update_plan.enabled"], False)
         self.assertEqual(config["project_doc_max_bytes"], 0)
         self.assertIs(config["include_environment_context"], False)
         self.assertEqual(thread_req["params"]["baseInstructions"], "sys")

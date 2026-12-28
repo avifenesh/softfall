@@ -429,6 +429,7 @@ class Codex(Rpc):
     WORDS = ("userMessage", "agentMessage", "reasoning")
     CONTEXT = {
         "skills.include_instructions": False, "skills.bundled.enabled": False, "project_doc_max_bytes": 0,
+        "tools.experimental_request_user_input.enabled": False, "tools.update_plan.enabled": False,
         "include_environment_context": False, "include_apps_instructions": False,
         "include_collaboration_mode_instructions": False, "include_permissions_instructions": False,
         "personality": "none",
