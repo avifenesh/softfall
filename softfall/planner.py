@@ -753,6 +753,7 @@ class Talk:
         self.doubt = False  # it may not be for Softfall at all, so the deciding model confirms it
         self.direct = False  # said to Softfall by name, or soon after a request, so nobody needs to confirm it
         self.paused = False  # silent for a moment, but not known to be finished
+        self.final_due = 0.0  # latest time to wait for an imminent final transcript
         self.sure = 0  # how surely it is for Softfall, when another model has written the words since
         self.speculative = False  # started early while a secondary speech.Reader is still verifying the utterance
 
@@ -952,6 +953,11 @@ class Planner:
             # Recognition continues while the decider and the desktop reply. Send the latest
             # words on this turn so a correction does not cost a second planner round.
             if not final:
+                # A guard can finish just before the recognizer. Wait at
+                # most one poll, without extending it on a new partial.
+                due = talk.final_due
+                while due and not talk.final and talk.final_due == due and (remaining := due - time.monotonic()) > 0:
+                    hands.pause(min(0.02, remaining))
                 final, text = talk.final, left(talk.text)
                 while not text and not final:
                     self.settled(talk, left, "", ready=bool)

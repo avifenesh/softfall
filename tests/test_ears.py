@@ -1118,14 +1118,14 @@ class PluggableBackendAndCoreMLTests(unittest.TestCase):
 class DualModeEoTTests(unittest.TestCase):
     def test_trailing_silence_emits_over_and_pause_ms_at_250ms_before_vad_pop(self):
         # 25 frames (~0.8s) of short imperative speech with falling tail energy,
-        # followed by 17 frames (~544ms) of trailing silence while Silero VAD still holds speech_detected=True,
-        # then final pop at frame 42 (~576ms silence).
+        # followed by 21 frames (~672ms) of trailing silence while the VAD
+        # still holds speech_detected=True, then the final pop.
         loud = [np.full(sound.FRAME, 0.25, np.float32) for _ in range(17)]
         falling_tail = [np.full(sound.FRAME, 0.08, np.float32) for _ in range(8)]
-        sil = [np.zeros(sound.FRAME, np.float32) for _ in range(18)]
+        sil = [np.zeros(sound.FRAME, np.float32) for _ in range(22)]
         frames_all = loud + falling_tail + sil
         stream = [(f, 50.0 + i * (sound.FRAME / sound.RATE)) for i, f in enumerate(frames_all)]
-        script = [(True, 0)] * (25 + 17) + [(False, 1)]
+        script = [(True, 0)] * (25 + 21) + [(False, 1)]
 
         events = []
         vad = FakeVad(script)
@@ -1151,6 +1151,9 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertEqual(eot_partials[0]["prosody"]["mode"], "imperative")
         self.assertTrue(eot_partials[0]["prosody"]["falling"])
         self.assertTrue(eot_partials[0]["prosody"]["fast_final"])
+        self.assertNotIn("final_due", eot_partials[0])
+        self.assertIn("final_due", eot_partials[-1])
+        self.assertGreaterEqual(eot_partials[-1]["pause_ms"], 550)
 
         finals = [e for e in events if e["t"] == "final"]
         self.assertEqual(len(finals), 1)
@@ -1184,6 +1187,7 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertGreaterEqual(len(eot_partials), 1)
         self.assertEqual(eot_partials[0]["prosody"]["mode"], "dictation")
         self.assertFalse(eot_partials[0]["prosody"]["fast_final"])
+        self.assertFalse(any("final_due" in e for e in eot_partials))
 
         finals = [e for e in events if e["t"] == "final"]
         self.assertEqual(len(finals), 1)

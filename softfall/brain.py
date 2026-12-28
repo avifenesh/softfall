@@ -1870,6 +1870,7 @@ class Brain:
             self.show_hint() if self.tour else None
         elif kind == "speech":
             self.talk.paused = False
+            self.talk.final_due = 0.0
             self.deaf, self.spoke, self.rest = False, e.get("at", time.monotonic()), self.rest + 1  # when it was said, which may be a while ago
             self.talk.first = self.talk.first if self.talk.text else self.spoke
             self.shell.send(t="state", state="hearing") if not self.busy else None
@@ -1880,6 +1881,7 @@ class Brain:
                 self.harvest_hints(self.hands.look_now)
         elif kind == "partial":
             self.who = e.get("who", self.who)
+            self.talk.final_due = e.get("final_due", 0.0) if self.who != "" else 0.0
             self.hear(e["text"], False, self.who)
         elif kind == "again":
             self.hear(self.heard.removeprefix(self.carry).strip(), False, self.who)

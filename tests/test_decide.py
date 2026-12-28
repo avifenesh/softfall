@@ -270,6 +270,48 @@ class Speech(unittest.TestCase):
         self.assertIn(final, planned[0])
         self.assertNotIn("nose", planned[0])
 
+    def test_a_guard_decision_just_before_the_end_uses_the_final_transcript(self):
+        for cue, expect_final in (("ending", True), ("expired", False), ("resumed", False), ("none", False)):
+            with self.subTest(cue=cue):
+                talk, asked, waits = Talk(), [], []
+                talk.update("Put apricot in the nose", False)
+                final = "Put apricot in the note and save it."
+                rec = brain.Brain.__new__(brain.Brain)
+                rec.talk, rec.unread, rec.who = talk, None, None
+                rec.hear = lambda text, final, who: talk.update(text, final)
+
+                def decide(*_):
+                    latest = {"t": "partial", "text": final, "who": "known"}
+                    if cue != "none":
+                        latest["final_due"] = time.monotonic() + (-1 if cue == "expired" else 0.12)
+                    rec.take(latest)
+                    if cue == "resumed":
+                        rec.take({"t": "partial", "text": final + " Then", "who": "known"})
+                    return True
+
+                def pause(seconds):
+                    waits.append(seconds)
+                    talk.update(final, True)
+
+                def respond(prompt, *_):
+                    asked.append(prompt)
+                    talk.update(final, True)
+                    return ['{"do":"done"}']
+
+                look = Look({"id": 1, "title": "Note", "app": "Editor"})
+                hands = SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=pause)
+                host = SimpleNamespace(conf=conf(behavior={"see": False, "instructions": ""}), decider=SimpleNamespace(ask=decide),
+                                       accepted=lambda: None, lit=lambda *_, **__: None, log=lambda *_, **__: None, steps=[])
+                planner = Planner(hands, host)
+                planner.model = SimpleNamespace(ask=respond)
+                planner.steps(talk, str, look)
+                self.assertEqual(bool(waits), expect_final)
+                self.assertEqual("The whole request" in asked[0], expect_final)
+                self.assertNotIn("nose", asked[0])
+                if expect_final:
+                    self.assertEqual(len(asked), 1)
+                    self.assertIn(final, asked[0])
+
     def test_partial_guard_gets_completed_actions_without_typed_text_or_window_changes(self):
         seen = []
         brain = SimpleNamespace(decider=SimpleNamespace(ask=lambda text, *_: seen.append(text) or False))

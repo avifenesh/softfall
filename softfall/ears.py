@@ -725,6 +725,10 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                     if poll:
                         extra = _eval_turn(turn, turn_tail(speech), pause_ms)
                         last_eot_ms = pause_ms
+                        if pause_ms >= pause * 1000 and (extra.get("prosody") or {}).get("fast_final"):
+                            # The requested silence has elapsed. The VAD can
+                            # still be a poll behind, rounded to a whole frame.
+                            extra["final_due"] = time.monotonic() + EOT_POLL_MS / 1000 + len(frame) / RATE
                     emit("partial", at=frame_at, text=text, who="" if name == "?" else name, **extra)
 
         before = np.concatenate([before, frame])[-int(0.35 * RATE) :]
