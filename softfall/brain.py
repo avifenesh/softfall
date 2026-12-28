@@ -47,6 +47,8 @@ from intent import (
     agrees,
     app_for,
     bare,
+    close_keys,
+    close_target,
     closes,
     dangles,
     danger,
@@ -153,11 +155,19 @@ def caption(kind, what):
 WEB_APP = re.compile(r"(?:google-)?(?:chrome|chromium|msedge|brave|vivaldi)-.*(?:__|-default$|-profile)", re.I)  # what a browser calls the window of a page opened as an app
 
 
-def question(kind, what, app):
+def question(kind, what, app, target=""):
     """What to ask, and the words that answer it. Two words are heard far more reliably than a yes."""
     app = "web app" if WEB_APP.match(app) else app
     if kind == "key" and closes(what.split("+")):
-        return f"Quit {app}?" if what.endswith("+q") else f"Close this {app} window?" if what.endswith("F4") else f"Close this in {app}?", "close it"
+        if what.endswith("+q"):
+            return f"Quit {app}?", "close it"
+        if what == "Super_L+Shift_L+w":
+            return f"Close this {app} window and its tabs?", "close it"
+        if what.endswith("F4") or target == "window":
+            return f"Close this {app} window?", "close it"
+        if target in ("document", "file", "tab"):
+            return f"Close this {target} in {app}?", "close it"
+        return f"Close this in {app}?", "close it"
     line = caption(kind, what).replace("Pressing", "Press").replace("Clicking", "Click")
     return f"{line} in {app}?", next((f"{w} it" for w in ("close", "delete") if w in norm(what).split()), "yes, do it")
 
@@ -195,12 +205,9 @@ def explicit_typed(talk, kind, what, app):
         if not primaries:
             return False
         if closes(keys):
-            app_pat = re.escape(norm(app)) if norm(app) else ""
-            names_close = bool(
-                re.search(r"\b(?:quit|exit)\b", said)
-                or re.search(rf"\bclose\s+(?:this\s+|the\s+)?(?:window|app|application|program|terminal{f'|{app_pat}' if app_pat else ''})\b", said)
-            )
-            names_chord = all(
+            target = close_target(talk.text, app)
+            names_close = target in ("window", "app") and close_keys(target, app) == tuple(keys)
+            names_chord = bool(re.match(r"^(?:press|hit|tap) ", bare(talk.text))) and all(
                 re.search(rf"\b{_MOD_NAMES[m]}\b", said) for m in mods if m in _MOD_NAMES
             ) and all(re.search(rf"\b{re.escape(k)}\b", said) for k in primaries)
             return names_close or names_chord
@@ -296,6 +303,7 @@ class Brain:
         self.opened = time.monotonic()
         self.holding = False
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
+        self.close_target = ""
         self.busy, self.told = False, False  # doing something, and whether it said something in words meanwhile
         self.fresh = threading.Event()
         self.intent = Intent()
@@ -834,7 +842,10 @@ class Brain:
             self.shell.send(t="glide", ms=round(260 * self.hands.pace), **spot)  # the question is asked where it will happen
         # Typed requests still confirm destructive actions unless they unambiguously name the target on a trusted app.
         if need == "ask" and self.conf["behavior"]["ask"] and not (talk.typed and not unsure and explicit_typed(talk, kind, what, app)):
-            self.confirm(*question(kind, what, app), spot)
+            target = close_target(talk.text, app) if kind == "key" and closes(what.split("+")) else ""
+            if target and "+".join(close_keys(target, app)) != what:
+                target = ""
+            self.confirm(*question(kind, what, app, target), spot, target)
         elif need and hold:
             self.pause(hold, self.hold_line(line or "Typing"), spot=spot)
         if need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id"):
@@ -961,13 +972,15 @@ class Brain:
             if self.late:
                 self.say(self.late)
 
-    def confirm(self, line, answer, spot=None):
+    def confirm(self, line, answer, spot=None, target=""):
         """Go on only after a yes. Silence means no."""
+        self.close_target = target
         self.answer, self.wanted, self.asked = None, answer, time.monotonic()
         try:
             self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if norm(self.conf['behavior']['safe_word']) else f'“{answer}”'}", lambda: self.answer is not None, spot)
         finally:
             self.asked = 0.0
+            self.close_target = ""
         if self.answer:
             return
         self.acted = self.took = -math.inf
@@ -1212,8 +1225,15 @@ class Brain:
             self.harvest_hints(self.hands.look_now)
         return self.hands.look_now
 
-    def world(self):
-        return World(self.hands.apps, self.hands.look_now.names())
+    def world(self, look=None):
+        look = look or self.hands.look_now
+        target = look.typing.get("target")
+        editable = ""
+        if target is not None and not look.stale and not look.typing.get("secret"):
+            node = next((n for n in look.nodes if n.get("index") == target and n.get("role") in EDITABLE), None)
+            if node and "editable" in node.get("states", ()) and not SECRET.search(node.get("name") or ""):
+                editable = node.get("name") or ""
+        return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "")
 
     def think(self, talk, left):
         self.shell.send(t="state", state="thinking")
@@ -1246,7 +1266,7 @@ class Brain:
                 self.say("There is nothing recent to undo.")
                 return
         for _ in range(20):
-            acts, rest = intent.feed(text, True, World(self.hands.apps, self.see(talk).names()))
+            acts, rest = intent.feed(text, True, self.world(self.see(talk)))
             for a in acts:
                 if a.kind in ("stop", "close"):
                     return
@@ -1275,7 +1295,7 @@ class Brain:
                     cleaned_body = self.clean_dictation(head[2].strip(), self.hands.look_now)
                     if cleaned_body and cleaned_body != head[2].strip():
                         retry = Intent()
-                        r_acts, r_rest = retry.feed(f"{head[1]} {cleaned_body}", True, World(self.hands.apps, self.see(talk).names()))
+                        r_acts, r_rest = retry.feed(f"{head[1]} {cleaned_body}", True, self.world(self.see(talk)))
                         if len(r_acts) == 1 and r_acts[0].kind == "type" and not r_rest:
                             self.perform(r_acts[0], already_cleaned=True)
                             return
@@ -1530,7 +1550,10 @@ class Brain:
     def agreed(self, raw):
         """Is this the yes that the question on screen asks for?"""
         safe = norm(self.conf["behavior"]["safe_word"])
-        return bool(re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)) if safe else agrees(raw, self.wanted))
+        if safe:
+            return bool(re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)))
+        app = (self.hands.desk.get("focus") or {}).get("app", "") if self.close_target else ""
+        return agrees(raw, self.wanted, self.close_target, app)
 
     def stdin(self):
         for line in sys.stdin:
@@ -1571,7 +1594,7 @@ class Brain:
         follow = self.conf["voice"]["follow"]
         return not self.asked and (time.monotonic() - self.acted < follow or follow > 0 and self.spoke - self.took < SOON)
 
-    def unfinished(self, text, settled, over, who, pause_ms=None):
+    def unfinished(self, text, settled, over, who, pause_ms=None, fast_final=False):
         """Was that only a pause? The voice says so when it stays up, and so does a sentence that hangs.
 
         Dictation gets a moment in any case: what is clear may be typed meanwhile, but nothing is sent.
@@ -1587,9 +1610,11 @@ class Brain:
             return False
         base_wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
         # Dual-mode EoT: short imperatives with high turn-end confidence fire in <300ms without cutting off dictation.
-        if short and mine and pause_ms is not None and over is not None and over >= 0.85 and len(text.split()) <= 5:
+        if short and mine and pause_ms is not None and over is not None and over >= 0.85 and (fast_final or len(text.split()) <= 5):
             already = max(0.0, float(pause_ms) / 1000.0)
-            target = 0.28
+            # The turn detector already waited in silence. Longer imperatives still get the full
+            # ordinary pause, counted from the end of speech. Dictation keeps its separate grace.
+            target = 0.28 if len(text.split()) <= 5 else base_wait
             if already >= target:
                 return False
             wait = max(0.0, min(base_wait, target - already))
@@ -1607,7 +1632,7 @@ class Brain:
         self.settle(wait)
         return True
 
-    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None):
+    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None, fast_final=False):
         """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
         (sure, direct), self.vouched = self.vouched, (0, False)
         if self.deaf:
@@ -1650,7 +1675,7 @@ class Brain:
             if not gate.clear(text) and gate.for_me(both, self.conf["voice"]["attention"], False) and not self.whole(text):
                 text = both
         ended = final  # what was said has an end, even when more of the request may follow
-        if final and not typed and not self.asked and self.unfinished(text, settled, over, who, pause_ms=pause_ms):
+        if final and not typed and not self.asked and self.unfinished(text, settled, over, who, pause_ms=pause_ms, fast_final=fast_final):
             final = False
         self.heard = "" if final else text
         working = self.busy and not self.glancing or not self.jobs.empty()
@@ -1663,8 +1688,9 @@ class Brain:
         # A yes counts only as the whole sentence, begun after the question, from somebody it may listen to.
         # Any other single word, such as "yeah", settles nothing: the question stays.
         safe = norm(self.conf["behavior"]["safe_word"])
-        yes = self.agreed(raw) and who != "" and (typed or self.spoke > self.asked)
-        if self.asked and final and (yes or len(norm(raw).split()) < 2 or safe and agrees(raw)):
+        matches = self.asked and final and self.agreed(raw)
+        yes = matches and who != "" and (typed or self.spoke > self.asked)
+        if self.asked and final and (matches or len(norm(raw).split()) < 2 or safe and agrees(raw, self.wanted, self.close_target)):
             self.heard = ""
             if self.carry:
                 self.talk.update(self.carry, False)  # a request that waits for its end is no part of the answer
@@ -1674,6 +1700,12 @@ class Brain:
             log("yes" if yes else "unclear", text=raw)
             if yes:
                 self.answer = True
+            elif self.holding:
+                hint = "I didn’t recognize this voice." if who == "" else "I didn’t catch that."
+                reply = "your safe word" if safe else f"“{self.wanted}”"
+                left = max(2.0, self.conf["behavior"]["ask_for"]) - (time.monotonic() - self.asked)
+                if left > 0:
+                    self.shell.send(t="say", text=f"{hint} Say {reply} or “no”.", ms=max(1, round(left * 1000)))
             return
         talk, engaged = self.talk, self.engaged()
         talk.typed, talk.who = typed, who
@@ -1859,7 +1891,8 @@ class Brain:
         elif kind == "final":
             if e["text"] and e.get("who") != "":
                 self.who = e.get("who")
-            self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"))
+            self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"),
+                      fast_final=bool((e.get("prosody") or {}).get("fast_final")))
         elif kind == "text":
             self.yielded = True
             self.typed = False

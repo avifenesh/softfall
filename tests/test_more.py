@@ -441,7 +441,10 @@ class Voices(unittest.TestCase):
             known = people.People("", folder, 0.5)
             quiet, loud = np.zeros(people.RATE, np.float32), np.full(people.RATE, 0.5, np.float32)
             for name, voice in (("Dana", [1.0, 0.0]), ("Tom", [0.6, 0.8]), ("Dana", [0.0, 1.0])):
-                with mock.patch.object(people, "frames", lambda _: [quiet, *[loud] * 13]), mock.patch.object(people.People, "print", lambda *_, voice=voice: np.array(voice)), contextlib.redirect_stdout(io.StringIO()):
+                with (mock.patch.object(people, "frames", lambda _: [quiet, *[loud] * 13]),
+                      mock.patch.object(people, "_make_vad", return_value=None),
+                      mock.patch.object(people.People, "print", lambda *_, voice=voice: np.array(voice)),
+                      contextlib.redirect_stdout(io.StringIO())):
                     people.learn("", "", str(Path(folder) / f"{name}.npy"))
                 known.reload()
                 self.assertEqual(known.known[name].tolist(), voice, name)

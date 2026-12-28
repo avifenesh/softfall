@@ -29,6 +29,104 @@ def stream(text, w=world):
 
 
 class Streaming(unittest.TestCase):
+    def test_a_named_close_after_switching_apps_needs_the_new_foreground(self):
+        for mac, modifier, key in ((True, "command", "Super_L"), (False, "alt", "Alt_L")):
+            with self.subTest(mac=mac), mock.patch.object(intent, "MAC", mac):
+                it = Intent()
+                words = f"Press {modifier} tab and close the Google Chrome tab"
+                self.assertEqual(it.feed(words, True, World(app="Google Chrome")),
+                                 ([Act("key", keys=(key, "Tab"))], ""))
+                self.assertEqual(it.feed(words, True, World(app="Firefox")), ([], "close the Google Chrome tab"))
+
+    def test_translated_replies_cannot_approve_a_different_action(self):
+        for phrase in ("תמחק את זה", "כן תמחק את זה", "bórralo", "supprime le", "删除它", "削除して", "sil"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(intent.agrees(phrase, "close it", "window"))
+                self.assertTrue(intent.agrees(phrase, "delete it"))
+        for phrase in ("תסגור את זה", "ciérralo", "关闭它", "閉じて", "kapat"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(intent.agrees(phrase, "close it", "window"))
+                self.assertFalse(intent.agrees(phrase, "delete it"))
+
+    def test_a_named_app_must_be_the_one_in_front(self):
+        with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
+            editor = World(app="TextEdit")
+            for phrase in ("Please quit TextEdit.", "Quit Text Edit."):
+                self.assertEqual(Intent().feed(phrase, True, editor), ([Act("key", keys=("Super_L", "q"))], ""))
+            self.assertEqual(Intent().feed("Close the TextEdit window.", True, editor),
+                             ([Act("key", keys=("Super_L", "w"))], ""))
+            for other in ("Quit Safari.", "Quit all applications.", "Close TextEdit.", "Close the other TextEdit window."):
+                self.assertEqual(Intent().feed(other, True, editor), ([], other))
+
+    def test_only_an_unquoted_join_starts_a_new_action(self):
+        for literal in ('"Save and quit the app"', "“Yes, close that window”", "'Don't panic and quit the app'"):
+            words = f"Type {literal} and click Save"
+            self.assertEqual(intent.split(words), [f"Type {literal}", "click Save"])
+            self.assertEqual(Intent().feed(words, True, World(controls=["Save"])),
+                             ([Act("type", literal[1:-1]), Act("click", "Save")], ""))
+        self.assertEqual(intent.split('Type "save and quit the app'), ['Type "save and quit the app'])
+        self.assertEqual(intent.split("Type it's done and click Save"), ["Type it's done", "click Save"])
+
+    def test_document_requests_never_choose_window_or_tab_shortcuts_in_other_apps(self):
+        for mac, app, words in ((False, "Editor", "Close my current document."), (False, "Terminal", "Close the file."),
+                                (True, "Safari", "Close the window."), (True, "Arc", "Close this window."),
+                                (True, "Firefox", "Close my document.")):
+            with mock.patch.object(intent, "MAC", mac):
+                self.assertEqual(Intent().feed(words, True, World(app=app)), ([], words))
+
+    def test_a_mac_browser_window_and_a_tab_are_different_targets(self):
+        with mock.patch.object(intent, "MAC", True):
+            for browser in ("Google Chrome", "Firefox", "Microsoft Edge"):
+                page = World(app=browser)
+                for words, keys in (("Close this tab.", (CMD, "w")), ("Close it.", (CMD, "w")),
+                                    ("Close my current window.", (CMD, "Shift_L", "w")),
+                                    ("Close this window for me.", (CMD, "Shift_L", "w"))):
+                    self.assertEqual(Intent().feed(words, True, page), ([Act("key", keys=keys)], ""), words)
+                    if "window" in words:
+                        self.assertEqual(danger("key", "+".join(keys), browser, words), "ask")
+
+    def test_current_close_targets_are_local_and_named_or_multiple_targets_wait(self):
+        for mac in (True, False):
+            with mock.patch.object(intent, "MAC", mac):
+                for words in ("Close the current window.", "Can you close this one?", "Please close the active window.", "Close that window please."):
+                    acts, rest = Intent().feed(words, True, world)
+                    self.assertEqual((acts, rest), ([Act("key", keys=(CMD, "w") if mac else ("Alt_L", "F4"))], ""), words)
+                for words in ("close the current tab", "close this tab please"):
+                    self.assertEqual(Intent().feed(words, True, world), ([Act("key", keys=(CMD, "w"))], ""))
+                for words in ("close all windows", "close that other tab", "close the mail window", "quit Safari", "close it later", "do not close this one"):
+                    self.assertFalse(Intent().feed(words, True, world)[0], words)
+        with mock.patch.object(intent, "MAC", True):
+            for words in ("Close this app.", "Quit the current application."):
+                self.assertEqual(Intent().feed(words, True, world), ([Act("key", keys=("Super_L", "q"))], ""))
+                self.assertEqual(danger("key", "Super_L+q", "TextEdit", words), "ask")
+
+    def test_a_different_action_does_not_confirm_a_close(self):
+        for other in ("Delete it", "Yes, buy it", "Discard this", "Restart that", "Quit it"):
+            self.assertFalse(intent.agrees(other, "close it", "window"), other)
+        for yes in ("Yes.", "Close it.", "Go ahead.", "Please close this window."):
+            self.assertTrue(intent.agrees(yes, "close it", "window"), yes)
+        self.assertTrue(intent.agrees("Quit it", "close it", "app"))
+
+    def test_nah_is_a_refusal_and_never_an_affirmation(self):
+        for words in ("Nah.", "Nah, don't close it.", "Oh no!", "nope"):
+            self.assertTrue(intent.refuses(words, True), words)
+            self.assertFalse(intent.agrees(words, "close it"), words)
+        for words in ("Yeah.", "Now.", "The answer was no.", "Nahum."):
+            self.assertFalse(intent.refuses(words, True), words)
+
+    def test_save_the_named_field_needs_a_matching_editable_target_and_one_save(self):
+        self.assertEqual(Intent().feed("Save my draft.", True, World({}, ["Save"], "Draft")), ([Act("click", "Save")], ""))
+        self.assertEqual(Intent().feed("Save the poem.", True, World({}, ["Save poem"], "Poem")), ([Act("click", "Save poem")], ""))
+        self.assertFalse(Intent().feed("Save my payment.", True, World({}, ["Save"], "Payment"))[0])
+        for words in ("Can you save my note?", "Save this note.", "Please save the note."):
+            for field, buttons, direct in (("Note", ["Save"], True), ("", ["Save"], False), ("Title", ["Save"], False),
+                                           ("Note", ["Save As"], False), ("Note", ["Save", "Save"], False)):
+                current = World({}, buttons, field)
+                acts, rest = Intent().feed(words, True, current)
+                self.assertEqual(acts, [Act("click", "Save")] if direct else [])
+                self.assertEqual(bool(rest), not direct)
+        self.assertFalse(Intent().feed("Save my note to the cloud", True, World({}, ["Save"], "Note"))[0])
+
     def test_help_is_free(self):
         for said in ("What can you do?", "Softfall, what can I say?", "Help."):
             acts, rest = Intent().feed(said, True, World({}))

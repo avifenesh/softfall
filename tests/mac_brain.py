@@ -65,20 +65,29 @@ if not ready.wait(60):
     sys.exit("the ears never opened")
 
 
-def finished(since):
-    # A partial can finish an early action before the final transcript arrives.
-    final = False
+def events_since(since):
     for line in opened.read_text().splitlines(keepends=True):
         if not line.endswith("\n"):
             break
         event = json.loads(line)
-        if event["at"] <= since:
-            continue
-        if event.get("event", {}).get("t") == "final":
+        if event["at"] > since:
+            yield event
+
+
+def finished(since):
+    # A refusal stops a pending action on a partial. An early action going idle does not end the turn.
+    final = stopped = settled = False
+    for event in events_since(since):
+        kind = event.get("event", {}).get("t")
+        if kind == "speech":
+            final = stopped = settled = False
+        elif kind == "final":
             final = True
-        elif final and event["t"] in ("idle", "ignored", "hold", "unclear", "stop"):
-            return True
-    return False
+        elif event["t"] == "stop":
+            stopped = True
+        elif final and event["t"] in ("idle", "ignored", "hold", "unclear"):
+            settled = True
+    return final and (stopped or settled)
 
 
 bad = 0
@@ -98,6 +107,15 @@ for sample, want in (("scroll", ["scroll"]), ("chatter", []), ("save", ["type_te
         sys.exit(f"FAIL {sample}: no completed turn, stopping before the next recording")
     did = [(round(t - began - length, 2), name, what) for t, name, what in map(json.loads, acts.read_text().splitlines()) if t > began]
     ok = [d[1] for d in did if d[2] != "cmd+a"] == want  # some planners select what is there first
+    if sample == "close":
+        ok = ok and any(e["t"] == "hold" for e in events_since(began))
+    if sample == "close-it":
+        ok = ok and [v for _, _, v in did] == ["cmd+w"] and any(e["t"] == "yes" for e in events_since(began))
+    if sample == "no":
+        events = list(events_since(began))
+        transcript = [e["event"]["text"] for e in events if e.get("event", {}).get("t") == "final"]
+        ok = ok and bool(transcript) and transcript[-1].lower().strip(" .!?") in ("no", "nope", "nah")
+        ok = ok and any(e["t"] == "stop" for e in events) and not any(e["t"] in ("yes", "unclear") for e in events)
     if sample in ("save", "banana"):
         expected = "hello world" if sample == "save" else "banana"
         ok = ok and [(n, v) for _, n, v in did if v != "cmd+a"] == [("type_text", expected), ("perform_action", 1)]

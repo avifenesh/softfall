@@ -35,6 +35,8 @@ MAX_DECODE_SAMPLES = int((ACTIVE_WINDOW + WINDOW_OVERLAP) * RATE)
 AGREE_GUARD = 2  # trailing words held back until agreed across consecutive windows
 BACKENDS = ("nemo-conformer-tdt", "moonshine-v2", "apple-speech")
 _TOKEN_STRIP = re.compile(r"[^\w']+")
+_SHORT_REPLY = re.compile(r"(?:yeah|yes|yep|yup|yea|now|note|nob|night)[.!?]*", re.I)
+_NEGATIVE_REPLY = re.compile(r"(?:no|nope|nah)[.!?]*", re.I)
 
 
 def emit(kind, at=None, **more):
@@ -202,6 +204,30 @@ class StreamingDecoder:
         if not text and pad_fallback:
             text = self.asr.recognize(np.concatenate([self.quiet, slice_audio, self.quiet])).strip()
         return text
+
+    def check_reply(self, speech, text):
+        """Check a possible one-word yes against the speech alone. A second reading can veto, never grant."""
+        if self.committed or not _SHORT_REPLY.fullmatch(text):
+            return text
+        if getattr(self.asr, "name", "") == "apple-speech" or not 0 < _chunk_total(speech) <= 2 * RATE:
+            return text
+        audio = np.concatenate(speech)
+        magnitude = np.abs(audio)
+        # At end of turn the last frame supplies a local noise estimate. Keep the
+        # threshold relative to the word for quiet microphones.
+        noise = float(np.sqrt(np.mean(audio[-audio_in.FRAME:] ** 2)))
+        active = np.flatnonzero(magnitude > max(float(magnitude.max()) * 0.01, 5 * noise))
+        if not len(active) or active[-1] - active[0] >= LEAST:
+            return text
+        # VAD starts at a frame boundary. Give short replies the same context regardless of that alignment.
+        margin = RATE // 50
+        word = audio[max(0, active[0] - margin) : active[-1] + 1 + margin]
+        # Parakeet can hear a brief "no" as "yeah", even with clean margins.
+        # Recheck at three-quarter speed. Slowing "now" can itself turn it into "no".
+        if getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:now|note)[.!?]*", text, re.I):
+            word = np.interp(np.arange(0, len(word), 0.75), np.arange(len(word)), word).astype(np.float32)
+        again = self._recognize(np.concatenate([self.quiet, word, self.quiet]))
+        return "No." if _NEGATIVE_REPLY.fullmatch(again) else text
 
     def _commit_and_slide(self, tail_audio, tail_tokens, window_end):
         merged = _merge_overlap(self.committed, tail_tokens)
@@ -551,18 +577,16 @@ def _preroll_speech(before, step=256, floor=0.005):
     return before[:0]
 
 
-def _speaker_audio(speech):
-    """Score VAD-confirmed speech once long enough; include pre-roll speech for short utterances."""
-    body_len = sum(len(s) for s in speech[1:]) if len(speech) > 1 else 0
-    if body_len >= LEAST:
-        # People.who only uses the last 6s, so keep speaker audio extraction O(1).
-        tail_start = max(0, body_len - 6 * RATE)
-        return _slice_chunks(speech[1:], tail_start, body_len)
-    body = np.concatenate(speech[1:]) if len(speech) > 1 else np.zeros(0, np.float32)
+def _speaker_audio(speech, silence=0, final=False):
+    """Keep the onset. Score a short word once, with its natural recorded margins at the end."""
     if not speech:
-        return body
-    lead = _preroll_speech(speech[0])
-    return np.concatenate([lead, body]) if len(lead) else body
+        return np.zeros(0, np.float32)
+    size = _chunk_total(speech)
+    end = max(len(speech[0]), size - silence)
+    start = len(speech[0]) - len(_preroll_speech(speech[0]))
+    if final and end - start < LEAST:
+        start, end = 0, min(size, end + LEAST)
+    return _slice_chunks(speech, max(start, end - 6 * RATE), end)
 
 
 def _eval_turn(turn, audio, pause_ms):
@@ -600,9 +624,22 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         total = _chunk_total(parts)
         return _slice_chunks(parts, max(0, total - turn_mod.SPAN), total)
 
+    def identify(final=False):
+        nonlocal name, scored_until
+        if name not in ("?", ""):
+            return
+        voiced_until = _chunk_total(speech) - trailing
+        if name == "" and voiced_until - scored_until < LEAST:
+            # A mismatch needs a fresh sample. Polling nearly identical audio until
+            # one score crosses the threshold can turn a stranger into a match.
+            return
+        name = people.who(_speaker_audio(speech, trailing, final=final))
+        scored_until = voiced_until
+
     emit("ready")
     before, speech, heard, talking, text, name, step = np.zeros(0, np.float32), [], 0, False, "", None, STEP
     silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
+    trailing, scored_until, unread_sound = 0, 0, False
     for n, item in enumerate(sound):
         if isinstance(item, tuple):
             frame, frame_at = item
@@ -617,6 +654,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             if not talking:
                 talking, speech, heard, text, step = True, [before], 0, "", STEP
                 silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
+                scored_until, unread_sound = 0, False
                 decoder.reset()
                 people.reload()
                 if last_who and last_who not in people.known:
@@ -625,6 +663,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                 emit("speech", at=frame_at)
             speech.append(frame)
             heard += len(frame)
+            unread_sound = unread_sound or rms > 0
             if rms >= 0.008:
                 peak_rms = max(peak_rms * 0.98, rms)
             sil_floor = min(0.012, max(0.004, peak_rms * 0.15)) if peak_rms > 0 else 0.008
@@ -632,82 +671,32 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                 silence_samples += len(frame)
             else:
                 silence_samples, last_eot_ms = 0, 0
-
-            emitted_partial = False
-            if heard >= step * RATE:
-                heard, began = 0, time.monotonic()
-                text = decoder.update(speech, is_final=False) or text
-                step = max(STEP, 2 * (time.monotonic() - began))  # bounded O(1) window keeps step small even on long speech
-                if name in ("?", ""):
-                    name = people.who(_speaker_audio(speech))
-                    if name and name != "?":
-                        last_who, last_who_at = name, frame_at
-                if text:
-                    pause_ms = round(silence_samples * 1000.0 / RATE)
-                    if pause_ms >= EOT_MIN_SILENCE_MS and (last_eot_ms == 0 or pause_ms - last_eot_ms >= EOT_POLL_MS):
-                        eot = _eval_turn(turn, turn_tail(speech), pause_ms)
-                        last_eot_ms = pause_ms
-                        emit(
-                            "partial",
-                            at=frame_at,
-                            text=text,
-                            who=resolve(name, frame_at),
-                            over=eot["over"],
-                            pause_ms=eot["pause_ms"],
-                            prosody=eot["prosody"],
-                        )
-                    else:
-                        extra = {"pause_ms": pause_ms} if pause_ms > 0 else {}
-                        emit("partial", at=frame_at, text=text, who=resolve(name, frame_at), **extra)
-                    emitted_partial = True
-
-            # Dual-mode EoT: continuously evaluate trailing silence ticks (>=250ms) even between regular step intervals.
-            if not emitted_partial and silence_samples > 0 and len(speech) > 1 and vad.empty():
-                pause_ms = round(silence_samples * 1000.0 / RATE)
-                if pause_ms >= EOT_MIN_SILENCE_MS and (last_eot_ms == 0 or pause_ms - last_eot_ms >= EOT_POLL_MS):
-                    if heard > 0 or not text:
-                        heard = 0
-                        text = decoder.update(speech, is_final=False) or text
-                    if name in ("?", ""):
-                        name = people.who(_speaker_audio(speech))
-                        if name and name != "?":
-                            last_who, last_who_at = name, frame_at
-                    if text:
-                        eot = _eval_turn(turn, turn_tail(speech), pause_ms)
-                        last_eot_ms = pause_ms
-                        emit(
-                            "partial",
-                            at=frame_at,
-                            text=text,
-                            who=resolve(name, frame_at),
-                            over=eot["over"],
-                            pause_ms=eot["pause_ms"],
-                            prosody=eot["prosody"],
-                        )
+            trailing = silence_samples  # only frames that are in speech
         elif talking:
             silence_samples += len(frame)
-            if vad.empty() and len(speech) > 1:
-                pause_ms = round(silence_samples * 1000.0 / RATE)
-                if pause_ms >= EOT_MIN_SILENCE_MS and (last_eot_ms == 0 or pause_ms - last_eot_ms >= EOT_POLL_MS):
-                    if heard > 0 or not text:
-                        heard = 0
-                        text = decoder.update(speech, is_final=False) or text
-                    if name in ("?", ""):
-                        name = people.who(_speaker_audio(speech))
-                        if name and name != "?":
-                            last_who, last_who_at = name, frame_at
-                    if text:
-                        eot = _eval_turn(turn, turn_tail(speech), pause_ms)
+
+        if talking and len(speech) > 1:
+            pause_ms = round(silence_samples * 1000.0 / RATE)
+            poll = vad.empty() and pause_ms >= EOT_MIN_SILENCE_MS and (not last_eot_ms or pause_ms - last_eot_ms >= EOT_POLL_MS)
+            # Once the last word has been read with trailing context, only the turn and speaker
+            # checks need to run. New speech clears last_eot_ms, including after an internal pause.
+            read = not last_eot_ms and (heard >= step * RATE or poll and (heard or not text))
+            if read:
+                heard, unread_sound, began = 0, False, time.monotonic()
+                text = decoder.update(speech, is_final=False) or text
+                step = max(STEP, 2 * (time.monotonic() - began))
+            if read or poll:
+                if poll and not last_eot_ms and text:
+                    text = decoder.check_reply(speech, text)
+                identify()
+                if name and name != "?":
+                    last_who, last_who_at = name, frame_at
+                if text and (poll or not _SHORT_REPLY.fullmatch(text)):
+                    extra = {"pause_ms": pause_ms} if pause_ms else {}
+                    if poll:
+                        extra = _eval_turn(turn, turn_tail(speech), pause_ms)
                         last_eot_ms = pause_ms
-                        emit(
-                            "partial",
-                            at=frame_at,
-                            text=text,
-                            who=resolve(name, frame_at),
-                            over=eot["over"],
-                            pause_ms=eot["pause_ms"],
-                            prosody=eot["prosody"],
-                        )
+                    emit("partial", at=frame_at, text=text, who="" if name == "?" else name, **extra)
 
         before = np.concatenate([before, frame])[-int(0.35 * RATE) :]
         while not vad.empty():
@@ -716,11 +705,17 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             forced = bool(vad.is_speech_detected()) or speech_len >= (MAX_SPEECH - 0.5) * RATE
             if forced:
                 text = (speech and decoder.update(speech, is_final=True)) or text
-            else:
-                # A reading that began after the last word has it all, so there is nothing to read again.
-                text = (heard < (pause - 0.1) * RATE and text) or (speech and decoder.update(speech, is_final=True)) or text
-            if name in ("?", "") and speech:
-                name = people.who(_speaker_audio(speech))
+            elif not last_eot_ms or unread_sound:
+                # Only digital silence is safe to discard. A quiet correction after
+                # a loud word can be below the pause threshold and still change a yes.
+                previous = text
+                text = (speech and decoder.update(speech, is_final=True)) or text
+                if last_eot_ms and _NEGATIVE_REPLY.fullmatch(previous) and _SHORT_REPLY.fullmatch(text):
+                    text = previous  # more room noise in this pause cannot grant permission
+                elif speech and text:
+                    text = decoder.check_reply(speech, text)
+            if speech:
+                identify(final=True)
             if name and name != "?":
                 last_who, last_who_at = name, frame_at
             elif name == "":

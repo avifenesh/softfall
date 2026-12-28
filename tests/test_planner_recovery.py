@@ -396,6 +396,105 @@ class TestIntentRankedDescribe(unittest.TestCase):
 
 
 class TestSetOfMarksHook(unittest.TestCase):
+    def test_withdrawn_words_during_the_model_reply_cancel_held_and_early_steps(self):
+        for step in ('{"do":"key","keys":"ctrl+a"}', '{"do":"scroll","way":"down"}'):
+            with self.subTest(step=step):
+                look = Look(WIN, 1, "s1", [])
+                talk = Talk()
+                talk.direct = True
+                talk.update("Open Mail then select everything in the view", False)
+
+                def answer():
+                    talk.update("Open Mail", True)
+                    return [step, '{"do":"done"}']
+
+                p, _, _, prompts, _, _, actions = _make_harness(lambda: look, [answer])
+                p.run(talk, lambda words: words.removeprefix("Open Mail").strip(), look)
+                self.assertFalse(actions)
+                self.assertEqual(len(prompts), 1)
+
+    def test_a_temporarily_empty_remainder_does_not_abandon_the_turn(self):
+        look = Look(WIN, 1, "s1", [])
+        p, hands, _, prompts, _, _, _ = _make_harness(lambda: look, [['{"do":"done"}']])
+        talk = Talk()
+        talk.direct = True
+        talk.update("Open Mail then find the message from David", False)
+        p.needed = lambda *_: talk.update("Open Mail", False) or True
+        calls = []
+
+        def tick():
+            calls.append(True)
+            if len(calls) > 1:
+                talk.update("Open Mail then find the message from Dana", True)
+
+        hands.alive = tick
+        p.run(talk, lambda words: words.removeprefix("Open Mail").strip(), look)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("message from Dana", prompts[0])
+        self.assertNotIn("David", prompts[0])
+
+    def test_failed_native_annotation_falls_back_to_one_plain_capture(self):
+        import mac
+
+        look = Look(WIN, 1, "s1", [{"index": 41, "role": "button", "name": "Archive"}])
+        p, hands, _, prompts, pics, _, _ = _make_harness(lambda: look, [['{"do":"done"}']], see_enabled=True)
+        calls = []
+
+        def rpc(method, params):
+            calls.append(bool(params["arguments"].get("annotate")))
+            if calls[-1]:
+                raise KeyError("no marked picture")
+            return {"content": [{"type": "image", "data": "plain"}],
+                    "structuredContent": {"width": 800, "height": 600, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}}
+
+        helper = mac.Hands.__new__(mac.Hands)
+        helper.computer = SimpleNamespace(has_param=lambda *_: True, rpc=rpc)
+        hands.picture, hands.annotate = helper.picture, helper.annotate
+        talk = Talk()
+        talk.direct = True
+        talk.update("Where is Archive?", True)
+        p.run(talk, str, look)
+        self.assertEqual(calls, [True, False])
+        self.assertEqual(pics, ["plain"])
+        self.assertIn('41 button "Archive"', prompts[0])
+
+    def test_native_annotations_take_one_capture_and_keep_the_accessibility_ids(self):
+        import mac
+
+        look = Look(WIN, 1, "s1", [{"index": 41, "role": "button", "name": "Archive", "states": ["showing", "sensitive"]}])
+        p, hands, _, prompts, pics, _, _ = _make_harness(lambda: look, [['{"do":"done"}']], see_enabled=True)
+        calls = []
+
+        def rpc(method, params):
+            calls.append(params["arguments"])
+            return {"content": [{"type": "image", "data": "marked"}],
+                    "structuredContent": {"width": 800, "height": 600, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}}
+
+        helper = mac.Hands.__new__(mac.Hands)
+        helper.computer = SimpleNamespace(has_param=lambda t, a: (t, a) == ("screenshot", "annotate"), rpc=rpc)
+        hands.picture, hands.annotate = helper.picture, helper.annotate
+        talk = Talk()
+        talk.direct = True
+        talk.update("Where is Archive?", True)
+        p.run(talk, str, look)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["annotate"])
+        self.assertEqual(pics, ["marked"])
+        self.assertIn('41 button "Archive"', prompts[0])
+
+    def test_text_only_planner_reads_controls_without_capturing_the_window(self):
+        look = Look(WIN, 1, "s1", [{"index": 13, "role": "button", "name": "Preview"}])
+        p, hands, _, prompts, pics, _, _ = _make_harness(lambda: look, [['{"do":"done"}']], see_enabled=True)
+        hands.picture = mock.Mock(wraps=hands.picture)
+        p.model.blind = True
+        talk = Talk()
+        talk.direct = True
+        talk.update("Where is Preview?", True)
+        p.run(talk, str, look)
+        hands.picture.assert_not_called()
+        self.assertEqual(pics, [None])
+        self.assertIn('13 button "Preview"', prompts[0])
+
     def test_sparse_nodes_trigger_annotate_before_vlm(self):
         annotated_calls = []
 

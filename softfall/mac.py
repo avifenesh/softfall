@@ -501,7 +501,8 @@ class Hands(hands.Hands):
     def annotate(self, look):
         """Delegate Set-of-Marks screenshot annotation to computer-use-mac when supported, else Pillow helper."""
         has_param = getattr(getattr(self, "computer", None), "has_param", None)
-        if getattr(look, "wid", None) and callable(has_param) and has_param("screenshot", "annotate"):
+        if getattr(look, "wid", None) and not getattr(look, "_tried_marks", False) and callable(has_param) and has_param("screenshot", "annotate"):
+            look._tried_marks = True
             with contextlib.suppress(Refused, Trouble, KeyError, StopIteration):
                 view = self._capture_view(look, annotate=True)
                 look.picture = view

@@ -212,6 +212,14 @@ class Speech(unittest.TestCase):
         self.assertEqual((len(gated), len(planned)), (1, 1))
         self.assertIn("settings of this page", planned[0])
 
+    def test_the_planner_gets_corrections_that_arrived_during_the_decision(self):
+        final = "Put apricot in the note and save it."
+        gated, planned = self.plan("Put apricot in the nose.", False, [True], then=final)
+        self.assertEqual((len(gated), len(planned)), (1, 1))
+        self.assertIn("The whole request", planned[0])
+        self.assertIn(final, planned[0])
+        self.assertNotIn("nose", planned[0])
+
     def test_said_to_softfall_it_goes_straight_to_the_planner(self):
         gated, planned = self.plan("and a bit lower", True, [], direct=True)
         self.assertEqual((len(gated), len(planned)), (0, 1))
@@ -222,6 +230,7 @@ class Speech(unittest.TestCase):
     def hears(self, text, ago, who=None, asked=0.0):
         """What becomes of a finished sentence, that many seconds after the last request."""
         out = brain.Brain.__new__(brain.Brain)
+        out.close_target = ""
         jobs = []
         out.__dict__.update(watches=[], glancing=False, yielded=False, turn=0, deaf=False, carry="", keep=0, heard="", whose=None, asked=asked, wanted="", short=False, clear_now=False, stray=False, awaits=False, hears=True, shell=SimpleNamespace(send=lambda **_: None), spoke=0.0, shown="", showing=False, board=threading.Lock(), hush=0.0, took=-1e9, lost=("", 0.0), busy=False, holding=False, jobs=queue.Queue(), intent=Intent(), talk=Talk(), muted=False, vouched=(0, False))
         out.conf, out.acted = conf(), time.monotonic() - ago

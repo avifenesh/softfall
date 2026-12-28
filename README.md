@@ -183,14 +183,14 @@ The orb is a drop of light. It ripples with your voice, and your words appear ne
 
 ### When it asks
 
-- **Closing, quitting, deleting and buying need your yes.** Softfall names what it is about to do, such as "Quit kitty? Say “close it”", and leaves it alone if you say nothing for eight seconds. "Yes" works too. "Yeah" does not, because speech recognition also writes it for a cough or a mumbled "no".
+- **Closing, quitting, deleting and buying need your yes.** Softfall names the action and waits eight seconds by default. To confirm a window close, say “close it”, “yes” or repeat “close this window”. Say “no” to cancel. A lone “yeah” leaves the question open. The recognizer sometimes hears it for “no”.
 - **A safe word of your own,** set in settings, replaces both. The orb asks for it without showing it.
 - **Sending and publishing wait three seconds,** with the time running out in a ring where it will click. Esc, "no" or a touch of the mouse cancels.
 - A browser tab closes without a question, because the browser can bring it back. Softfall does not type into password fields.
 
 ### Who it listens to
 
-- **Who is speaking.** Read a few lines aloud under Listening, and from then on strangers are ignored. The voice print is one small file in `~/.local/share/softfall/people`. Until you add one, anybody may speak.
+- **Who is speaking.** Read a few lines aloud under Listening to filter out other voices. Short replies and background noise can fool the filter. Keep a safe word for sensitive actions. The voice print is one small file in `~/.local/share/softfall/people`. Until you add one, anybody may speak.
 - **Is it for Softfall.** Clear requests start at once, unclear ones wait for the end of the sentence. You can also make it answer only to "Softfall ...", or to every word.
 
 On meeting recordings of 12 people with a distant microphone, 2 to 7% of strangers passed as the speaker and 86 to 96% of the speaker's own sentences were recognized, better with longer ones.

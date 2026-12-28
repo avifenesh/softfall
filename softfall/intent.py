@@ -30,9 +30,11 @@ VERB = (
     r"(?:open(?: up)?|launch|start|switch (?:over )?to|focus(?: on)?|bring up|"
     r"scroll|click(?: on)?|press|tap(?: on)?|hit|select|choose|toggle|check|"
     r"type|write|enter|dictate|"
-    r"close|minimi[sz]e|undo|redo|copy|paste|cut|save|go to|go back|search for|search|"
+    r"close|quit|minimi[sz]e|undo|redo|copy|paste|cut|save|go to|go back|search for|search|"
     r"show me|point (?:to|at)|where is|where's)"
 )
+# A quote can still be open in a partial transcript. Apostrophes in contractions belong to the word.
+QUOTED = re.compile(r'''"(?:\\.|[^"\\])*(?:"|$)|“[^”]*(?:”|$)|(?<!\w)'(?:[^']|'(?=\w))*(?:'|$)|‘[^’]*(?:’|$)''')
 # A new clause starts at a joiner followed by a verb, so commas inside dictated text stay put.
 JOIN = re.compile(
     rf"(?:[,.;!?]+\s*|\s+)(?:(?:and then|and|then|after that)\b[\s,]*){FILLER}(?={VERB}\b)|[,.;!?]+\s+{FILLER}(?={VERB}\b)",
@@ -128,7 +130,7 @@ STOP = STOP_NOW | STOP_HOLD
 NOW = set(STOP_NOW)  # these end what is under way even before the sentence is over
 # What ends a countdown when a sentence begins with it, in the languages that the speech models know: no, stop, wait, cancel and "don't send it".
 NO = {
-    "English": "no|nope|not|stop|wait|cancel|don't|do not|hold (?:on|it|off)|hang on|never ?mind|(?:oh|actually) no",
+    "English": "no|nope|nah|not|stop|wait|cancel|don't|do not|hold (?:on|it|off)|hang on|never ?mind|(?:oh|actually) no",
     "German": "nein|nö|nicht|noch nicht|bitte nicht|stopp|halt|warten?|moment|abbrechen|lass (?:das|es)",
     "French": "non|annule[rz]?|arrête[rz]?|attend(?:s|ez)|n(?:e |').*pas|pas (?:encore|maintenant|ça)|surtout pas",
     "Spanish": "cancel(?:a|ar|e)|cancélalo|esper[ae]n?|detente|detenlo|páralo|alto|(?:todavía|aún) no",
@@ -397,39 +399,49 @@ _POLITE = (
     r"snälla|tack|takk|vær så snill|venligst|kiitos|ole hyvä|prosím|παρακαλώ|te rog|kérlek|làm ơn|"
     r"סופטפול|софтфолл?|سوفت ?فول|ソフトフォール|소프트폴|सॉफ्टफॉल"
 )
-_YES_EN = r"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead|(?:close|quit|delete|remove|discard|buy|restart) (?:it|that|this))\b ?)+(?:(?:please|softfall)\b ?)*"
 _YES_MULTI = (
-    r"כן|בטח|אשר|מאשרת?|ת?אשרי?|ת?עש[הי] את זה|עשה את זה|קדימה|לך על זה|ת?סגו?רי? את זה|ת?מח?קי? את זה|"
-    r"s[íi]|claro|confirmar|confirmo|hazlo|adelante|ci[ée]rralo|b[óo]rralo|elim[íi]nalo|"
-    r"oui|d'accord|confirme[rz]?|vas y|fais le|ferme le|supprime le|"
-    r"ja|jawohl|bestätigen?|mach (?:es|das)|tu es|nur zu|schlie(?:ß|ss) es|lösch es|"
-    r"sim|fa(?:z|ça) isso|pode ir|vai em frente|fech[ae] isso|apag(?:a|ue) isso|"
-    r"sì|conferm[ao]|fallo|vai avanti|procedi|chiudilo|eliminalo|"
-    r"bevestig(?:en)?|doe (?:het|maar)|ga door|sluit het|verwijder het|"
-    r"да|подтверждаю|подтвердить|делай|сделай это|давай|закрой это|удали это|"
-    r"نعم|أجل|اجل|ايوه|أيوه|أكيد|اكيد|موافق|تأكيد|تاكيد|أكد|افعل ذلك|نفذ|استمر|أغلقه|اغلقه|احذفه|"
-    r"是的?|好的?|对|對|确认|確認|确定|確定|同意|执行|執行|继续|繼續|关闭它|關閉它|删除它|刪除它|"
-    r"はい|ええ|確認|承認|やって|実行して|続けて|進めて|閉じて|消して|削除して|"
-    r"네|예|확인|승인|해줘|진행해줘?|실행해줘?|닫아줘|지워줘|삭제해줘|"
-    r"tak|potwierdzam|potwierdź|zrób to|śmiało|zamknij to|usuń to|"
-    r"evet|onayla|onaylıyorum|yap|devam et|kapat|sil|"
-    r"так|підтверджую|підтвердити|роби|зроби це|давай|закрий це|видали це|"
-    r"जी हाँ|जी हां|हाँ|हां|पुष्टि करें|करो|कर दो|आगे बढ़ो|बंद करो|हटा दो|"
-    r"bekräfta|gör det|kör på|stäng den|ta bort den|"
-    r"bekreft|gjør det|kjør på|lukk den|slett den|"
-    r"bekræft|gør det|bare gør det|luk den|slet den|"
-    r"kyllä|joo|vahvista|tee se|anna mennä|sulje se|poista se|"
-    r"ano|potvrdit|potvrzuji|udělej to|zavři to|smaž to|"
-    r"ναι|επιβεβαίωση|επιβεβαιώνω|κάνε το|κάντο|προχώρα|κλείσε το|διέγραψέ το|"
-    r"da|confirmă?|fă o|continuă|închide l|șterge l|"
-    r"igen|megerősítem|megerősítés|csináld|tedd meg|zárd be|töröld|"
-    r"có|vâng|đúng|đồng ý|xác nhận|làm đi|tiếp tục|đóng đi|x[oó]a đi"
+    r"כן|בטח|אשר|מאשרת?|ת?אשרי?|ת?עש[הי] את זה|עשה את זה|קדימה|לך על זה|"
+    r"s[íi]|claro|confirmar|confirmo|hazlo|adelante|oui|d'accord|confirme[rz]?|vas y|fais le|"
+    r"ja|jawohl|bestätigen?|mach (?:es|das)|tu es|nur zu|"
+    r"sim|fa(?:z|ça) isso|pode ir|vai em frente|sì|conferm[ao]|fallo|vai avanti|procedi|"
+    r"bevestig(?:en)?|doe (?:het|maar)|ga door|да|подтверждаю|подтвердить|делай|сделай это|давай|"
+    r"نعم|أجل|اجل|ايوه|أيوه|أكيد|اكيد|موافق|تأكيد|تاكيد|أكد|افعل ذلك|نفذ|استمر|"
+    r"是的?|好的?|对|對|确认|確認|确定|確定|同意|执行|執行|继续|繼續|はい|ええ|確認|承認|やって|実行して|続けて|進めて|네|예|확인|승인|해줘|진행해줘?|실행해줘?|"
+    r"tak|potwierdzam|potwierdź|zrób to|śmiało|evet|onayla|onaylıyorum|yap|devam et|"
+    r"так|підтверджую|підтвердити|роби|зроби це|давай|जी हाँ|जी हां|हाँ|हां|पुष्टि करें|करो|कर दो|आगे बढ़ो|"
+    r"bekräfta|gör det|kör på|bekreft|gjør det|kjør på|bekræft|gør det|bare gør det|"
+    r"kyllä|joo|vahvista|tee se|anna mennä|ano|potvrdit|potvrzuji|udělej to|"
+    r"ναι|επιβεβαίωση|επιβεβαιώνω|κάνε το|κάντο|προχώρα|da|confirmă?|fă o|continuă|"
+    r"igen|megerősítem|megerősítés|csináld|tedd meg|có|vâng|đúng|đồng ý|xác nhận|làm đi|tiếp tục"
 )
-# A recognizer writes "Yeah." for coughs, noise and sometimes for "no", so that word alone is not a yes.
-YES = re.compile(
-    rf"(?:{_YES_EN})|(?:(?:{_YES_MULTI})(?: ?(?:{_YES_MULTI}))*(?: ?(?:{_POLITE}))*)",
-    re.IGNORECASE,
+_CLOSE_MULTI = (
+    r"ת?סגו?רי? את זה|ci[ée]rralo|ferme le|schlie(?:ß|ss) es|fech[ae] isso|chiudilo|sluit het|закрой это|أغلقه|اغلقه|关闭它|關閉它|閉じて|닫아줘|"
+    r"zamknij to|kapat|закрий це|बंद करो|stäng den|lukk den|luk den|sulje se|zavři to|κλείσε το|închide l|zárd be|"
+    r"đóng đi"
 )
+_DELETE_MULTI = (
+    r"ת?מח?קי? את זה|b[óo]rralo|elim[íi]nalo|supprime le|lösch es|apag(?:a|ue) isso|eliminalo|verwijder het|удали это|احذفه|"
+    r"删除它|刪除它|消して|削除して|지워줘|삭제해줘|usuń to|sil|видали це|हटा दो|ta bort den|slett den|slet den|poista se|smaž to|"
+    r"διέγραψέ το|șterge l|töröld|x[oó]a đi"
+)
+
+
+def _confirmations(actions="", translated=""):
+    # A recognizer writes "yeah" for noise and sometimes for "no". It cannot approve a step alone.
+    repeat = rf"|(?:{actions}) (?:it|that|this)" if actions else ""
+    english = rf"(?=.*\b(?:yes|it|that|this|ahead|confirm)\b)(?:(?:yes|yeah|yep|confirm|do it|go ahead{repeat})\b ?)+(?:(?:please|softfall)\b ?)*"
+    other = f"{_YES_MULTI}|{translated}" if translated else _YES_MULTI
+    return re.compile(rf"(?:{english})|(?:(?:{other})(?: ?(?:{other}))*(?: ?(?:{_POLITE}))*)", re.IGNORECASE)
+
+
+# An explicit verb must agree with the question, in every language.
+YES = _confirmations("close|quit|delete|remove|discard|buy|restart", f"{_CLOSE_MULTI}|{_DELETE_MULTI}")
+_CONFIRM = {
+    "close it": _confirmations("close", _CLOSE_MULTI),
+    "quit": _confirmations("close|quit", _CLOSE_MULTI),
+    "delete it": _confirmations("delete|remove", _DELETE_MULTI),
+    "yes, do it": _confirmations(),
+}
 # Strict assistant-directed memory commands across all 26 supported languages.
 MEMORY_PREFIX = (
     r"^\s*(?:(?:hey|hi|ok|okay|please|um+|uh+|אוקיי|היי|בבקשה|bitte|hallo|salut|s'il (?:te|vous) pla[îi]t|hola|por favor|olá|ciao|per favore|hoi|alsjeblieft|"
@@ -579,13 +591,55 @@ def bare(text):
     return cleaned
 
 
-def agrees(text, answer=""):
+def close_target(text, app=""):
+    """Only a single current target. A named app must match the foreground app."""
+    m = re.fullmatch(r"(close|quit)(?: (.*))?", bare(text))
+    if not m:
+        return ""
+    arg = (m[2] or "").removesuffix(" for me")
+    foreground = norm(app).replace(" ", "")
+    if MAC and re.fullmatch(r"(?:(?:this|that|the) )?(?:(?:active|current) )?app(?:lication)?", arg):
+        return "app"
+    if m[1] == "quit":
+        return "app" if MAC and foreground and arg.replace(" ", "") == foreground else ""
+    if not arg or re.fullmatch(r"it|(?:this|that)(?: one)?", arg):
+        return "it"
+    target = re.fullmatch(r"(?:(?:this|that|the|my) )?(?:(?:active|current) )?(window|tab|file|document)", arg)
+    if target:
+        return target[1]
+    named = re.fullmatch(r"(?:(?:this|the) )?(.+) (window|tab)", arg)
+    return named[2] if named and foreground and named[1].replace(" ", "") == foreground else ""
+
+
+def close_keys(target, app):
+    """A known shortcut for this scope, or none when the planner needs to locate a control."""
+    if not target:
+        return ()
+    if target == "app":
+        return ("Super_L", "q") if MAC else ()
+    if target in ("document", "file") and (not MAC or BROWSER.search(app) or TERMINAL.search(app)):
+        return ()
+    if MAC and target == "window" and BROWSER.search(app):
+        if norm(app) in ("google chrome", "chromium", "firefox", "microsoft edge"):
+            return CMD, "Shift_L", "w"
+        return ()
+    return (CMD, "w") if MAC or target == "tab" else ("Alt_L", "F4")
+
+
+def agrees(text, answer="", target="", app=""):
     """Is this a yes to a question that asked for these words?"""
     if re.match(r"\W*(?:mm+|hm+)\b.*\?", text, re.IGNORECASE):
         return False  # "Hmm, close it?" only reads the question
     raw = norm(text.replace("’", "'"))
     said = bare(text)
-    return any(x and YES.fullmatch(x) for x in (raw, said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
+    yes = _CONFIRM.get("quit" if answer == "close it" and target == "app" else answer, YES)
+    if answer == "close it" and target:
+        repeat = re.sub(r"^(?:yes|yeah|yep|confirm) ", "", said)
+        if target != "it" and close_target(repeat, app) == target:
+            return True
+        if target != "app" and repeat in ("close this one", "close that one"):
+            return True
+    return any(x and yes.fullmatch(x) for x in (raw, said)) or answer in SOUNDS and bool(SOUNDS[answer].fullmatch(said))
 
 
 def refuses(text, over=False):
@@ -757,6 +811,8 @@ class Act:
 class World:
     apps: dict = field(default_factory=dict)  # spoken name -> desktop id
     controls: list = field(default_factory=list)  # names in the focused window
+    editable: str = ""  # label of the current text field, never its contents
+    app: str = ""
 
 
 def core(text):
@@ -859,7 +915,8 @@ def keys_for(text):
 
 def spans(text):
     """Where each clause begins and ends."""
-    cuts = [0, *(at for join in JOIN.finditer(text) for at in join.span()), len(text)]
+    outside = QUOTED.sub(lambda m: "x" * len(m[0]), text)
+    cuts = [0, *(at for join in JOIN.finditer(outside) for at in join.span()), len(text)]
     return [(a, b) for a, b in zip(cuts[::2], cuts[1::2]) if text[a:b].strip()]
 
 
@@ -928,8 +985,8 @@ class Intent:
             self.done.append(act)
             self.said.append(clause)
             out.append(act)
-            # What follows depends on the window this opens, so later clauses wait for a new look.
-            if act.kind in ("open", "click"):
+            # A key can switch apps or close a window. Resolve the next target in the new one.
+            if act.kind in ("open", "click", "key", "url"):
                 break
         return out, self.left(text) if final and (self.stuck or len(clauses) == len(self.done)) else ""
 
@@ -1046,12 +1103,23 @@ class Intent:
             return Act("type", dictated(arg))
         if verb in ("go to",) and closed and re.fullmatch(r"(?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+(?:/\S*)?", bare):
             return Act("url", re.sub(r"\s?(?:\.| dot )\s?", ".", bare).lower())
+        if closed and verb in ("close", "quit"):
+            keys = close_keys(close_target(clause, world.app), world.app)
+            return Act("key", keys=keys) if keys else None
+        if closed and verb == "save" and world.editable:
+            field = norm(world.editable)
+            if field and re.sub(r"^(?:my|this|the) ", "", norm(bare)) == field:
+                labels = {f"save {field}"}
+                if field in {"note", "draft", "document", "file"}:
+                    labels.add("save")
+                saves = [c for c in world.controls if norm(c) in labels]
+                if len(saves) == 1:
+                    return Act("click", saves[0])
         if closed and not re.sub(r"\b(?:it|that|this|the|file|window|document|tab)\b", "", norm(bare)).strip():
-            tab = mentions_tab(bare)
             keys = {
                 "undo": (CMD, "z"), "redo": (CMD, "Shift_L", "z"), "copy": (CMD, "c"),
                 "paste": (CMD, "v"), "cut": (CMD, "x"), "save": (CMD, "s"),
-                "go back": (CMD, "bracketleft") if MAC else ("Alt_L", "Left"), "close": (CMD, "w") if tab or MAC else ("Alt_L", "F4"),
+                "go back": (CMD, "bracketleft") if MAC else ("Alt_L", "Left"),
                 "minimize": ("Super_L", "m" if MAC else "h"), "minimise": ("Super_L", "m" if MAC else "h"),
             }.get(verb)
             if verb == "save":

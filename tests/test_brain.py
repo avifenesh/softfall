@@ -62,6 +62,77 @@ class Hands(hands.Hands):
 
 
 class Words(unittest.TestCase):
+    def test_named_quit_requires_confirmation_for_the_matching_app(self):
+        with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
+            self.say("Quit Editor.")
+            self.until(lambda: self.b.asked, 1.5)
+            self.assertFalse(self.b.hands.did)
+            self.assertFalse(self.b.agreed("Quit Safari."))
+            self.assertFalse(self.b.agreed("Close the Editor window."))
+            self.say("Yes, quit Editor.")
+            self.until(lambda: not self.b.busy and bool(self.b.hands.did), 1.5)
+            self.assertEqual(self.b.hands.did, [(1, ("Super_L", "q"))])
+            self.assertFalse(self.asked)
+
+    def test_typing_a_quoted_quit_command_never_sends_a_shortcut(self):
+        words = 'Type "Save and quit the app"'
+        with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
+            self.b.events.put({"t": "text", "text": words})
+            self.until(lambda: self.b.hands.did and not self.b.busy and self.b.jobs.empty())
+            self.assertEqual(self.b.hands.did, [(1, "Save and quit the app")])
+            self.assertFalse(self.asked)
+            talk = brain.Talk()
+            talk.typed = True
+            talk.update(words, True)
+            self.assertFalse(brain.explicit_typed(talk, "key", "Super_L+q", "TextEdit"))
+
+    def test_completed_imperatives_credit_silence_but_dictation_and_hanging_words_wait(self):
+        self.b.conf["voice"]["write_pause"] = 1.5
+        self.b.settle = mock.Mock()
+        for phrase, fast, expected in (("Find the newest invoice from last month.", True, 0.05),
+                                       ("Find the newest invoice from last month.", False, 0.75),
+                                       ("Write a note to my brother about Monday.", True, 1.5),
+                                       ("Find the newest invoice from last month and", True, 3.0)):
+            self.b.drop()
+            self.b.take({"t": "speech"})
+            self.b.take({"t": "final", "text": phrase, "who": None, "over": 0.98, "pause_ms": 700, "prosody": {"fast_final": fast}})
+            self.assertAlmostEqual(self.b.settle.call_args.args[0], expected, places=4, msg=phrase)
+
+    def test_unclear_answer_keeps_the_question_and_explains_how_to_answer(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.say("Close the window.")
+        self.until(lambda: self.b.asked and any(m.get("t") == "hold" for m in sent))
+        self.say("Yeah.")
+        self.until(lambda: any("didn’t catch" in m.get("text", "") for m in sent), 1.0)
+        self.assertTrue(self.b.asked)
+        self.assertFalse(self.b.hands.did)
+        self.assertTrue(any("close it" in m.get("text", "") and "no" in m.get("text", "") for m in sent))
+        self.say("No.")
+        self.until(lambda: not self.b.busy)
+        self.assertFalse(self.b.hands.did)
+
+    def test_repeat_the_close_target_confirms_once_without_reasking_or_planning(self):
+        for reply in ("Close the window.", "Yes, close this window please.", "Close this one."):
+            self.b.hands.did.clear()
+            self.say("Close the window.")
+            self.until(lambda: self.b.asked)
+            self.say(reply)
+            self.until(lambda: not self.b.busy and self.b.jobs.empty() and bool(self.b.hands.did), 1.0)
+            self.assertEqual(self.b.hands.did, [(1, ("Super_L", "w") if MAC else ("Alt_L", "F4"))])
+            self.assertEqual(self.asked, [])
+
+    def test_close_reply_is_specific_to_the_question_and_speaker(self):
+        self.say("Close the window.")
+        self.until(lambda: self.b.asked)
+        for answer in ("Close the other window.", "Close all windows.", "Close the tab.", "Quit the app.", "Yeah.", "Close it, but not now."):
+            self.assertFalse(self.b.agreed(answer), answer)
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({"t": "final", "text": "Close the window.", "who": ""})
+        self.say("Nah.")
+        self.until(lambda: not self.b.busy, 1.0)
+        self.assertEqual(self.b.hands.did, [])
+
     def setUp(self):
         self.asked, self.gated, self.answers = [], [], []
         conf = {**settings.DEFAULTS, "behavior": {**settings.DEFAULTS["behavior"], "see": False, "yield_for": 0}, "voice": {**settings.DEFAULTS["voice"], "write_pause": 0}}
@@ -806,6 +877,13 @@ class Words(unittest.TestCase):
     def test_a_page_opened_as_an_app_has_no_name_to_read_out(self):
         self.assertEqual(brain.question("key", "Alt_L+F4", "chrome-127.0.0.1__mail.html-Default")[0], "Close this web app window?")
         self.assertEqual(brain.question("key", "Alt_L+F4", "Google Chrome")[0], "Close this Google Chrome window?")
+
+    def test_close_confirmation_names_the_actual_scope(self):
+        self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "window")[0], "Close this TextEdit window?")
+        self.assertEqual(brain.question("key", "Super_L+w", "TextEdit", "document")[0], "Close this document in TextEdit?")
+        self.assertEqual(brain.question("key", "Super_L+Shift_L+w", "Firefox", "window")[0], "Close this Firefox window and its tabs?")
+        self.assertEqual(brain.question("key", "Super_L+q", "Firefox", "app")[0], "Quit Firefox?")
+        self.assertEqual(brain.question("key", "Super_L+w", "Editor", "it")[0], "Close this in Editor?")
 
     def test_a_waiting_sentence_survives_a_question(self):
         self.slow(1)

@@ -405,7 +405,8 @@ class Hands(Controls):
     def annotate(self, look):
         """Delegate Set-of-Marks screenshot annotation to computer-use-linux when supported, else Pillow helper."""
         has_param = getattr(getattr(self, "computer", None), "has_param", None)
-        if getattr(look, "wid", None) and time.monotonic() >= self.blind and callable(has_param) and has_param("screenshot", "annotate"):
+        if getattr(look, "wid", None) and not getattr(look, "_tried_marks", False) and time.monotonic() >= self.blind and callable(has_param) and has_param("screenshot", "annotate"):
+            look._tried_marks = True
             self.shell.send(t="veil", on=False)
             time.sleep(0.035)
             try:

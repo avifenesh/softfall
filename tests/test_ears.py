@@ -189,6 +189,7 @@ def _install_voice_shims():
         np.log = lambda x: Arr([math.log(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.log(x)
         np.exp = lambda x: Arr([math.exp(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.exp(x)
         np.abs = lambda x: Arr([abs(v) for v in x._data], x.shape) if isinstance(x, Arr) else abs(x)
+        np.flatnonzero = lambda x: [i for i, v in enumerate(x) if v]
         np.maximum = lambda a, b: (a._binop(b, max) if isinstance(a, Arr) else (b._binop(a, max) if isinstance(b, Arr) else max(a, b)))
         np.minimum = lambda a, b: (a._binop(b, min) if isinstance(a, Arr) else (b._binop(a, min) if isinstance(b, Arr) else min(a, b)))
         np.where = lambda cond, a, b: Arr([av if c else bv for c, av, bv in zip(cond._data, a._data, b._data)], cond.shape) if isinstance(cond, Arr) else (a if cond else b)
@@ -467,6 +468,150 @@ class PeopleTests(unittest.TestCase):
 
 
 class EarsListenTests(unittest.TestCase):
+    def test_faint_room_noise_cannot_overturn_a_checked_no_during_the_same_pause(self):
+        quiet, word, noise = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.1, 0.002))
+        frames = [quiet] * 12 + [word] * 9 + [quiet] * 10 + [noise] * 5 + [quiet] * 7
+        script = [(False, 0)] * 12 + [(True, 0)] * 30 + [(False, 1)]
+        checked = []
+
+        def recognize(audio):
+            if len(audio) == 9 * sound.FRAME + 640 + 2 * int(0.3 * sound.RATE):
+                checked.append(True)
+                return "No."
+            return "Yes." if checked else "Yeah."
+
+        events = self._run_listen(frames, script, recognize, types.SimpleNamespace(known={}, reload=lambda: None))
+        self.assertEqual(events[-1]["text"], "No.")
+        self.assertEqual(len(checked), 1)
+
+    def test_quiet_correction_after_an_apparent_pause_reaches_the_final(self):
+        quiet, first, last = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.2, 0.003))
+        frames = [first] * 10 + [quiet] * 10 + [last] * 9 + [quiet] * 18
+
+        def recognize(audio):
+            return "Yes, actually no." if any(0.002 < x < 0.004 for x in audio) else "Yes."
+
+        events = self._run_listen(frames, [(True, 0)] * (len(frames) - 1) + [(False, 1)], recognize,
+                                  types.SimpleNamespace(known={}, reload=lambda: None))
+        self.assertEqual(events[-1]["text"], "Yes, actually no.")
+
+    def test_word_boundaries_tolerate_a_steady_noise_floor(self):
+        noise = np.full(12 * sound.FRAME, 0.002, np.float32)
+        word = np.full(9 * sound.FRAME, 0.1, np.float32)
+        decoder = ears.StreamingDecoder(types.SimpleNamespace(recognize=lambda _: "No."))
+        self.assertEqual(decoder.check_reply([noise, word, noise], "Yes."), "No.")
+
+    def test_parakeet_rechecks_an_isolated_yeah_at_a_slower_rate_but_never_grants_a_yes(self):
+        quiet, word = np.zeros(10 * sound.FRAME, np.float32), np.full(10 * sound.FRAME, 0.1, np.float32)
+        slower = math.ceil((len(word) + 640) / 0.75) + 2 * int(0.3 * sound.RATE)
+        backend = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=lambda x: "No." if len(x) == slower else "Yeah.")
+        decoder = ears.StreamingDecoder(backend)
+        for reply in ("Yeah.", "Yes.", "Night."):
+            self.assertEqual(decoder.check_reply([quiet, word, quiet], reply), "No.", reply)
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Now."), "Now.")
+        backend.recognize = lambda _: "Yes."
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "Yeah.")
+
+    def test_a_short_reply_is_checked_once_on_centered_speech_and_only_corrected_toward_no(self):
+        quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.1, np.float32)
+        frames = [quiet] * 12 + [word] * 12 + [quiet] * 23
+        script = [(False, 0)] * 12 + [(True, 0)] * 34 + [(False, 1)]
+        nobody = types.SimpleNamespace(known={}, reload=lambda: None)
+        for first, second, result in (("Yeah.", "Nah.", "No."), ("Yes.", "No.", "No."), ("Yeah.", "Yeah.", "Yeah."),
+                                      ("Yeah.", "Yes.", "Yeah."), ("No.", "Yes.", "No."), ("Type yeah.", "No.", "Type yeah.")):
+            checks = []
+
+            def recognize(audio, initial=first, alternate=second):
+                if len(audio) == 12 * sound.FRAME + 2 * (int(0.3 * sound.RATE) + 320):
+                    checks.append(len(audio))
+                    return alternate
+                return initial
+
+            events = self._run_listen(frames, script, recognize, nobody)
+            self.assertEqual(events[-1]["text"], result, (first, second))
+            self.assertEqual(len(checks), int(first in ("Yeah.", "Yes.")))
+            if result == "No.":
+                self.assertTrue(any(e["t"] == "partial" and e["text"] == result for e in events))
+                self.assertFalse(any(e.get("text") in ("Yeah.", "Yes.") for e in events))
+
+    def test_silence_does_not_repeat_asr_and_the_next_word_is_not_lost(self):
+        word, quiet = np.full(sound.FRAME, 0.1, np.float32), np.zeros(sound.FRAME, np.float32)
+        frames = [word] * 9 + [quiet] * 16 + [word] * 10 + [quiet] * 23
+        calls = []
+
+        def recognize(audio):
+            calls.append(len(audio))
+            return "Close the window." if len(audio) > 25 * sound.FRAME else "Close."
+
+        events = self._run_listen(frames, [(True, 0)] * (len(frames) - 1) + [(False, 1)], recognize,
+                                  types.SimpleNamespace(known={}, reload=lambda: None))
+        self.assertEqual(events[-1]["text"], "Close the window.")
+        self.assertEqual([n for n in calls if 17 * sound.FRAME < n <= 25 * sound.FRAME or n > 43 * sound.FRAME], [])
+
+    def test_speaker_keeps_the_onset_when_silence_pushes_the_body_past_the_minimum(self):
+        lead = np.full(5 * sound.FRAME, 0.3, np.float32)
+        body = np.full(12 * sound.FRAME, 0.15, np.float32)
+        quiet = np.zeros(17 * sound.FRAME, np.float32)
+        audio = ears._speaker_audio([lead, body, quiet])
+        self.assertAlmostEqual(float(audio[0]), 0.3)
+        self.assertGreaterEqual(len(audio), people.LEAST)
+        self.assertLessEqual(len(ears._speaker_audio([lead, np.full(7 * sound.RATE, 0.2, np.float32)])), 6 * sound.RATE)
+
+    def test_trailing_silence_cannot_turn_a_stranger_into_the_owner(self):
+        voiced = [np.full(sound.FRAME, 0.15, np.float32)] * 40
+        quiet = [np.zeros(sound.FRAME, np.float32)] * 23
+        lengths = []
+
+        def score(audio):
+            if len(audio) < people.LEAST:
+                return "?"
+            lengths.append(len(audio))
+            return "Dana" if len(audio) > len(voiced) * sound.FRAME else ""
+
+        frames = voiced + quiet
+        speaker = types.SimpleNamespace(known={"Dana": True}, reload=lambda: None, who=score)
+        events = self._run_listen(frames, [(True, 0)] * (len(frames) - 1) + [(False, 1)], lambda _: "open calendar", speaker)
+        self.assertTrue(lengths)
+        self.assertEqual(events[-1]["who"], "")
+        self.assertFalse(any(e.get("who") for e in events))
+        self.assertEqual(len(lengths), len(set(lengths)))
+
+    def test_a_failed_match_needs_new_speech_before_another_attempt(self):
+        for count, expected in ((42, ""), (68, "Dana")):
+            frames = [np.full(sound.FRAME, 0.12, np.float32)] * count + [np.zeros(sound.FRAME, np.float32)]
+            attempts = []
+
+            def identify(audio):
+                if len(audio) < people.LEAST:
+                    return "?"
+                attempts.append(len(audio))
+                return "" if len(attempts) == 1 else "Dana"
+
+            speaker = types.SimpleNamespace(known={"Dana": True}, reload=lambda: None, who=identify)
+            events = self._run_listen(frames, [(True, 0)] * count + [(False, 1)], lambda _: "open calculator", speaker)
+            self.assertEqual(events[-1]["who"], expected, count)
+            if len(attempts) > 1:
+                self.assertGreaterEqual(attempts[1] - attempts[0], people.LEAST)
+
+    def test_short_words_use_the_recorded_margins_only_once_at_the_end(self):
+        quiet = np.zeros(5 * sound.FRAME, np.float32)
+        lead = np.concatenate([quiet, np.full(4 * sound.FRAME, 0.2, np.float32)])
+        word = np.full(12 * sound.FRAME, 0.1, np.float32)
+        parts = [lead, word, quiet, quiet]
+        self.assertLess(len(ears._speaker_audio(parts, 2 * len(quiet))), people.LEAST)
+        self.assertEqual(list(ears._speaker_audio(parts, 2 * len(quiet), final=True)), list(np.concatenate(parts)))
+        tail = np.zeros(sound.RATE * 4, np.float32)
+        self.assertLessEqual(len(ears._speaker_audio([lead, word, tail], len(tail), final=True)), len(lead) + len(word) + people.LEAST)
+
+    def test_a_quiet_short_no_gets_the_same_second_reading(self):
+        for volume in (0.002, 0.1):
+            quiet = np.zeros(12 * sound.FRAME, np.float32)
+            word = np.full(7 * sound.FRAME, volume, np.float32)
+            decoder = ears.StreamingDecoder(types.SimpleNamespace(recognize=lambda _: "Nope."))
+            for misheard in ("Yeah.", "Nob.", "Night."):
+                self.assertEqual(decoder.check_reply([quiet, word, quiet], misheard), "No.", (volume, misheard))
+            self.assertEqual(decoder.check_reply([quiet, quiet], "Yeah."), "Yeah.")
+
     def _run_listen(self, stream, script, asr_fn, people_obj, pause=0.55, keep=False, follow=60.0, grace=None):
         events = []
         vad = FakeVad(script)

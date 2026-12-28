@@ -280,10 +280,10 @@ def content_interactive_count(look):
 
 
 def maybe_annotate(look, hands, prior_click_missed=False):
-    """Request Set-of-Marks screenshot annotation when content nodes are sparse (but non-empty) or a prior click missed."""
-    if not look or not getattr(look, "picture", None):
+    """Native helpers can capture and mark in one call. Local annotation needs a picture first."""
+    if not look:
         return False
-    if getattr(look, "_annotated", False):
+    if getattr(look, "_annotated", False) and look.picture:
         return True
     content_count = content_interactive_count(look)
     if not prior_click_missed and (content_count == 0 or content_count >= 8):
@@ -299,8 +299,10 @@ def maybe_annotate(look, hands, prior_click_missed=False):
         return False
     if hasattr(result, "data"):
         look.picture = result
-    elif isinstance(result, (bytes, str)):
+    elif isinstance(result, (bytes, str)) and look.picture:
         look.picture.data = result
+    if not look.picture:
+        return False
     look._annotated = True
     return True
 
@@ -812,7 +814,12 @@ class Planner:
         again = {}  # how often a step was taken in a structurally identical UI state
         passed, sent, prior_click_missed, deferred = False, None, False, False
         while rounds < 40:
-            text, final = left(talk.text) or base or "", talk.final
+            final, text = talk.final, left(talk.text)
+            if not text:
+                if final:
+                    return
+                self.settled(talk, left, "", ready=bool)
+                continue
             if not self.needed(text, final, passed, talk, did):
                 if final:
                     brain.held(text)
@@ -822,7 +829,6 @@ class Planner:
                 continue
             self.asked = True
             passed = True
-            rounds += final
             if trouble:
                 ask += f"That step failed: {trouble}\n"
             if did:
@@ -830,12 +836,12 @@ class Planner:
             elif deferred:
                 ask += "No steps have been run yet (your earlier step waited for the sentence to finish).\n"
             deferred = False
-            words = json.dumps(text, ensure_ascii=False)
             som_used = False
+            visual = brain.conf["behavior"]["see"] and not getattr(self.model, "blind", False)
             if brain.conf["behavior"]["see"]:
-                if not look.picture:
+                if visual and not look.picture and not maybe_annotate(look, hands, prior_click_missed):
                     hands.picture(look)
-                read = not look.picture or getattr(self.model, "blind", False)
+                read = not visual or not look.picture
                 if read and not hands.words:
                     # Without a picture it needs the words of the page, so look once more.
                     hands.words, picture = True, look.picture
@@ -846,12 +852,23 @@ class Planner:
                 if look.picture and not read:
                     som_used = maybe_annotate(look, hands, prior_click_missed)
             hands.alive()
+            # Recognition continues while the decider and the desktop reply. Send the latest
+            # words on this turn so a correction does not cost a second planner round.
+            if not final:
+                final, text = talk.final, left(talk.text)
+                while not text and not final:
+                    self.settled(talk, left, "", ready=bool)
+                    final, text = talk.final, left(talk.text)
+                if not text:
+                    return
+            rounds += final
+            words = json.dumps(text, ensure_ascii=False)
             if look.win:
                 brain.lit(look.win, read=True)
             cursor = _cursor_from(hands.desk, hands)
             now = describe(look, hands.desk, query=text, cursor=cursor)
             state_hash = ui_state_hash(look)
-            seen = look.picture
+            seen = look.picture if visual else None
             shows = now, seen and seen.data, som_used
             # What it has seen already costs time and money again and tells it nothing.
             ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
@@ -897,6 +914,13 @@ class Planner:
                 else:
                     brain.log("answer", line=line)
                 answered = True
+                if not final:
+                    current = left(talk.text)
+                    if not current or talk.final and norm(current) != norm(base):
+                        # The request changed while the model answered. Even an early
+                        # step like scrolling must still belong to this request.
+                        more = True
+                        break
                 if look.replaced and ("n" in step or "from" in step):
                     more = True  # its numbers belong to an older look
                     break
@@ -1087,11 +1111,11 @@ class Planner:
         """
         while True:
             self.hands.alive()
-            text = left(talk.text) or base
+            text = left(talk.text)
             same = norm(text) == norm(base)
             if talk.final:
                 return same
-            if ready and ready(text):
+            if text and ready and ready(text):
                 return "ready"
             if talk.paused and same and not WRITE.search(text):
                 if unaware:
