@@ -312,6 +312,24 @@ class Typing(unittest.TestCase):
 
 
 class Memory(unittest.TestCase):
+    def test_language_alone_does_not_share_history_or_the_app_list(self):
+        asked, replies = [], iter(['{"do":"done"}', '{"do":"look","for":"answer"}', '{"do":"done"}',
+                                   '{"do":"look","for":"apps"}', '{"do":"done"}'])
+        steps = [(time.monotonic() - 1, "Said: Green.", "Page")]
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
+                                see=self.fail, lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail, steps=steps)
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={"helper": "app"}, desk={"windows": []}, pause=self.fail), brain)
+        planner.past = ["Private draft"]
+        planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or [next(replies)])
+        for words in ("אילו כפתורים יש בחלון?", "מה אמרת?", "אילו יישומים מותקנים?"):
+            question = Talk()
+            question.update(words, True)
+            planner.steps(question, str, window())
+        self.assertEqual(len(asked), 5)
+        self.assertFalse(any("Private draft" in text for text in asked))
+        self.assertEqual([i for i, text in enumerate(asked) if "Green." in text], [2])
+        self.assertEqual([i for i, text in enumerate(asked) if "helper" in text], [4])
+
     def test_recent_steps_reach_the_model_and_old_ones_do_not(self):
         now, asked = time.monotonic(), []
         steps = [(now - 5000, "Clicking Ancient", "Page"), (now - 30, "Typing Dana", "Contact us")]

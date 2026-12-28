@@ -836,6 +836,7 @@ class Planner:
         talk.began = talk.began or time.monotonic()
         ask = ""
         sent_history = sent_apps = False
+        requested = None
         did = self.did = talk.did
         trouble, base, rounds, idle = "", None, 0, 0
         self.tail, self.part = (self.tail, self.part) if did else ("", None)
@@ -893,24 +894,32 @@ class Planner:
             # continuation may introduce a reference missing from the prefix.
             if sent is None:
                 ask += about(brain.conf)
-            english = gate.is_english(text)
+            # The English cues below do not cover every language. Offer a
+            # lookup instead of attaching earlier conversations to every turn.
+            lookup = final and not gate.is_english(text)
+            if lookup and not requested:
+                ask += 'Only if needed, ask for missing context with {"do":"look","for":"apps"} (installed names), or use "request", "answer" or "step" for the last one.\n'
             if not sent_history:
                 history = [s for s in brain.steps if s[0] < talk.began]
-                if LAST_ANSWER.search(text):
+                if requested == "answer" or LAST_ANSWER.search(text):
                     ask += recent([s for s in history if s[1].startswith("Said: ")][-1:], time.monotonic())
                     sent_history = True
-                elif LAST_REQUEST.search(text):
+                elif requested == "request" or LAST_REQUEST.search(text):
                     if self.past:
                         ask += f"Previous request: {self.past[-1]}\n"
                     sent_history = True
-                elif not english or FOLLOW_UP.search(text):
+                elif requested == "step":
+                    ask += recent(history[-1:], time.monotonic())
+                    sent_history = True
+                elif FOLLOW_UP.search(text):
                     if self.past:
                         ask += "Completed requests: " + "; ".join(self.past[-5:]) + "\n"
                     ask += recent(history, time.monotonic())
                     sent_history = True
-            if not sent_apps and hands.apps and (not english or APP_REQUEST.search(text)):
-                ask += "Apps: " + ", ".join(sorted(hands.apps)[:90]) + "\n\n"
+            if not sent_apps and (requested == "apps" or APP_REQUEST.search(text)):
+                ask += "Apps: " + (", ".join(sorted(hands.apps)[:90]) or "(none)") + "\n\n"
                 sent_apps = True
+            requested = None
             rounds += final
             words = json.dumps(text, ensure_ascii=False)
             if look.win:
@@ -980,6 +989,10 @@ class Planner:
                 if do == "click" and "n" in step:
                     step["n"] = meant(step, look)
                 if do == "look":
+                    want = step.get("for")
+                    if lookup and ((want == "apps" and not sent_apps) or (want in ("answer", "request", "step") and not sent_history)):
+                        requested, more = want, True
+                        break  # no new screen or pause for a context lookup
                     more = looked = True
                     break
                 if do in ("wait", "done") or not final and not self._early_ok(step, look, base, speculative=getattr(talk, "speculative", False)):
