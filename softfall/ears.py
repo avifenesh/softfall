@@ -36,6 +36,9 @@ AGREE_GUARD = 2  # trailing words held back until agreed across consecutive wind
 BACKENDS = ("nemo-conformer-tdt", "moonshine-v2", "apple-speech")
 _TOKEN_STRIP = re.compile(r"[^\w']+")
 _SHORT_REPLY = re.compile(r"(?:yeah|yes|yep|yup|yea|now|note|nob|night)[.!?]*", re.I)
+_YES_REPLY = re.compile(r"yes[.!?]*", re.I)
+_UNCERTAIN_YES = re.compile(r"(?:yeah?|yep|yup)[.!?]*", re.I)
+_CLIPPED_NO = re.compile(r"oh[.!?]*", re.I)
 _NEGATIVE_REPLY = re.compile(r"(?:no|nope|nah)[.!?]*", re.I)
 
 
@@ -192,7 +195,6 @@ class StreamingDecoder:
         self.window_start = 0
         self.prev_tail = []
         self.agreed_tail = []
-        self.last_text = ""
 
     @property
     def stable_text(self):
@@ -205,6 +207,12 @@ class StreamingDecoder:
         if not text and pad_fallback:
             text = self.asr.recognize(np.concatenate([self.quiet, slice_audio, self.quiet])).strip()
         return text
+
+    def heard_no(self, speech):
+        """Recheck a clipped reply without touching the streaming transcript."""
+        if self.committed or getattr(self.asr, "name", "") == "apple-speech" or not 0 < _chunk_total(speech) <= 2 * RATE:
+            return False
+        return bool(_NEGATIVE_REPLY.fullmatch(self._recognize(np.concatenate(speech))))
 
     def check_reply(self, speech, text):
         """Check a possible one-word yes against the speech alone. A second reading can veto, never grant."""
@@ -289,7 +297,7 @@ class StreamingDecoder:
         """Decode only the bounded active tail (<=6.5s) and merge with committed prefix."""
         total = _chunk_total(chunks_or_audio)
         if total == 0:
-            return _join_asr(self.committed) or self.last_text
+            return _join_asr(self.committed)
 
         # Catch up in bounded <=6.0s chunks if active audio jumped past the hard cap.
         while total - self.window_start > self.hard_cap_samples:
@@ -316,10 +324,9 @@ class StreamingDecoder:
         elif not is_final:
             self.prev_tail = tail_tokens
 
-        out = _join_asr(merged).strip()
-        if out:
-            self.last_text = out
-        return out or self.last_text
+        # An empty decode has no uncommitted words. A preview must never turn
+        # into a final command or confirmation just because the final was blank.
+        return _join_asr(merged).strip()
 
 
 class AsrBackend:
@@ -646,6 +653,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
     before, speech, heard, talking, text, name, step = np.zeros(0, np.float32), [], 0, False, "", None, STEP
     silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
     trailing, scored_until, unread_sound = 0, 0, False
+    decoded, heard_yes = "", False
     for n, item in enumerate(sound):
         if isinstance(item, tuple):
             frame, frame_at = item
@@ -661,6 +669,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                 talking, speech, heard, text, step = True, [before], 0, "", STEP
                 silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
                 scored_until, unread_sound = 0, False
+                decoded, heard_yes = "", False
                 decoder.reset()
                 people.reload()
                 if last_who and last_who not in people.known:
@@ -689,11 +698,19 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             read = not last_eot_ms and (heard >= step * RATE or poll and (heard or not text))
             if read:
                 heard, unread_sound, began = 0, False, time.monotonic()
-                text = decoder.update(speech, is_final=False) or text
+                decoded = decoder.update(speech, is_final=False)
+                text = decoded or text  # keep the preview steady between readings
+                if decoded and not _UNCERTAIN_YES.fullmatch(decoded):
+                    heard_yes = bool(_YES_REPLY.fullmatch(decoded))
                 step = max(STEP, 2 * (time.monotonic() - began))
             if read or poll:
-                if poll and not last_eot_ms and text:
+                if poll and not last_eot_ms and decoded:
                     text = decoder.check_reply(speech, text)
+                elif poll and 0 < last_eot_ms < EOT_MIN_SILENCE_MS + EOT_POLL_MS and _CLIPPED_NO.fullmatch(text):
+                    # A lost initial consonant can leave "oh". Preserve the next
+                    # ordinary pause reading for a refusal only.
+                    if decoder.heard_no(speech):
+                        text = "No."
                 identify()
                 if name and name != "?":
                     last_who, last_who_at = name, frame_at
@@ -709,17 +726,22 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             vad.pop()
             speech_len = sum(len(s) for s in speech[1:])
             forced = bool(vad.is_speech_detected()) or speech_len >= (MAX_SPEECH - 0.5) * RATE
-            if forced:
-                text = (speech and decoder.update(speech, is_final=True)) or text
-            elif not last_eot_ms or unread_sound:
+            if forced or not last_eot_ms or unread_sound or not decoded:
                 # Only digital silence is safe to discard. A quiet correction after
                 # a loud word can be below the pause threshold and still change a yes.
                 previous = text
-                text = (speech and decoder.update(speech, is_final=True)) or text
-                if last_eot_ms and _NEGATIVE_REPLY.fullmatch(previous) and _SHORT_REPLY.fullmatch(text):
+                text = decoder.update(speech, is_final=True) if speech else ""
+                if _NEGATIVE_REPLY.fullmatch(previous) and (not text or last_eot_ms and (_SHORT_REPLY.fullmatch(text) or _CLIPPED_NO.fullmatch(text))):
                     text = previous  # more room noise in this pause cannot grant permission
-                elif speech and text:
+                elif not forced and speech and text:
                     text = decoder.check_reply(speech, text)
+            elif heard_yes and _UNCERTAIN_YES.fullmatch(text):
+                # A clear "yes" can wobble to "yeah" at the first pause. Require the
+                # original, full recording to agree. Neither an early nor a slowed
+                # reading can approve anything on its own.
+                final = decoder.update(speech, is_final=True)
+                if _YES_REPLY.fullmatch(final) or _NEGATIVE_REPLY.fullmatch(final):
+                    text = decoder.check_reply(speech, final)
             if speech:
                 identify(final=True)
             if name and name != "?":

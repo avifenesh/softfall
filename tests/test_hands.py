@@ -778,15 +778,31 @@ class LatencyAndCapabilities(unittest.TestCase):
         h.changed = threading.Condition()
         h.apps = {}
 
-        def click(kind, **args):
-            threading.Timer(0.015, lambda: h.set_desk({"focus": win2, "windows": [win1, win2]})).start()
+        # Deliver the window event during the first condition wait. A real timer
+        # can miss the entire deadline while the test runner is descheduled.
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def changed(timeout):
+            self.assertGreaterEqual(timeout, 0.015)
+            advance(0.015)
+            h.set_desk({"focus": win2, "windows": [win1, win2]})
             return True
 
-        h.send = click
-        t0 = time.monotonic()
-        h.tap(100, 100)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 0.14)
+        h.send = mock.Mock(return_value=True)
+        with mock.patch("hands.time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)):
+            with mock.patch.object(h.changed, "wait", side_effect=changed) as wait:
+                h.tap(100, 100)
+                wait.assert_called_once()
+                self.assertEqual(h.desk["focus"], win2)
+                self.assertAlmostEqual(elapsed, 0.015 + 0.05)
+            elapsed = 0.0
+            with mock.patch.object(h.changed, "wait", side_effect=advance):
+                h.tap(100, 100)
+                self.assertAlmostEqual(elapsed, 0.15)
 
     def test_mac_typing_secret_skips_dummy_type_text_rpc(self):
         win = {"id": 1, "title": "Login", "app": "Safari"}

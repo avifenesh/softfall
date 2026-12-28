@@ -469,6 +469,67 @@ class PeopleTests(unittest.TestCase):
 
 
 class EarsListenTests(unittest.TestCase):
+    def test_an_empty_final_cannot_grant_a_partial_or_veto_only_yes(self):
+        quiet, word, noise = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.1, 0.002))
+        script = [(False, 0)] * 12 + [(True, 0)] * 31 + [(False, 1)]
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+        before = int(0.35 * sound.RATE)
+        first, veto = before + 7 * sound.FRAME, before + 21 * sound.FRAME
+        for early, tail in (("Oh.", noise), ("Yes.", noise), ("Close it.", noise), ("Yes.", quiet)):
+            with self.subTest(early=early, rms=tail[0]):
+                frames = [quiet] * 12 + [word] * 9 + [quiet] * 12 + [tail] + [quiet] * 10
+
+                def recognize(audio):
+                    if early == "Oh.":
+                        return "Oh." if len(audio) < veto else "Yes." if len(audio) == veto else ""
+                    return early if len(audio) == first else ""
+
+                events = self._run_listen(frames, script, recognize, everyone)
+                self.assertEqual(events[-1]["t"], "final")
+                self.assertEqual(events[-1]["text"], "")
+
+    def test_a_clipped_oh_only_gets_one_more_chance_to_cancel(self):
+        quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.1, np.float32)
+        frames = [quiet] * 12 + [word] * 9 + [quiet] * 23
+        script = [(False, 0)] * 12 + [(True, 0)] * 31 + [(False, 1)]
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+        for later, expected in (("No.", "No."), ("Oh.", "Oh."), ("Yes.", "Oh.")):
+            calls = []
+
+            def recognize(audio):
+                calls.append(len(audio))
+                return later if len(audio) >= int(0.35 * sound.RATE) + 21 * sound.FRAME else "Oh."
+
+            events = self._run_listen(frames, script, recognize, everyone)
+            self.assertEqual(events[-1]["text"], expected)
+            self.assertEqual(len([x for x in calls if x >= int(0.35 * sound.RATE) + 21 * sound.FRAME]), 1)
+
+    def test_conflicting_yes_needs_an_independent_final_yes(self):
+        quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.1, np.float32)
+        frames = [quiet] * 12 + [word] * 12 + [quiet] * 23
+        script = [(False, 0)] * 12 + [(True, 0)] * 34 + [(False, 1)]
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+        full = int(0.35 * sound.RATE) + 34 * sound.FRAME
+        centered = 12 * sound.FRAME + 640 + 2 * int(0.3 * sound.RATE)
+        for early, final, check, expected in (
+            ("Yes.", "Yes.", "Yes.", "Yes."),
+            ("Yes.", "Yeah.", "Yes.", "Yeah."),
+            ("Yes.", "No.", "Yes.", "No."),
+            ("Yeah.", "Yes.", "Yes.", "Yeah."),
+            ("Yes.", "Yes.", "No.", "No."),
+        ):
+            with self.subTest(early=early, final=final, check=check):
+                def recognize(audio):
+                    if len(audio) == full:
+                        return final
+                    if len(audio) == centered:
+                        return check
+                    return early if len(audio) <= int(0.35 * sound.RATE) + 14 * sound.FRAME else "Yeah."
+
+                events = self._run_listen(frames, script, recognize, everyone)
+                self.assertEqual(events[-1]["text"], expected)
+                self.assertFalse(any(e.get("text") == "Yes." and e["t"] != "final" for e in events))
+
     def test_faint_room_noise_cannot_overturn_a_checked_no_during_the_same_pause(self):
         quiet, word, noise = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.1, 0.002))
         frames = [quiet] * 12 + [word] * 9 + [quiet] * 10 + [noise] * 5 + [quiet] * 7
