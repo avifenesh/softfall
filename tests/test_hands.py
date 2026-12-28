@@ -320,11 +320,12 @@ class Memory(unittest.TestCase):
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=self.fail), brain)
         planner.past, planner.past_at = ["Type a private sentence"], now - 10
         planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
-        for words in ("Do that again.", "What was my last request?"):
+        for words in ("Do that again.", "What was my last request?", "What did I just ask?"):
             question = Talk()
             question.update(words, True)
             planner.steps(question, str, window())
-            planner.past_at, brain.steps = now - 5000, []
+            if len(asked) == 2:
+                planner.past_at, brain.steps = now - 5000, []
         self.assertIn("Scrolling down", asked[0])
         self.assertNotIn("private", "".join(asked))
 
@@ -335,13 +336,14 @@ class Memory(unittest.TestCase):
                                 steps=[(time.monotonic() - 1, f"Said: {answer}", "Private document")])
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={"Private app": "app"}, desk={"windows": []}, pause=self.fail), brain)
         planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
-        for words in ("What apps are open?", "What is your answer to two plus two?", "What was your last answer?"):
+        for words in ("What apps are open?", "What is your answer to two plus two?", "What was your last answer?", "What apps do I have open?"):
             question = Talk()
             question.update(words, True)
             planner.steps(question, str, window())
         self.assertNotIn("Private", "".join(asked))
         self.assertNotIn("Said:", asked[1])
         self.assertNotIn('"for":"apps"', asked[0])
+        self.assertNotIn('"for":"apps"', asked[3])
         self.assertIn(answer, asked[2])
 
     def test_common_words_do_not_share_other_requests_or_installed_apps(self):

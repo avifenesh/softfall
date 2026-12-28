@@ -66,7 +66,7 @@ LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|menti
 REPEAT = re.compile(r"\brepeat(?: (?:it|that))?(?: please)?[.!?]*$", re.I)
 LAST_REQUEST = re.compile(r"\b(?:did I (?:just )?(?:ask|say|request|tell)|my (?:last |previous )?(?:question|request))\b", re.I)
 APP_REQUEST = re.compile(r"\b(?:available|installed) (?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:installed|available|do I have)\b", re.I)
-OPEN_APPS = re.compile(r"\b(?:open|running) (?:apps|applications|programs)\b|\b(?:apps|applications|programs) (?:are |are currently )?(?:open|running)\b", re.I)
+OPEN_APPS = re.compile(r"\b(?:open|running|active) (?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:open|running|active|in use)\b", re.I)
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 DENSE = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff"  # Thai, Chinese, Japanese and others write no spaces
 ENDS = re.compile(rf"(?:[^\s(\[{{¿¡“‘«„/@_{DENSE}-]|(?<!\w)-)$")  # a space may follow
@@ -473,22 +473,21 @@ def request_context(text, past, past_at, steps, apps, began):
     english = gate.is_english(text)
     now = time.monotonic()
     history = [s for s in steps if now - MEMORY < s[0] < began]
-    if past_at <= now - MEMORY or past_at >= began:
+    # A local action such as scrolling supersedes an older planner request,
+    # including when the model asks for that request in a later round.
+    if past_at <= now - MEMORY or past_at >= began or (history and history[-1][0] > past_at):
         past = []
-    last = f"Previous request: {past[-1]}\n" if past else "No previous request.\n"
     answer = next((what + "\n" for _, what, _ in reversed(history) if what.startswith("Said: ")), "No recent answer.\n")
     step = recent(history[-1:], now) or "No recent step.\n"
+    last = f"Previous request: {past[-1]}\n" if past else step
     if LAST_ANSWER.search(text) or (REPEAT.search(text) and history and history[-1][1].startswith("Said: ")):
         send += answer
-    elif LAST_REQUEST.search(text):
+    elif LAST_REQUEST.search(text) or FOLLOW_UP.search(text):
         send += last
-    elif FOLLOW_UP.search(text):
-        # Local actions such as scrolling never enter the planner's history.
-        send += last if past and (not history or history[-1][0] <= past_at) else step
     elif not english or HISTORY_CUE.search(text):
         choices.update(request=last, answer=answer, step=step)
 
-    if not english or (APP_CUE.search(text) and not OPEN_APPS.search(text)):
+    if (not english or APP_CUE.search(text)) and not OPEN_APPS.search(text):
         names = "Apps: " + (", ".join(sorted(apps)[:90]) or "(none)") + "\n\n"
         if APP_REQUEST.search(text):
             send += names
