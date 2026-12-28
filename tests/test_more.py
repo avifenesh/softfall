@@ -595,6 +595,7 @@ class Watching(unittest.TestCase):
             ("terminal", "", "Tests passed\n$ ", "test suite is done", "Tests passed"),
             ("terminal", "", "6 passed in 0.31s\n$ ", "test suite is done", "6 passed in 0.31s"),
             ("terminal", "", "Download complete\nDownload failed\n❯ ", "download finished", "Download failed"),
+            ("terminal", "", "Download complete\nDownload 20 %", "download finished", "Download 20 %"),
             ("terminal", "", "Download 100%\n", "download reaches 100%", "Download 100%"),
             ("text", "Status", "Connected", "connection ready", "Connected"),
             ("entry", "", "Export complete", "export finished", "Export complete"),
@@ -617,7 +618,7 @@ class Watching(unittest.TestCase):
                     state_text = text.split("Page\n", 1)[1].split("\n\n", 1)[0]
                     self.assertIn(expected, state_text)
                     self.assertNotIn("private", text.lower())
-                    if expected == "Download failed":
+                    if expected in ("Download failed", "Download 20 %"):
                         self.assertNotIn("Download complete", text)
 
     def test_watch_guard_gets_status_without_unrelated_fields_or_a_disabled_picture(self):

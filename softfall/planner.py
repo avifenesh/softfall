@@ -339,10 +339,12 @@ def _window_offset(look):
     return 0.0, 0.0
 
 
-SHELL_PROMPT = re.compile(r"(?:.*\s)?(?:[$%#❯]|>>>)|[\w.-]+@[\w.-]+:.*[$#]|(?:PS )?[A-Za-z]:\\.*>")
+# Skip only recognizable prompts. A newer "Download 20 %" must never
+# reveal an earlier "Download complete" as the latest result.
+SHELL_PROMPT = re.compile(r"[$%#❯]|>>>|\[?[\w.-]+@[\w.-]+(?:[:\s].*?)?[$%#❯]|(?:PS )?[A-Za-z]:\\.*>")
 WATCH_STATE = re.compile(
     r"\b(?:done|completed?|finished|ready|succeeded|success(?:ful(?:ly)?)?|passed|failed|errors?|"
-    r"cancell?ed|pending|running|working|connected|disconnected|synced|saved|uploaded|downloaded|ok)\b|\b\d+%", re.I
+    r"cancell?ed|pending|running|working|connected|disconnected|synced|saved|uploaded|downloaded|ok)\b|\b\d+\s*%", re.I
 )
 
 
