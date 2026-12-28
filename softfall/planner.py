@@ -339,22 +339,46 @@ def _window_offset(look):
     return 0.0, 0.0
 
 
-def watched_field(name, text, target, address):
-    """A watch needs a field value only when the condition names the field."""
+SHELL_PROMPT = re.compile(r"(?:.*\s)?(?:[$%#❯]|>>>)|[\w.-]+@[\w.-]+:.*[$#]|(?:PS )?[A-Za-z]:\\.*>")
+WATCH_STATE = re.compile(
+    r"\b(?:done|completed?|finished|ready|succeeded|success(?:ful(?:ly)?)?|passed|failed|errors?|"
+    r"cancell?ed|pending|running|working|connected|disconnected|synced|saved|uploaded|downloaded|ok)\b|\b\d+%", re.I
+)
+
+
+def watched_field(name, text, target, address, terminal):
+    """Only the named field or the latest relevant status, without terminal history."""
+    field = norm(name)
     if address:
         explicit = re.search(r"\b(?:address(?: and search)?|url|location) bar\b", target)
     else:
-        field = norm(name)
         explicit = field and f" {field} " in target and re.search(r"\b(?:field|box|input|entry|editor)\b", target)
+    tail = (text or name).rstrip()
+    before, _, line = tail.rpartition("\n")
+    if terminal and SHELL_PROMPT.fullmatch(line.strip()):
+        line = before.rstrip().rsplit("\n", 1)[-1]
+    if SECRET.search(line):
+        return None
     if explicit:
-        return name, text.rsplit("\n", 1)[-1]
-    # A terminal or an unnamed field can carry a status. Reveal only a
-    # matching final line, never a private prefix or an unrelated draft.
-    line = (text or name).rsplit("\n", 1)[-1].strip()
+        return name, line if text else ""
+    if address or not line.strip():
+        return None
+    line = line.strip()
     status = norm(line)
-    if not address and status and f" {status} " in target and (" " in status or status in {"done", "complete", "finished", "failed", "ready"}):
+    if status and f" {status} " in target and status not in _QUERY_STOP:
         return "", line
-    return None
+    # The person can say "finished" while the UI says "complete". Allow
+    # status phrases and counts, never an arbitrary line containing them.
+    if not terminal and name and "\n" not in name and field not in {"status", "result", "output", "progress"}:
+        return None
+    if not WATCH_STATE.search(line):
+        return None
+    subject = {word.removesuffix("s") for word in target.split()}
+    rest = set(norm(WATCH_STATE.sub(" ", line)).split()) - {"is", "has", "was", "not", "yet", "now", "in", "of", "the"}
+    for word in rest:
+        if word.removesuffix("s") not in subject and not re.fullmatch(r"\d+(?:ms|s|m|h)?", word):
+            return None
+    return "", line
 
 
 def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
@@ -381,7 +405,7 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
                 continue
             address = n["index"] == bar or norm(name) in {"address bar", "address and search bar", "url bar", "location bar"}
             if address or "editable" in states or role in {"entry", "text", "terminal", "text box", "editbar", "search box", "text field", "text area", "textbox"}:
-                field = watched_field(name, text, target, address)
+                field = watched_field(name, text, target, address, role == "terminal")
                 if not field:
                     continue
                 name, text = field

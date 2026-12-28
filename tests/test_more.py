@@ -583,6 +583,43 @@ class Watching(unittest.TestCase):
             self.assertNotIn("private", text.lower())
             self.assertIsNone(pic)
 
+    def test_watch_handles_paraphrased_status_and_a_returned_prompt_without_history(self):
+        sent, planner = [], Planner.__new__(Planner)
+        guard = SimpleNamespace(ask=lambda text, alive, pic, **kw: sent.append(text) or True)
+        planner.brain = SimpleNamespace(conf={"behavior": {"see": False}}, decider=guard, log=lambda *a, **k: None)
+        planner.hands = SimpleNamespace(picture=self.fail, alive=None)
+        planner.model = SimpleNamespace(ask=lambda text, alive, pic: sent.append(text) or ['{"do":"yes"}'])
+        planner.connect = lambda: None
+        for role, name, content, condition, expected in [
+            ("terminal", "", "Download complete\nprivate@host ~ % \n", "download finished", "Download complete"),
+            ("terminal", "", "Tests passed\n$ ", "test suite is done", "Tests passed"),
+            ("terminal", "", "6 passed in 0.31s\n$ ", "test suite is done", "6 passed in 0.31s"),
+            ("terminal", "", "Download complete\nDownload failed\n❯ ", "download finished", "Download failed"),
+            ("terminal", "", "Download 100%\n", "download reaches 100%", "Download 100%"),
+            ("text", "Status", "Connected", "connection ready", "Connected"),
+            ("entry", "", "Export complete", "export finished", "Export complete"),
+            ("text", "", "פורסם", "הקובץ פורסם", "פורסם"),
+        ]:
+            with self.subTest(condition=condition, content=content):
+                sent.clear()
+                state = look()
+                state.nodes.extend([
+                    {"index": 5, "role": role, "name": name, "text": {"content": "Private history\n" + content}},
+                    {"index": 6, "role": "entry", "name": "Draft", "text": {"content": "My private download is complete"}},
+                    {"index": 7, "role": "terminal", "text": {"content": "Private details\n$ "}},
+                    {"index": 8, "role": "terminal", "text": {"content": "password private failed\n$ "}},
+                    {"index": 9, "role": "entry", "text": {"content": "My private draft was saved"}},
+                    {"index": 10, "role": "terminal", "text": {"content": "error reading private message\n$ "}},
+                ])
+                self.assertTrue(planner.happened(Watch(condition, "", 1, 0), state))
+                self.assertEqual(len(sent), 2)
+                for text in sent:
+                    state_text = text.split("Page\n", 1)[1].split("\n\n", 1)[0]
+                    self.assertIn(expected, state_text)
+                    self.assertNotIn("private", text.lower())
+                    if expected == "Download failed":
+                        self.assertNotIn("Download complete", text)
+
     def test_watch_guard_gets_status_without_unrelated_fields_or_a_disabled_picture(self):
         seen, planner = [], Planner.__new__(Planner)
         guard = SimpleNamespace(ask=lambda text, alive, pic, **kw: seen.append((text, pic)) or False)
