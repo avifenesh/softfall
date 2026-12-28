@@ -3,7 +3,9 @@
 import gc
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -244,6 +246,9 @@ class OpenCodeAndHarnessTests(AdapterBase):
             f"""
             import json, os, sys, time
             mode = {mode!r}
+            if sys.argv[1:] == ["--version"]:
+                print("opencode v2.6.7" if mode == "modern" else "1.2.3")
+                sys.exit(0)
             log_path = {str(log_file) if log_file else None!r}
             delay = {delay!r}
             seen = {{"argv": sys.argv[1:], "env_conf": os.environ.get("OPENCODE_CONFIG_CONTENT"), "messages": [],
@@ -293,6 +298,34 @@ class OpenCodeAndHarnessTests(AdapterBase):
             """,
         )
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node to exercise the OpenCode hook")
+    def test_opencode_leaves_provider_context_alone_and_removes_coding_environment(self):
+        log = Path(self.dir.name) / "guard.json"
+        self._write_acp_script("opencode", mode="modern", log_file=log)
+        model = models.OpenCode("opencode", {"model": "m2", "effort": "low"}, decide.SYSTEM)
+        self.addCleanup(model.close)
+        model.ready(lambda: None)
+        record = json.loads(log.read_text())
+        plugin = Path(record["directory"]) / "context"
+        self.assertEqual(json.loads(record["env_conf"])["plugins"], [plugin.as_uri()])
+        hook = plugin / json.loads((plugin / "package.json").read_text())["main"]
+        run = """
+            const plugin = (await import(process.argv[1])).default
+            let filter
+            await plugin.setup({session: {hook: (event, fn) => { if (event === "context") filter = fn }}})
+            const env = {text: "paths", metadata: {experimental: {instructions: [{key: "core/environment"}, {key: "core/temp-dir"}]}}}
+            const policy = {text: "provider", metadata: {experimental: {instructions: [{key: "provider/context"}]}}}
+            for (const agent of ["softfall", "other"]) {
+                const request = {agent, system: [{text: "role"}, env, policy]}
+                await filter(request)
+                console.log(request.system.map(p => p.text).join(","))
+            }
+        """
+        out = subprocess.check_output(["node", "--input-type=module", "-e", run, hook.as_uri()], text=True, timeout=5)
+        self.assertEqual(out.splitlines(), ["role,provider", "role,paths,provider"])
+        model.close()
+        self.assertFalse(plugin.exists())
+
     def test_opencode_guard_reuses_process_without_history_or_project_rules(self):
         root = Path(self.dir.name)
         log = root / "guard.json"
@@ -313,6 +346,7 @@ class OpenCodeAndHarnessTests(AdapterBase):
         self.assertEqual(seen["project_off"], "1")
         self.assertEqual(seen["claude_off"], "1")
         self.assertEqual(seen["config"], str(config))
+        self.assertNotIn("plugins", json.loads(seen["env_conf"]))  # older OpenCode
         self.assertFalse((Path(seen["directory"]) / "AGENTS.md").exists())
         prompts = [r["params"] for r in seen["messages"] if r["method"] == "session/prompt"]
         self.assertEqual([p["sessionId"] for p in prompts], ["s1", "s2"])

@@ -122,7 +122,7 @@ model = "some/model"
 
 The small model answers with one word, pass or hold. It judges one thing at a time. While you speak, it checks whether there is a complete step to take. Once you finish, it checks whether you meant to ask the computer. When watching a window, it checks for the change you requested. A clear final request can go ahead while a check of the first few words is still running. If the check fails or times out, the planner is asked.
 
-Each check starts without earlier decisions. OpenCode keeps the connection open and starts a fresh session with the chosen model and effort. Softfall loads the OpenCode settings file separately from project rules and skills.
+Each check starts without earlier decisions. OpenCode keeps the connection open and starts a fresh session with the chosen model and effort. Softfall loads the OpenCode settings file separately from project rules and skills. With OpenCode 2.6 and newer, a temporary hook also removes the built-in date, workspace and temporary directory notes from Softfall requests.
 
 With Codex 0.179 and newer, Softfall asks for an isolated thread without inherited instructions, skills or tools. It checks that Codex confirmed isolation before sending a request. With older versions it switches off the skill list, project instructions and MCP servers individually. Your usual coding sessions keep their settings.
 

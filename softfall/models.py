@@ -7,6 +7,7 @@ without tools, ahead of time, so nobody waits for them to load. The rest is plai
 import atexit
 import concurrent.futures
 import contextlib
+import functools
 import http.client
 import inspect
 import json
@@ -582,10 +583,41 @@ class Harness(Rpc):
         return ""
 
 
+@functools.cache
+def opencode_context_hook(executable):
+    """The 2.6 plugin API labels individual instruction sources."""
+    if executable:
+        try:
+            version = subprocess.check_output([executable, "--version"], stdin=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL, timeout=1)
+        except (subprocess.SubprocessError, OSError):
+            return False
+        match = re.search(rb"\b[vV]?(\d+)\.(\d+)\.", version)
+        return bool(match and tuple(map(int, match.groups())) >= (2, 6))
+    return False
+
+
 class OpenCode(Harness):
     """With an agent of its own that may do nothing, so a tool it tries is refused and only a finished one ends it."""
 
     MODE, ENDED = "softfall", ("completed",)
+    # OpenCode adds its working directory, platform, date and temporary
+    # directory even to agents without tools. Only remove those built-ins.
+    CONTEXT = """
+export default {
+  id: "softfall-context",
+  async setup({session}) {
+    const omit = new Set(["core/date", "core/environment", "core/temp-dir"])
+    await session.hook("context", (request) => {
+      if (request.agent !== "softfall") return
+      request.system = request.system.filter(part => {
+        const sources = part.metadata?.experimental?.instructions
+        return !(Array.isArray(sources) && sources.length && sources.every(item => omit.has(item.key)))
+      })
+    })
+  }
+}
+"""
 
     def launch(self):
         agent = {"mode": "primary", "prompt": self.system, "permission": {"*": "deny"}}
@@ -600,6 +632,14 @@ class OpenCode(Harness):
         env = {"OPENCODE_CONFIG_DIR": self.directory.name, "OPENCODE_CONFIG_PROJECT_DISABLE": "1",
                "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
         try:
+            if opencode_context_hook(shutil.which("opencode")):
+                plugin = Path(self.directory.name) / "context"
+                plugin.mkdir()
+                package = {"name": "softfall-context", "version": "1.0.0", "type": "module", "main": "./index.mjs",
+                           "exports": {".": "./index.mjs", "./server": "./index.mjs"}}
+                (plugin / "package.json").write_text(json.dumps(package))
+                (plugin / "index.mjs").write_text(self.CONTEXT)
+                conf["plugins"] = [plugin.as_uri()]
             if len(files) == 1 and not os.environ.get("OPENCODE_CONFIG"):
                 env["OPENCODE_CONFIG"] = str(files[0].absolute())
             else:
