@@ -62,7 +62,8 @@ MEMORY = 600  # seconds that a step is worth mentioning
 HISTORY_CUE = re.compile(r"\b(again|same|other one|previously|earlier|undo|redo|repeat|continue|(?:last|previous) (?:step|action)|did (?:you|I) (?:just )?do)\b", re.I)
 APP_CUE = re.compile(r"\b(open|launch|start|switch|bring|run|apps?|applications?|programs?|installed)\b", re.I)
 FOLLOW_UP = re.compile(r"\b(?:the same(?: thing)? (?:in|on|as before)|(?:do|repeat|undo|redo) (?:it|that)|as (?:before|last time))\b|^(?:again|repeat|undo|redo)[.!?]*$", re.I)
-LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last |previous )?(?:answer|reply))\b", re.I)
+LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last |previous )?(?:answer|reply)|say (?:it|that) again)\b", re.I)
+REPEAT = re.compile(r"\brepeat(?: (?:it|that))?(?: please)?[.!?]*$", re.I)
 LAST_REQUEST = re.compile(r"\b(?:did I (?:just )?(?:ask|say|request|tell)|my (?:last |previous )?(?:question|request))\b", re.I)
 APP_REQUEST = re.compile(r"\b(?:what|which|list|show|available|installed)\b.*\b(?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:installed|available)\b", re.I)
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
@@ -468,7 +469,7 @@ def request_context(text, past, steps, apps, began):
     last = f"Previous request: {past[-1]}\n" if past else "No previous request.\n"
     answer = recent([s for s in history if s[1].startswith("Said: ")][-1:], now) or "No recent answer.\n"
     step = recent(history[-1:], now) or "No recent step.\n"
-    if LAST_ANSWER.search(text):
+    if LAST_ANSWER.search(text) or (REPEAT.search(text) and history and history[-1][1].startswith("Said: ")):
         send += answer
     elif LAST_REQUEST.search(text):
         send += last

@@ -389,6 +389,8 @@ class Memory(unittest.TestCase):
 
         steps.append((now - 1, "Said: The square is green.", "Page"))
         for words, expected, unrelated in (("What did you just say?", "green", "Dana"),
+                                            ("Repeat that.", "green", "Dana"),
+                                            ("Say it again.", "green", "Dana"),
                                             ("What did I just ask you?", "private message", "green")):
             question = Talk()
             question.update(words, True)
