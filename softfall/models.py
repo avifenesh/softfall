@@ -601,13 +601,19 @@ class OpenCode(Harness):
     """With an agent of its own that may do nothing, so a tool it tries is refused and only a finished one ends it."""
 
     MODE, ENDED = "softfall", ("completed",)
-    # OpenCode adds its working directory, platform, date and temporary
-    # directory even to agents without tools. Only remove those built-ins.
+    # The provider config can also register skills, MCP servers and coding
+    # instructions. Denying tool calls alone still starts those servers.
     CONTEXT = """
 export default {
   id: "softfall-context",
-  async setup({session}) {
-    const omit = new Set(["core/date", "core/environment", "core/temp-dir"])
+  async setup({session, mcp, skill}) {
+    await mcp.transform(editor => {
+      for (const [name] of editor.list()) editor.remove(name)
+    })
+    await skill.transform(editor => {
+      for (const {id} of editor.list()) editor.remove(id)
+    })
+    const omit = new Set(["core/instructions", "core/date", "core/environment", "core/temp-dir"])
     await session.hook("context", (request) => {
       if (request.agent !== "softfall") return
       request.system = request.system.filter(part => {

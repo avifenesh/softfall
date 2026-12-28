@@ -312,8 +312,15 @@ class OpenCodeAndHarnessTests(AdapterBase):
         run = """
             const plugin = (await import(process.argv[1])).default
             let filter
-            await plugin.setup({session: {hook: (event, fn) => { if (event === "context") filter = fn }}})
-            const env = {text: "paths", metadata: {experimental: {instructions: [{key: "core/environment"}, {key: "core/temp-dir"}]}}}
+            const removed = []
+            const domain = entries => ({transform: fn => fn({list: () => entries, remove: id => removed.push(id)})})
+            await plugin.setup({
+                session: {hook: (event, fn) => { if (event === "context") filter = fn }},
+                mcp: domain([["server", {}]]), skill: domain([{id: "skill"}])
+            })
+            console.log(removed.sort().join(","))
+            const sources = ["core/instructions", "core/date", "core/environment", "core/temp-dir"].map(key => ({key}))
+            const env = {text: "paths", metadata: {experimental: {instructions: sources}}}
             const policy = {text: "provider", metadata: {experimental: {instructions: [{key: "provider/context"}]}}}
             for (const agent of ["softfall", "other"]) {
                 const request = {agent, system: [{text: "role"}, env, policy]}
@@ -322,7 +329,7 @@ class OpenCodeAndHarnessTests(AdapterBase):
             }
         """
         out = subprocess.check_output(["node", "--input-type=module", "-e", run, hook.as_uri()], text=True, timeout=5)
-        self.assertEqual(out.splitlines(), ["role,provider", "role,paths,provider"])
+        self.assertEqual(out.splitlines(), ["server,skill", "role,provider", "role,paths,provider"])
         model.close()
         self.assertFalse(plugin.exists())
 
