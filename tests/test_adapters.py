@@ -124,14 +124,16 @@ class CodexAdapterTests(AdapterBase):
                         json.dump(seen, f)
                 method = m.get("method")
                 if method == "initialize":
-                    print(json.dumps({{"id": m["id"], "result": {{"ok": True}}}}), flush=True)
+                    version = "0.179.0" if mode in ("isolated", "ignored") else "0.178.0"
+                    print(json.dumps({{"id": m["id"], "result": {{"userAgent": "softfall/" + version}}}}), flush=True)
                 elif method == "model/list":
                     mods = ["text"] if mode == "text_modality" else ["text", "image"]
                     print(json.dumps({{"id": m["id"], "result": {{"data": [{{"model": "gpt-mini", "isDefault": True, "inputModalities": mods}}]}}}}), flush=True)
                 elif method == "config/read":
                     print(json.dumps({{"id": m["id"], "result": {{"config": {{"mcp_servers": {{"fs": {{}}}}}}}}}}), flush=True)
                 elif method == "thread/start":
-                    print(json.dumps({{"id": m["id"], "result": {{"thread": {{"id": "thr-1"}}}}}}), flush=True)
+                    result = {{"thread": {{"id": "thr-1"}}, "isolatedDynamicTools": mode == "isolated"}}
+                    print(json.dumps({{"id": m["id"], "result": result}}), flush=True)
                 elif method == "turn/start":
                     if mode == "tool_attempt":
                         print(json.dumps({{"method": "item/started", "params": {{"item": {{"type": "commandExecution"}}}}}}), flush=True)
@@ -145,6 +147,35 @@ class CodexAdapterTests(AdapterBase):
                     print(json.dumps({{"method": "turn/completed", "params": {{}}}}), flush=True)
             """,
         )
+
+    def test_isolated_thread_has_only_the_role_without_inherited_config(self):
+        log_file = Path(self.dir.name) / "codex_seen.json"
+        for mode in ("isolated", "ignored"):
+            self._install_codex(mode=mode, log_file=log_file)
+            model = models.Codex("codex", {"model": "gpt-mini", "effort": "low"}, "desktop role")
+            self.addCleanup(model.close)
+            if mode == "ignored":
+                with self.assertRaisesRegex(models.Trouble, "isolat"):
+                    list(model.ask("private request", lambda: None))
+            else:
+                self.assertEqual(list(model.ask("buttons?", lambda: None, picture="cGlj")), ['{"do":"done"}'])
+            messages = json.loads(log_file.read_text())["messages"]
+            self.assertTrue(messages[0]["params"]["capabilities"]["experimentalApi"])
+            self.assertNotIn("config/read", [m["method"] for m in messages])
+            start = next(m["params"] for m in messages if m["method"] == "thread/start")
+            self.assertTrue(start["isolatedDynamicTools"] and start["ephemeral"])
+            self.assertEqual(start["dynamicTools"], [])
+            self.assertEqual(start["environments"], [])
+            self.assertNotIn("config", start)
+            self.assertEqual(start["baseInstructions"], "")
+            self.assertEqual(start["developerInstructions"], "desktop role")
+            self.assertEqual(start["sandbox"], "read-only")
+            turns = [m["params"] for m in messages if m["method"] == "turn/start"]
+            if mode == "ignored":
+                self.assertFalse(turns)
+            else:
+                self.assertEqual([p["type"] for p in turns[0]["input"]], ["text", "image"])
+                self.assertEqual(turns[0]["effort"], "low")
 
     def test_flags_rpc_handshake_and_tool_attempt_sigkill(self):
         log_file = Path(self.dir.name) / "codex_seen.json"

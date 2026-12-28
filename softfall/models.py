@@ -19,7 +19,6 @@ import shutil
 import signal
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -432,35 +431,25 @@ class Codex(Rpc):
         "tools.experimental_request_user_input.enabled": False, "tools.update_plan.enabled": False,
         "include_environment_context": False, "include_apps_instructions": False,
         "include_collaboration_mode_instructions": False, "include_permissions_instructions": False,
-        "personality": "none",
+        "agents.enabled": False, "personality": "none",
     }
-
-    @staticmethod
-    def command():
-        cmd = ["codex", "app-server", *(x for f in Codex.OFF for x in ("--disable", f)), "-c", 'web_search="disabled"', "-c", "notify=[]"]
-        # project_doc_max_bytes only controls project files. The app server
-        # reads global instructions separately. Keep the real login and its
-        # refresh lock in place and limit file reads for this child only.
-        if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
-            root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-            files = [root / "AGENTS.md", root / "AGENTS.override.md"]
-            if any(p.is_file() for p in files):
-                profile = '(version 1)(allow default)(deny file-read-data (literal (param "DOC")) (literal (param "OVERRIDE")))'
-                cmd = ["/usr/bin/sandbox-exec", "-D", f"DOC={files[0]}", "-D", f"OVERRIDE={files[1]}", "-p", profile, *cmd]
-        return cmd
 
     def __init__(self, *args):
         super().__init__(*args)
         self.thread = None
-        self.start(self.command())
+        self.start(["codex", "app-server", *(x for f in self.OFF for x in ("--disable", f)), "-c", 'web_search="disabled"', "-c", "notify=[]"])
         try:
-            self.hello = self.request("initialize", clientInfo={"name": "softfall", "version": settings.VERSION})
+            self.hello = self.request("initialize", clientInfo={"name": "softfall", "version": settings.VERSION}, capabilities={"experimentalApi": True})
         except BaseException:
             self.close()
             raise
 
     def models(self, alive=lambda: None):
-        self.reply(self.hello, alive)
+        hello = self.reply(self.hello, alive)
+        # From 0.179, app-server can create a thread without the coding
+        # environment, tools, skill list or inherited instructions.
+        version = re.search(r"/(\d+)\.(\d+)\.\d+", hello.get("userAgent", ""))
+        self.isolated = version and tuple(map(int, version.groups())) >= (0, 179)
         self.write(method="initialized", params={})
         self.listed = sorted(self.reply(self.request("model/list"), alive)["data"], key=lambda m: not m["isDefault"])
         return [m["model"] for m in self.listed]
@@ -478,11 +467,19 @@ class Codex(Rpc):
             if mods and "image" not in mods:
                 self.blind = self.reads_only = True
                 _remember_text_only(self._vision_key())
-        servers = self.reply(self.request("config/read"), alive)["config"].get("mcp_servers") or {}
-        self.thread = self.reply(self.request(
-            "thread/start", cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=model,
-            baseInstructions=self.system, config=self.CONTEXT | {f"mcp_servers.{s}.enabled": False for s in servers},
-        ), alive)["thread"]["id"]
+        params = dict(cwd=str(home), ephemeral=True, approvalPolicy="never", sandbox="read-only", model=model)
+        if self.isolated:
+            # Isolation requires both instruction fields. A nonempty base
+            # can be sent twice. Supply the role once as developer text.
+            params.update(isolatedDynamicTools=True, dynamicTools=[], environments=[],
+                          baseInstructions="", developerInstructions=self.system)
+        else:
+            servers = self.reply(self.request("config/read"), alive)["config"].get("mcp_servers") or {}
+            params.update(baseInstructions=self.system, config=self.CONTEXT | {f"mcp_servers.{s}.enabled": False for s in servers})
+        result = self.reply(self.request("thread/start", **params), alive)
+        if self.isolated and not result.get("isolatedDynamicTools"):
+            raise Trouble("Codex did not confirm an isolated session.")
+        self.thread = result["thread"]["id"]
 
     def send(self, message, picture):
         parts = [{"type": "text", "text": message}] + ([{"type": "image", "url": JPEG + picture}] if picture else [])
