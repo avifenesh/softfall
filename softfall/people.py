@@ -16,6 +16,20 @@ LEAST = int(0.8 * RATE)  # less speech than this says too little about a voice
 ENOUGH = 12 * RATE
 
 
+class VadLevel:
+    """Lift quiet microphones for speech detection only, including during enrollment."""
+
+    def __init__(self):
+        self.peak = 0.0
+
+    def gain(self, frame):
+        # Release over about half a second, but react to a loud onset in
+        # this frame. Only lift peaks below -36 dBFS, by at most 18 dB.
+        self.peak = max(self.peak * 0.94, float(np.abs(frame).max()))
+        target = 1 / 64
+        return max(1.0, target / max(self.peak, target / 8))
+
+
 class People:
     def __init__(self, model, folder, match):
         self.folder, self.match, self.model, self.stamp, self.known = Path(folder), match, model, None, {}
@@ -69,10 +83,11 @@ def _make_vad():
 
 def learn(model, microphone, file):
     vad = _make_vad()
+    level = VadLevel()
     speech, quiet = [], 0.0
     for n, frame in enumerate(frames(microphone)):
         if vad is not None:
-            vad.accept_waveform(frame)
+            vad.accept_waveform(frame * level.gain(frame))
             is_speech = bool(vad.is_speech_detected())
             while not vad.empty():
                 vad.pop()

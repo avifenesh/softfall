@@ -23,7 +23,7 @@ import settings
 import sound as audio_in
 import speech as reader
 import turn as turn_mod
-from people import LEAST, People
+from people import LEAST, People, VadLevel
 from sound import RATE
 from turn import EOT_MIN_SILENCE_MS, EOT_POLL_MS, Turn
 
@@ -232,16 +232,19 @@ class StreamingDecoder:
         margin = RATE // 50
         word = audio[max(0, active[0] - margin) : active[-1] + 1 + margin]
         # Parakeet can hear a brief "no" as "yeah", even with clean margins.
-        # Slow ambiguous replies only. Stretching a clear "yes", "now" or "note"
-        # can itself turn the word into "no".
-        if getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:yes|now|note)[.!?]*", text, re.I):
-            word = np.interp(np.arange(0, len(word), 0.65), np.arange(len(word)), word).astype(np.float32)
+        slow = getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:yes|now|note)[.!?]*", text, re.I)
         # A quiet correction still gets a full read. If the cropped word is identical
         # at pause and end of turn, the veto need not go through the decoder twice.
-        if self.last_reply is None or not np.array_equal(word, self.last_reply[0]):
-            again = self._recognize(np.concatenate([self.quiet, word, self.quiet]))
-            self.last_reply = word, bool(_NEGATIVE_REPLY.fullmatch(again))
-        return "No." if self.last_reply[1] else text
+        if self.last_reply is None or slow != self.last_reply[1] or not np.array_equal(word, self.last_reply[0]):
+            # A large stretch can turn a real yes into a no. Use it only if
+            # a slight speed change still leaves the word unclear in noise.
+            for speed in ((0.95, 0.65) if slow else (1.0,)):
+                sample = word if speed == 1 else np.interp(np.arange(0, len(word), speed), np.arange(len(word)), word).astype(np.float32)
+                again = self._recognize(np.concatenate([self.quiet, sample, self.quiet]))
+                if _YES_REPLY.fullmatch(again) or (again and not _SHORT_REPLY.fullmatch(again)):
+                    break
+            self.last_reply = word, slow, bool(_NEGATIVE_REPLY.fullmatch(again))
+        return "No." if self.last_reply[2] else text
 
     def _commit_and_slide(self, tail_audio, tail_tokens, window_end):
         merged = _merge_overlap(self.committed, tail_tokens)
@@ -650,6 +653,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         scored_until = voiced_until
 
     emit("ready")
+    level = VadLevel()
     before, speech, heard, talking, text, name, step = np.zeros(0, np.float32), [], 0, False, "", None, STEP
     silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
     trailing, scored_until, unread_sound = 0, 0, False
@@ -663,7 +667,9 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         if n % 2 == 0:
             loud = 20 * np.log10(max(rms, 1e-5))
             emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2))
-        vad.accept_waveform(frame)
+        gain = level.gain(frame)
+        vad.accept_waveform(frame * gain)
+        rms *= gain  # pause detection must hear the same quiet syllables as the VAD
         if vad.is_speech_detected():
             if not talking:
                 talking, speech, heard, text, step = True, [before], 0, "", STEP

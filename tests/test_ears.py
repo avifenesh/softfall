@@ -469,6 +469,28 @@ class PeopleTests(unittest.TestCase):
 
 
 class EarsListenTests(unittest.TestCase):
+    def test_quiet_speech_reaches_detector_without_changing_asr_or_voice_print(self):
+        quiet, loud = (np.full(sound.FRAME, v, np.float32) for v in (0.002, 0.7))
+        seen, heard, scored = [], [], []
+
+        class Detector(FakeVad):
+            def accept_waveform(self, frame):
+                seen.append(float(frame[0]))
+                super().accept_waveform(frame)
+
+        vad = Detector([(True, 0)] * 32 + [(False, 1)] + [(False, 0)] * 2)
+        speaker = types.SimpleNamespace(known={"Dana": True}, reload=lambda: None,
+                                        who=lambda a: "?" if len(a) < people.LEAST else scored.append(float(a[-1])) or "Dana")
+        asr = types.SimpleNamespace(recognize=lambda a: heard.append(float(a[-1])) or "word")
+        turn = types.SimpleNamespace(done=lambda _: 0.9)
+        ears.listen([quiet] * 33 + [loud, quiet], vad, asr, speaker, turn, 0.55, emit=lambda *a, **kw: None)
+        self.assertGreater(seen[0], 0.008)
+        self.assertAlmostEqual(seen[-2], 0.7)
+        self.assertAlmostEqual(seen[-1], 0.002)
+        self.assertTrue(heard and scored)
+        for sample in heard + scored:
+            self.assertAlmostEqual(sample, 0.002)
+
     def test_an_empty_final_cannot_grant_a_partial_or_veto_only_yes(self):
         quiet, word, noise = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.1, 0.002))
         script = [(False, 0)] * 12 + [(True, 0)] * 31 + [(False, 1)]
@@ -565,7 +587,8 @@ class EarsListenTests(unittest.TestCase):
 
     def test_parakeet_rechecks_an_isolated_yeah_at_a_slower_rate_but_never_grants_a_yes(self):
         quiet, word = np.zeros(10 * sound.FRAME, np.float32), np.full(10 * sound.FRAME, 0.1, np.float32)
-        slower = math.ceil((len(word) + 640) / 0.65) + 2 * int(0.3 * sound.RATE)
+        # A strong stretch can turn an actual yes into a no.
+        slower = math.ceil((len(word) + 640) / 0.95) + 2 * int(0.3 * sound.RATE)
         backend = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=lambda x: "No." if len(x) == slower else "Yeah.")
         decoder = ears.StreamingDecoder(backend)
         for reply in ("Yeah.", "Night."):
@@ -574,6 +597,19 @@ class EarsListenTests(unittest.TestCase):
         self.assertEqual(decoder.check_reply([quiet, word, quiet], "Now."), "Now.")
         backend.recognize = lambda _: "Yes."
         self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "Yeah.")
+
+    def test_an_ambiguous_parakeet_reply_can_still_veto_in_noise(self):
+        quiet, word = np.zeros(10 * sound.FRAME, np.float32), np.full(10 * sound.FRAME, 0.1, np.float32)
+        model = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=mock.Mock(side_effect=["Now.", "No."]))
+        decoder = ears.StreamingDecoder(model)
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "No.")
+        self.assertEqual(decoder.check_reply([quiet, word, quiet, quiet], "Yeah."), "No.")
+        self.assertEqual(model.recognize.call_count, 2)
+        # A clearer reading prevents a heavy stretch that can invent a refusal.
+        decoder.reset()
+        model.recognize = mock.Mock(side_effect=["Yes.", "No."])
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "Yeah.")
+        self.assertEqual(model.recognize.call_count, 1)
 
     def test_extra_room_noise_does_not_recheck_an_unchanged_word(self):
         background = np.full(13 * sound.FRAME, 0.001, np.float32)
