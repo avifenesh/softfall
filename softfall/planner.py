@@ -62,10 +62,11 @@ MEMORY = 600  # seconds that a step is worth mentioning
 HISTORY_CUE = re.compile(r"\b(again|same|other one|previously|earlier|undo|redo|repeat|continue|(?:last|previous) (?:step|action)|did (?:you|I) (?:just )?do)\b", re.I)
 APP_CUE = re.compile(r"\b(open|launch|start|switch|bring|run|apps?|applications?|programs?|installed)\b", re.I)
 FOLLOW_UP = re.compile(r"\b(?:the same(?: thing)? (?:in|on|as before)|(?:do|repeat|undo|redo) (?:it|that)|as (?:before|last time))\b|^(?:again|repeat|undo|redo)[.!?]*$", re.I)
-LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last |previous )?(?:answer|reply)|say (?:it|that) again)\b", re.I)
+LAST_ANSWER = re.compile(r"\b(?:did you (?:just )?(?:say|answer|reply|tell|mention)|your (?:last|previous) (?:answer|reply)|say (?:it|that) again)\b", re.I)
 REPEAT = re.compile(r"\brepeat(?: (?:it|that))?(?: please)?[.!?]*$", re.I)
 LAST_REQUEST = re.compile(r"\b(?:did I (?:just )?(?:ask|say|request|tell)|my (?:last |previous )?(?:question|request))\b", re.I)
-APP_REQUEST = re.compile(r"\b(?:what|which|list|show|available|installed)\b.*\b(?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:installed|available)\b", re.I)
+APP_REQUEST = re.compile(r"\b(?:available|installed) (?:apps|applications|programs)\b|\b(?:apps|applications|programs)\b.*\b(?:installed|available|do I have)\b", re.I)
+OPEN_APPS = re.compile(r"\b(?:open|running) (?:apps|applications|programs)\b|\b(?:apps|applications|programs) (?:are |are currently )?(?:open|running)\b", re.I)
 VISIT = re.compile(rf"{FILLER}(?:go to|open|visit|browse to)\s+(.+)", re.IGNORECASE | re.DOTALL)
 DENSE = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff"  # Thai, Chinese, Japanese and others write no spaces
 ENDS = re.compile(rf"(?:[^\s(\[{{¿¡“‘«„/@_{DENSE}-]|(?<!\w)-)$")  # a space may follow
@@ -346,10 +347,10 @@ def watched_field(name, text, target, address):
         field = norm(name)
         explicit = field and f" {field} " in target and re.search(r"\b(?:field|box|input|entry|editor)\b", target)
     if explicit:
-        return name, text
+        return name, text.rsplit("\n", 1)[-1]
     # A terminal or an unnamed field can carry a status. Reveal only a
     # matching final line, never a private prefix or an unrelated draft.
-    line = text.rsplit("\n", 1)[-1].strip()
+    line = (text or name).rsplit("\n", 1)[-1].strip()
     status = norm(line)
     if not address and status and f" {status} " in target and (" " in status or status in {"done", "complete", "finished", "failed", "ready"}):
         return "", line
@@ -365,7 +366,13 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
     offset = _window_offset(look) if cursor is not None else (0.0, 0.0)
     for n in look.nodes:
         role, name = n.get("role"), (n.get("name") or "").strip()
-        is_secret = "password" in (role or "").lower() or bool(SECRET.search(name))
+        states = n.get("states") or []
+        target_id = look.typing.get("target")
+        target_secret = look.typing.get("secret") and (
+            n["index"] == target_id or "focused" in states or target_id is None and (role in EDITABLE or "editable" in states)
+        )
+        purpose = (n.get("attributes") or {}).get("purpose")
+        is_secret = target_secret or "password" in f"{role} {purpose}".lower() or "secret" in states or bool(SECRET.search(name))
         text = "" if is_secret else ((n.get("text") or {}).get("content") or "").strip()
         if role in ("window", "application", "generic", "group", "panel", "filler") or not (name or text or "editable" in n.get("states", [])):
             continue
@@ -373,7 +380,7 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
             if is_secret:
                 continue
             address = n["index"] == bar or norm(name) in {"address bar", "address and search bar", "url bar", "location bar"}
-            if address or "editable" in n.get("states", []) or role in {"entry", "text box", "editbar", "search box", "text field", "text area", "textbox"}:
+            if address or "editable" in states or role in {"entry", "text", "terminal", "text box", "editbar", "search box", "text field", "text area", "textbox"}:
                 field = watched_field(name, text, target, address)
                 if not field:
                     continue
@@ -460,25 +467,28 @@ def recent(steps, now):
     return "Your own steps for earlier requests, oldest first. The request below is new and still has to be done, even when it sounds the same:\n" + "\n".join(lines) + "\n\n" if lines else ""
 
 
-def request_context(text, past, steps, apps, began):
+def request_context(text, past, past_at, steps, apps, began):
     """Return the context the person named and the specific lookups to offer."""
     send, choices = "", {}
     english = gate.is_english(text)
-    history = [s for s in steps if s[0] < began]
     now = time.monotonic()
+    history = [s for s in steps if now - MEMORY < s[0] < began]
+    if past_at <= now - MEMORY or past_at >= began:
+        past = []
     last = f"Previous request: {past[-1]}\n" if past else "No previous request.\n"
-    answer = recent([s for s in history if s[1].startswith("Said: ")][-1:], now) or "No recent answer.\n"
+    answer = next((what + "\n" for _, what, _ in reversed(history) if what.startswith("Said: ")), "No recent answer.\n")
     step = recent(history[-1:], now) or "No recent step.\n"
     if LAST_ANSWER.search(text) or (REPEAT.search(text) and history and history[-1][1].startswith("Said: ")):
         send += answer
     elif LAST_REQUEST.search(text):
         send += last
     elif FOLLOW_UP.search(text):
-        send += last if past else step
+        # Local actions such as scrolling never enter the planner's history.
+        send += last if past and (not history or history[-1][0] <= past_at) else step
     elif not english or HISTORY_CUE.search(text):
         choices.update(request=last, answer=answer, step=step)
 
-    if not english or APP_CUE.search(text):
+    if not english or (APP_CUE.search(text) and not OPEN_APPS.search(text)):
         names = "Apps: " + (", ".join(sorted(apps)[:90]) or "(none)") + "\n\n"
         if APP_REQUEST.search(text):
             send += names
@@ -736,7 +746,7 @@ class _ClearFinal(Stopped):
 class Planner:
     def __init__(self, hands, brain):
         self.hands, self.brain = hands, brain
-        self.past, self.model = [], None
+        self.past, self.past_at, self.model = [], time.monotonic(), None
         self.did = []  # structured execution journal for the active/last request
         self.pool = None  # optional ModelPool for 0ms standby handoff
         self.pool_key = None
@@ -856,7 +866,7 @@ class Planner:
             if self.asked:  # what was held back is no context for the next request
                 # A new request starts clean, with the next process already loading.
                 if self.took:  # other talk is no context for the next request
-                    self.past = [left(talk.text)]
+                    self.past, self.past_at = [left(talk.text)], time.monotonic()
                 if getattr(self.brain, "_shut_down", False) is not True:
                     self.connect()
 
@@ -928,7 +938,7 @@ class Planner:
             if sent is None:
                 ask += about(brain.conf)
             if final and lookup is None:
-                context, lookup = request_context(text, self.past, brain.steps, hands.apps, talk.began)
+                context, lookup = request_context(text, self.past, self.past_at, brain.steps, hands.apps, talk.began)
                 ask += context
             rounds += final
             words = json.dumps(text, ensure_ascii=False)
@@ -1514,7 +1524,7 @@ class Planner:
 
     def snap(self, look):
         """Add a picture to a look, if the user lets the model see the screen."""
-        if not self.brain.conf["behavior"]["see"]:
+        if not self.brain.conf["behavior"]["see"] or look.typing.get("secret"):
             return None
         self.hands.picture(look)
         return look.picture and look.picture.data
@@ -1524,7 +1534,7 @@ class Planner:
         if not self.model:
             raise self.trouble
         # The small model looks every time. Only when it says yes does the planner confirm it, with a picture.
-        picture = look.picture.data if self.brain.conf["behavior"]["see"] and look.picture else None
+        picture = look.picture.data if self.brain.conf["behavior"]["see"] and not look.typing.get("secret") and look.picture else None
         state = describe(look, {}, query=watch.what, watching=True)
         if not second and not self.brain.decider.ask(f"WAIT FOR: {watch.what}\n\n{state}", self.hands.alive, picture, longest=30):
             return False

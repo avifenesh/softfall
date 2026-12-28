@@ -556,6 +556,33 @@ class Watching(unittest.TestCase):
         self.assertIs(planner.happened(Watch("x", "", 1, 0), look()), False)
         self.assertEqual(asked, [])
 
+    def test_watch_omits_terminal_history_and_secret_targets_from_both_models(self):
+        sent, planner = [], Planner.__new__(Planner)
+        guard = SimpleNamespace(ask=lambda text, alive, pic, **kw: sent.append((text, pic)) or True)
+        planner.brain = SimpleNamespace(conf={"behavior": {"see": True}}, decider=guard, log=lambda *a, **k: None)
+        planner.hands = SimpleNamespace(picture=self.fail, alive=None)
+        planner.model = SimpleNamespace(ask=lambda text, alive, picture: sent.append((text, picture)) or ['{"do":"no"}'])
+        planner.connect = lambda: None
+        state = look()
+        state.typing.update(target=7, secret=True)
+        state.picture = View("private", 400, 300, {})
+        state.nodes.extend([
+            {"index": 5, "role": "terminal", "states": ["showing"], "text": {"content": "Private history\nDownload complete"}},
+            {"index": 6, "role": "text", "states": ["showing"], "text": {"content": "Private text\nReady"}},
+            {"index": 7, "role": "entry", "name": "Result", "text": {"content": "Private input"}},
+            {"index": 8, "role": "terminal", "name": "Result", "text": {"content": "Private prefix\nLatest line"}},
+            {"index": 9, "role": "text", "name": "Private prefix\nComplete"},
+            {"index": 10, "role": "entry", "name": "Result", "attributes": {"purpose": "password"}, "text": {"content": "Private value"}},
+        ])
+        self.assertFalse(planner.happened(Watch("Result field says download complete", "", 1, 0), state))
+        self.assertEqual(len(sent), 2)
+        for text, pic in sent:
+            self.assertIn("Download complete", text)
+            self.assertIn("Latest line", text)
+            self.assertIn("Complete", text)
+            self.assertNotIn("private", text.lower())
+            self.assertIsNone(pic)
+
     def test_watch_guard_gets_status_without_unrelated_fields_or_a_disabled_picture(self):
         seen, planner = [], Planner.__new__(Planner)
         guard = SimpleNamespace(ask=lambda text, alive, pic, **kw: seen.append((text, pic)) or False)

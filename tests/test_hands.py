@@ -312,6 +312,38 @@ class Typing(unittest.TestCase):
 
 
 class Memory(unittest.TestCase):
+    def test_followups_use_the_latest_action_and_expire_old_requests(self):
+        asked, now = [], time.monotonic()
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
+                                see=self.fail, lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail,
+                                steps=[(now - 1, "Scrolling down", "Page")])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=self.fail), brain)
+        planner.past, planner.past_at = ["Type a private sentence"], now - 10
+        planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
+        for words in ("Do that again.", "What was my last request?"):
+            question = Talk()
+            question.update(words, True)
+            planner.steps(question, str, window())
+            planner.past_at, brain.steps = now - 5000, []
+        self.assertIn("Scrolling down", asked[0])
+        self.assertNotIn("private", "".join(asked))
+
+    def test_only_a_request_for_an_earlier_answer_gets_the_full_answer(self):
+        answer, asked = "x" * 210, []
+        brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
+                                see=self.fail, lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail,
+                                steps=[(time.monotonic() - 1, f"Said: {answer}", "Private document")])
+        planner = Planner(SimpleNamespace(alive=lambda: None, apps={"Private app": "app"}, desk={"windows": []}, pause=self.fail), brain)
+        planner.model = SimpleNamespace(ask=lambda text, *_: asked.append(text) or ['{"do":"done"}'])
+        for words in ("What apps are open?", "What is your answer to two plus two?", "What was your last answer?"):
+            question = Talk()
+            question.update(words, True)
+            planner.steps(question, str, window())
+        self.assertNotIn("Private", "".join(asked))
+        self.assertNotIn("Said:", asked[1])
+        self.assertNotIn('"for":"apps"', asked[0])
+        self.assertIn(answer, asked[2])
+
     def test_common_words_do_not_share_other_requests_or_installed_apps(self):
         asked = []
         now = time.monotonic()
