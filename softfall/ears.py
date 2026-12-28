@@ -188,6 +188,7 @@ class StreamingDecoder:
 
     def reset(self):
         self.committed = []
+        self.last_reply = None
         self.window_start = 0
         self.prev_tail = []
         self.agreed_tail = []
@@ -223,11 +224,16 @@ class StreamingDecoder:
         margin = RATE // 50
         word = audio[max(0, active[0] - margin) : active[-1] + 1 + margin]
         # Parakeet can hear a brief "no" as "yeah", even with clean margins.
-        # Recheck at three-quarter speed. Slowing "now" can itself turn it into "no".
-        if getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:now|note)[.!?]*", text, re.I):
-            word = np.interp(np.arange(0, len(word), 0.75), np.arange(len(word)), word).astype(np.float32)
-        again = self._recognize(np.concatenate([self.quiet, word, self.quiet]))
-        return "No." if _NEGATIVE_REPLY.fullmatch(again) else text
+        # Slow ambiguous replies only. Stretching a clear "yes", "now" or "note"
+        # can itself turn the word into "no".
+        if getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:yes|now|note)[.!?]*", text, re.I):
+            word = np.interp(np.arange(0, len(word), 0.65), np.arange(len(word)), word).astype(np.float32)
+        # A quiet correction still gets a full read. If the cropped word is identical
+        # at pause and end of turn, the veto need not go through the decoder twice.
+        if self.last_reply is None or not np.array_equal(word, self.last_reply[0]):
+            again = self._recognize(np.concatenate([self.quiet, word, self.quiet]))
+            self.last_reply = word, bool(_NEGATIVE_REPLY.fullmatch(again))
+        return "No." if self.last_reply[1] else text
 
     def _commit_and_slide(self, tail_audio, tail_tokens, window_end):
         merged = _merge_overlap(self.committed, tail_tokens)

@@ -190,6 +190,7 @@ def _install_voice_shims():
         np.exp = lambda x: Arr([math.exp(v) for v in x._data], x.shape) if isinstance(x, Arr) else math.exp(x)
         np.abs = lambda x: Arr([abs(v) for v in x._data], x.shape) if isinstance(x, Arr) else abs(x)
         np.flatnonzero = lambda x: [i for i, v in enumerate(x) if v]
+        np.array_equal = lambda x, y: x.tolist() == y.tolist()
         np.maximum = lambda a, b: (a._binop(b, max) if isinstance(a, Arr) else (b._binop(a, max) if isinstance(b, Arr) else max(a, b)))
         np.minimum = lambda a, b: (a._binop(b, min) if isinstance(a, Arr) else (b._binop(a, min) if isinstance(b, Arr) else min(a, b)))
         np.where = lambda cond, a, b: Arr([av if c else bv for c, av, bv in zip(cond._data, a._data, b._data)], cond.shape) if isinstance(cond, Arr) else (a if cond else b)
@@ -503,14 +504,29 @@ class EarsListenTests(unittest.TestCase):
 
     def test_parakeet_rechecks_an_isolated_yeah_at_a_slower_rate_but_never_grants_a_yes(self):
         quiet, word = np.zeros(10 * sound.FRAME, np.float32), np.full(10 * sound.FRAME, 0.1, np.float32)
-        slower = math.ceil((len(word) + 640) / 0.75) + 2 * int(0.3 * sound.RATE)
+        slower = math.ceil((len(word) + 640) / 0.65) + 2 * int(0.3 * sound.RATE)
         backend = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=lambda x: "No." if len(x) == slower else "Yeah.")
         decoder = ears.StreamingDecoder(backend)
-        for reply in ("Yeah.", "Yes.", "Night."):
+        for reply in ("Yeah.", "Night."):
             self.assertEqual(decoder.check_reply([quiet, word, quiet], reply), "No.", reply)
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yes."), "Yes.")
         self.assertEqual(decoder.check_reply([quiet, word, quiet], "Now."), "Now.")
         backend.recognize = lambda _: "Yes."
         self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "Yeah.")
+
+    def test_extra_room_noise_does_not_recheck_an_unchanged_word(self):
+        background = np.full(13 * sound.FRAME, 0.001, np.float32)
+        word = np.full(9 * sound.FRAME, 0.1, np.float32)
+        longer = np.full(10 * sound.FRAME, 0.1, np.float32)
+        backend = types.SimpleNamespace(recognize=mock.Mock(side_effect=["Yes.", "No.", "Yeah."]))
+        decoder = ears.StreamingDecoder(backend)
+        self.assertEqual(decoder.check_reply([background, word, background], "Yes."), "Yes.")
+        self.assertEqual(decoder.check_reply([background, word, background, background], "Yeah."), "Yeah.")
+        self.assertEqual(backend.recognize.call_count, 1)
+        self.assertEqual(decoder.check_reply([background, longer, background], "Yeah."), "No.")
+        decoder.reset()
+        self.assertEqual(decoder.check_reply([background, longer, background], "Yeah."), "Yeah.")
+        self.assertEqual(backend.recognize.call_count, 3)
 
     def test_a_short_reply_is_checked_once_on_centered_speech_and_only_corrected_toward_no(self):
         quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.1, np.float32)
