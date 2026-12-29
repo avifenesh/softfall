@@ -243,7 +243,7 @@ class StreamingDecoder:
                 # for transcription, speaker matching and any affirmative reply.
                 word = word / peak
                 if now:
-                    speeds = (1.0, 0.95)
+                    speeds = (1.0, 0.65)
         # A quiet correction still gets a full read. If the cropped word is identical
         # at pause and end of turn, the veto need not go through the decoder twice.
         if self.last_reply is None or speeds != self.last_reply[1] or not np.array_equal(word, self.last_reply[0]):
@@ -677,7 +677,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         active = rms * gain >= MIN_PAUSE_RMS
         if n % 2 == 0 or active and not audible:
             loud = 20 * np.log10(max(rms, 1e-5))
-            emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2), onset=active and not audible)
+            emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2), audible=active)
         audible = active
         vad.accept_waveform(frame * gain)
         rms *= gain  # pause detection must hear the same quiet syllables as the VAD

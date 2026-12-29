@@ -224,7 +224,7 @@ class Feedback(unittest.TestCase):
                     if mode in ("speech", "unfinished"):
                         self.b.take({"t": "speech"})
                     elif mode in ("onset", "noise"):
-                        self.b.take({"t": "level", "v": 0 if mode == "onset" else 0.6, "onset": mode == "onset"})
+                        self.b.take({"t": "level", "v": 0 if mode == "onset" else 0.6, "audible": mode == "onset"})
                 if tick == 12 and mode == "onset":
                     self.b.take({"t": "speech"})
                 if tick == 19 and mode in ("speech", "onset"):
@@ -353,9 +353,17 @@ class Feedback(unittest.TestCase):
             return True
 
         self.h.send = open_app
-        clock = SimpleNamespace(monotonic=mock.Mock(side_effect=[0.0, 0.0, 10.0]))
-        with mock.patch.object(hands, "time", clock), self.assertRaises(Trouble):
-            self.h.open("music.app")
+        now = 0.0
+
+        def expire(_):
+            nonlocal now
+            now += 10
+
+        with mock.patch.object(hands, "time", SimpleNamespace(monotonic=lambda: now)), \
+                mock.patch.object(self.h.changed, "wait", side_effect=expire) as wait:
+            with self.assertRaisesRegex(Trouble, "hasn’t opened"):
+                self.h.open("music.app")
+            wait.assert_called_once()
 
     def test_link_dispatch_does_not_let_dictation_land_in_the_old_editor(self):
         self.h.url = lambda _: self.h.actions.append("url")
@@ -881,6 +889,21 @@ class Feedback(unittest.TestCase):
             self.b.take({"t": "user"})
 
         self.h.type = write
+        self.talk.update("Set the Note field to peach and click Save", True)
+        with self.assertRaisesRegex(Trouble, "stopped before saving"):
+            self.b.finish(self.talk, Intent())
+        self.assertEqual((self.h.value, self.h.actions), ("peach", []))
+
+    def test_user_takeover_during_the_first_readback_disarms_save(self):
+        original = self.h.read
+
+        def read(*args, **kwargs):
+            if self.h.reads == 1:
+                self.b.take({"t": "user"})
+            return original(*args, **kwargs)
+
+        self.h.read = read
+        self.h.type = lambda value, *_: setattr(self.h, "value", value)
         self.talk.update("Set the Note field to peach and click Save", True)
         with self.assertRaisesRegex(Trouble, "stopped before saving"):
             self.b.finish(self.talk, Intent())

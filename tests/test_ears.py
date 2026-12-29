@@ -534,7 +534,7 @@ class EarsListenTests(unittest.TestCase):
         for offset in (6, 7):
             frames = [(f, i * 0.032) for i, f in enumerate([quiet] * offset + [word] * 4)]
             events = self._run_listen(frames, [(False, 0)] * len(frames), lambda _: "", everyone)
-            levels = [e["at"] for e in events if e["t"] == "level" and (e["v"] or e.get("onset"))]
+            levels = [e["at"] for e in events if e["t"] == "level" and (e["v"] or e.get("audible"))]
             self.assertEqual(levels[:1], [offset * 0.032])
 
     def test_quiet_speech_reaches_detector_without_changing_asr_or_voice_print(self):
@@ -558,6 +558,18 @@ class EarsListenTests(unittest.TestCase):
         self.assertTrue(heard and scored)
         for sample in heard + scored:
             self.assertAlmostEqual(sample, 0.002)
+
+    def test_quiet_speech_over_a_steady_background_remains_audible_during_countdown(self):
+        floor, word = (np.full(sound.FRAME, v, np.float32) for v in (0.001, 0.002))
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+        events = self._run_listen([floor] * 16 + [word] * 2, [(False, 0)] * 18, lambda _: "", everyone)
+        last = [e for e in events if e["t"] == "level"][-1]
+        self.assertTrue(last["v"] or last.get("audible"))
+
+    def test_a_very_quiet_no_may_still_sound_like_now_at_normal_speed(self):
+        quiet, word = np.zeros(12 * sound.FRAME, np.float32), np.full(8 * sound.FRAME, 0.004, np.float32)
+        model = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=lambda x: "No." if len(x) > 16000 else "Now.")
+        self.assertEqual(ears.StreamingDecoder(model).check_reply([quiet, word, quiet], "Now."), "No.")
 
     def test_an_empty_final_cannot_grant_a_partial_or_veto_only_yes(self):
         quiet, word, noise = (np.full(sound.FRAME, v, np.float32) for v in (0., 0.1, 0.002))

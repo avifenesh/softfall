@@ -906,6 +906,9 @@ class Brain:
         if kind not in ("open", "url", "window"):
             stays(self.hands.front or look.win, self.hands.desk)  # a look at the keys or a question took time
         self.alive()
+        # From the first actual input through readback, any user action is
+        # a takeover. The shortcut which opened the orb has already passed.
+        self.opened = -math.inf
         self.shell.send(t="state", state="acting")
         from_undo = bool(meta and meta.get("from_undo"))
         # Typing says so itself, once it knows this is not a password.
@@ -2285,7 +2288,7 @@ class Brain:
         if self.holding:
             if e["t"] == "speech":
                 self.replying = True
-            elif e["t"] == "level" and (e["v"] > 0 or e.get("onset")):
+            elif e["t"] == "level" and (e["v"] > 0 or e.get("audible")):
                 self.last_sound = e.get("at", time.monotonic())
             elif e["t"] == "final":
                 # Process a refusal before releasing the worker to act.
@@ -2421,9 +2424,8 @@ class Brain:
             self.request(e["id"], e["text"])
         elif kind == "user":
             self.invalidate_view()
-            # Ignore the click that opened the orb, but never an interruption
-            # once the worker has started delivering an input.
-            if self.hands.observing or time.monotonic() - self.opened > 1.5:
+            # A click which opened the orb is not a takeover.
+            if self.holding or time.monotonic() - self.opened > 1.5:
                 self.touched = time.monotonic()
                 self.typed = False
         elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread):
