@@ -1230,6 +1230,17 @@ class PluggableBackendAndCoreMLTests(unittest.TestCase):
                 self.assertEqual(backend.recognize(np.zeros(sound.FRAME, np.float32)), "open safari")
 
 
+class DelayedVad(FakeVad):
+    def flush(self):
+        self.queued += 1
+        self.speaking = False
+
+    def reset(self):
+        self.speaking = False
+        self.queued = 0
+        self.script.clear()
+
+
 class DualModeEoTTests(unittest.TestCase):
     def test_reply_pipe_preserves_the_last_prompt_state_and_fails_closed(self):
         read, write = os.pipe()
@@ -1244,17 +1255,26 @@ class DualModeEoTTests(unittest.TestCase):
                 self.assertFalse(confirming())
             self.assertTrue(confirming())
 
+    def test_short_command_final_keeps_quiet_corrections_between_silent_margins(self):
+        frames = [np.full(sound.FRAME, level, np.float32) for level in [0.14] * 19 + [0.0005] * 17]
+        vad = DelayedVad([(True, 0)] * len(frames))
+        events, audio = [], []
+
+        def read(samples):
+            audio.append(samples)
+            return "No." if not vad.speaking else "Replace the text with plum and save it."
+
+        asr = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=read)
+        people = types.SimpleNamespace(known={}, reload=lambda: None)
+        ears.listen(frames, vad, asr, people, types.SimpleNamespace(done=lambda _: 0.98), 0.55,
+                    emit=lambda k, **r: events.append((k, r)))
+        self.assertEqual([r["text"] for k, r in events if k == "final"], ["No."])
+        margin = sound.RATE // 50
+        self.assertTrue(np.all(audio[-1][-margin:] == 0))
+        self.assertTrue(np.all(audio[-1][-margin - sound.FRAME:-margin] == np.float32(0.0005)))
+        self.assertEqual(np.count_nonzero(audio[-1] == np.float32(0.14)), sound.FRAME * 19)
+
     def test_a_clear_command_can_end_at_the_pause_while_vad_is_still_holding_it(self):
-        class DelayedVad(FakeVad):
-            def flush(self):
-                self.queued += 1
-                self.speaking = False
-
-            def reset(self):
-                self.speaking = False
-                self.queued = 0
-                self.script.clear()
-
         loud = np.full(sound.FRAME, 0.14, np.float32)
         quiet = np.zeros(sound.FRAME, np.float32)
         low = np.full(sound.FRAME, 0.006, np.float32)

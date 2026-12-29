@@ -842,7 +842,17 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                 # Only digital silence is safe to discard. A quiet correction after
                 # a loud word can be below the pause threshold and still change a yes.
                 previous = text
-                text = decoder.update(speech, is_final=True) if speech else ""
+                audio = speech
+                # With a noisy tail, Parakeet can lose the first syllable on the
+                # final read. Give a complete short command 20 ms of silence at
+                # each edge without dropping quiet samples or shifting a window.
+                margin = RATE // 50
+                if (flushed and not forced and unread_sound and not decoder.window_start and not decoder.committed
+                        and getattr(asr, "name", "") == "nemo-conformer-tdt"
+                        and _chunk_total(speech) + 2 * margin <= decoder.hard_cap_samples):
+                    edge = decoder.quiet[:margin]
+                    audio = [edge, *speech, edge]
+                text = decoder.update(audio, is_final=True) if audio else ""
                 if _NEGATIVE_REPLY.fullmatch(previous) and (not text or last_eot_ms and (_SHORT_REPLY.fullmatch(text) or _CLIPPED_NO.fullmatch(text))):
                     text = previous  # more room noise in this pause cannot grant permission
                 elif not forced and speech and text:
