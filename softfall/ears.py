@@ -34,9 +34,9 @@ MAX_DECODE_SAMPLES = int((ACTIVE_WINDOW + WINDOW_OVERLAP) * RATE)
 AGREE_GUARD = 2  # trailing words held back until agreed across consecutive windows
 BACKENDS = ("nemo-conformer-tdt", "moonshine-v2", "apple-speech")
 _TOKEN_STRIP = re.compile(r"[^\w']+")
-_SHORT_REPLY = re.compile(r"(?:yeah|yes|yep|yup|yea|now|note|nob|night)[.!?]*", re.I)
+_SHORT_REPLY = re.compile(r"(?:yeah|yes|yep|yup|yea|ya|now|note|nob|night)[.!?]*", re.I)
 _YES_REPLY = re.compile(r"yes[.!?]*", re.I)
-_UNCERTAIN_YES = re.compile(r"(?:yeah?|yep|yup)[.!?]*", re.I)
+_UNCERTAIN_YES = re.compile(r"(?:yeah?|ya|yep|yup)[.!?]*", re.I)
 _CLIPPED_NO = re.compile(r"oh[.!?]*", re.I)
 _NEGATIVE_REPLY = re.compile(r"(?:no|nope|nah)[.!?]*", re.I)
 

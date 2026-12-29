@@ -780,7 +780,7 @@ class EarsListenTests(unittest.TestCase):
             quiet = np.zeros(12 * sound.FRAME, np.float32)
             word = np.full(7 * sound.FRAME, volume, np.float32)
             decoder = ears.StreamingDecoder(types.SimpleNamespace(recognize=lambda _: "Nope."))
-            for misheard in ("Yeah.", "Nob.", "Night."):
+            for misheard in ("Yeah.", "Ya.", "Nob.", "Night."):
                 self.assertEqual(decoder.check_reply([quiet, word, quiet], misheard), "No.", (volume, misheard))
             self.assertEqual(decoder.check_reply([quiet, quiet], "Yeah."), "Yeah.")
 
