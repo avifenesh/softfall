@@ -205,6 +205,12 @@ class MultilingualGatePrecisionRecall(unittest.TestCase):
                 tp += 1
         self.assertEqual(tp, total)
 
+    def test_a_question_about_the_task_is_for_softfall(self):
+        for text in ("What were we doing?", "where were we", "Okay, where did we stop?", "what are we in the middle of", "Where did you leave off?"):
+            self.assertEqual(gate.for_me(text, "smart", False), 2, text)
+        for text in ("She asked what we were doing on Sunday", "I know where we stopped for lunch"):
+            self.assertLess(gate.for_me(text, "smart", False), 2, text)
+
     def test_ambient_chatter_stays_sure_0_across_languages(self):
         fp = 0
         total = 0

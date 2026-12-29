@@ -26,6 +26,7 @@ COMPOSE = re.compile(
 OWN = re.compile(
     r"(?:(?:please|ok|okay|now|and|then|can you|could you)[\s,]+)*(?:mute yourself|mute the mic|what can (?:you do|i (?:say|ask))|"
     r"show me what you can do|clear (?:the|all|your|those|that)|remember that (?:i|my)\b|forget (?:that (?:i|my)|what you)|"
+    r"wh(?:at|ere) (?:were|was|are|did) (?:we|i|you) (?:just )?(?:doing|working on|in the middle of|stop|leave off|left off|up to)|where were we|"
     r"watch (?:this|that|the \w+) (?:and|until|for)|(?:tell|let) me (?:know )?when|draw (?:a|an|the|me|around)|(?:circle|highlight) (?:the|that|this|it))\b",
     re.IGNORECASE,
 )

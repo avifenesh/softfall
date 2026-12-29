@@ -183,7 +183,7 @@ Mute Softfall before a private call: for a minute after a request, what you say 
 | Stop | Say "stop", press Esc, or click the orb while it works. |
 | Take over | Move the mouse or press a key. Softfall waits until you are done. |
 | Dictate | "Write to Dana that the meeting moved." It works out what the text should say and types while you talk. Pause to think: it hears from your voice whether you are done, and sends nothing before that. Line breaks never send the text. |
-| Follow up | "Again", "undo that", "the same in the other field". It remembers its last 20 steps for ten minutes while the orb is open, in memory only. |
+| Follow up | "Keep going", "now the other one", "what were we doing?", "undo that". Each request takes along what you asked and what was done, also after a stop, until nothing was said or done for 15 minutes. It is kept in memory only and goes to your model. It never counts as a yes. |
 
 <p align="center"><img src="https://raw.githubusercontent.com/avifenesh/softfall/main/docs/lights.png" width="700" alt="Its lights: blue listens, violet thinks, a cursor acts, green is done, orange waits for you"></p>
 

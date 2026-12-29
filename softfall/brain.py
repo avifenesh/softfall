@@ -1039,7 +1039,7 @@ class Brain:
             if result.problem:
                 self.typed = False
                 if line:
-                    self.steps.append((time.monotonic(), line, where))
+                    self.steps.append((time.monotonic(), f"{line} ({result.status})", where))
                 if need or result.status == "unverified" and kind == "type":
                     # Never undo an earlier action across a potentially irreversible input.
                     self.undo.record_irreversible(line or "unverified edit", reason=result.detail, window=focus)

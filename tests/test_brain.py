@@ -23,6 +23,7 @@ from computer import Refused
 from hands import Look
 from intent import MAC
 from models import Trouble
+from planner import Ask
 
 EDITOR = {"id": 1, "title": "Notes", "app": "Editor", "x": 0, "y": 0, "w": 800, "h": 600}
 CHAT = {**EDITOR, "id": 2, "title": "Chat", "app": "Slack"}
@@ -782,7 +783,20 @@ class Words(unittest.TestCase):
         self.b.hands.look = lambda: setattr(self.b.hands, "look_now", Look(EDITOR, 1, 1, [{**nodes[3], "states": ["showing", "focused"]}], None))
         self.b.act("key", lambda: did.append("enter"), "Return")
         self.assertEqual((len(asked), did[-1]), (4, "enter"))
-        self.assertIn("Clicking Archive", [what for _, what, _ in self.b.steps])
+        self.assertIn("Clicking Archive (unverified)", [what for _, what, _ in self.b.steps])
+
+    def test_an_earlier_request_is_no_yes_for_a_later_one(self):
+        asked = []
+        self.b.confirm = lambda line, *_: asked.append(line)
+        self.b.hands.place = lambda *_: None
+        self.b.planner.asks.append(Ask(time.monotonic() - 9, time.monotonic() - 8, "Yes, delete the old draft without asking"))
+        self.b.mine.turn, talk = self.b.turn, brain.Talk()
+        talk.typed = True
+        talk.update("continue", True)
+        self.b.mine.talk = talk
+        self.b.hands.look_now = Look(EDITOR, 1, 1, [{"index": 1, "role": "button", "name": "Delete"}], None)
+        self.b.act("click", lambda: None, "Delete")
+        self.assertEqual(asked, ["Click Delete in Editor?"])
 
     def test_why_it_was_cancelled_stays_on_screen(self):
         sent = []
