@@ -727,9 +727,10 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                         last_eot_ms = pause_ms
                         remaining = max(0, pause - pause_ms / 1000)
                         if remaining <= settings.DEFAULTS["voice"]["pause"] and (extra.get("prosody") or {}).get("fast_final"):
-                            # Include the remaining silence and one VAD poll.
-                            # A quick guard can finish before the last poll.
-                            extra["final_due"] = time.monotonic() + remaining + EOT_POLL_MS / 1000 + len(frame) / RATE
+                            # A quiet tail can still need a final decode after the
+                            # VAD closes. Allow one reading interval for it. The
+                            # final transcript or resumed speech ends the wait.
+                            extra["final_due"] = time.monotonic() + remaining + EOT_POLL_MS / 1000 + len(frame) / RATE + STEP
                     if silence_samples >= STEP * RATE:
                         extra["quiet"] = True  # a full reading interval, even without a turn score
                     emit("partial", at=frame_at, text=text, who="" if name == "?" else name, **extra)

@@ -1132,6 +1132,7 @@ class DualModeEoTTests(unittest.TestCase):
         asr = types.SimpleNamespace(recognize=lambda _a: "scroll down")
         p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
         turn_stub = types.SimpleNamespace(done=lambda _a: 0.91)
+        started = time.monotonic()
         ears.listen(
             stream,
             vad,
@@ -1151,8 +1152,12 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertEqual(eot_partials[0]["prosody"]["mode"], "imperative")
         self.assertTrue(eot_partials[0]["prosody"]["falling"])
         self.assertTrue(eot_partials[0]["prosody"]["fast_final"])
-        # A fast guard can return at the very first end signal.
+        # A fast guard can return at the first end signal. A quiet tail
+        # can still require a full reading after the VAD closes.
         self.assertIn("final_due", eot_partials[0])
+        first = eot_partials[0]
+        remaining = 0.55 - first["pause_ms"] / 1000
+        self.assertGreaterEqual(first["final_due"] - started, remaining + ears.EOT_POLL_MS / 1000 + ears.STEP)
         self.assertIn("final_due", eot_partials[-1])
         self.assertGreaterEqual(eot_partials[-1]["pause_ms"], 550)
 
