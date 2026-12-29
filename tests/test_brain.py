@@ -335,6 +335,20 @@ class Words(unittest.TestCase):
                 b.take({**event, "text": text + " Then", "pause_ms": 0, "quiet": False})
                 self.assertEqual(b.talk.final_due, 0.0)
 
+    def test_only_a_pause_that_can_finish_before_the_deadline_keeps_the_planner_waiting(self):
+        b = self.b
+        b.conf["voice"]["write_pause"] = 1.5
+        b.talk.sure = 2
+        words = "Put the word banana in the practice window and save it."
+        with mock.patch.object(b, "settle") as settle, mock.patch.object(brain, "time", SimpleNamespace(monotonic=lambda: 10.0)):
+            due = b.talk.final_due = 10.2
+            self.assertTrue(b.unfinished(words, False, 0.94, None, pause_ms=736, fast_final=True))
+            self.assertLess(settle.call_args.args[0], 0.2)
+            self.assertEqual(b.talk.final_due, due)
+            self.assertTrue(b.unfinished(words, False, 0.25, None, pause_ms=736))
+            self.assertGreater(settle.call_args.args[0], 0.2)
+            self.assertEqual(b.talk.final_due, 0.0)
+
     def test_an_empty_final_cannot_use_a_preliminary_pass(self):
         self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass"])
         self.until(lambda: self.gated and not self.b.busy)

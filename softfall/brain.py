@@ -1664,6 +1664,10 @@ class Brain:
         self.since = time.monotonic()
         self.talk.update(text, False)  # the planner must not take the words before these for all of it
         self.talk.paused = True
+        # If the pause will outlast the recognizer's deadline, the planner
+        # can already work with these words as a partial request.
+        if self.since + wait >= self.talk.final_due:
+            self.talk.final_due = 0.0
         log("pause", text=text, over=over, wait=wait)
         self.settle(wait)
         return True

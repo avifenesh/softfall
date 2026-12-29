@@ -1116,6 +1116,7 @@ class PluggableBackendAndCoreMLTests(unittest.TestCase):
 
 
 class DualModeEoTTests(unittest.TestCase):
+    @mock.patch.object(ears, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
     def test_trailing_silence_emits_over_and_pause_ms_at_250ms_before_vad_pop(self):
         # 25 frames (~0.8s) of short imperative speech with falling tail energy,
         # followed by 21 frames (~672ms) of trailing silence while the VAD
@@ -1132,7 +1133,6 @@ class DualModeEoTTests(unittest.TestCase):
         asr = types.SimpleNamespace(recognize=lambda _a: "scroll down")
         p = types.SimpleNamespace(known={}, reload=lambda: None, who=lambda _a: None)
         turn_stub = types.SimpleNamespace(done=lambda _a: 0.91)
-        started = time.monotonic()
         ears.listen(
             stream,
             vad,
@@ -1157,7 +1157,7 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertIn("final_due", eot_partials[0])
         first = eot_partials[0]
         remaining = 0.55 - first["pause_ms"] / 1000
-        self.assertGreaterEqual(first["final_due"] - started, remaining + ears.EOT_POLL_MS / 1000 + ears.STEP)
+        self.assertGreaterEqual(first["final_due"], remaining + ears.EOT_POLL_MS / 1000 + ears.STEP)
         self.assertIn("final_due", eot_partials[-1])
         self.assertGreaterEqual(eot_partials[-1]["pause_ms"], 550)
 
