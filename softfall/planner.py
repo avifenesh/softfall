@@ -361,8 +361,8 @@ def search_focus(look):
                  and norm(n.get("name") or "") in ("search", "find", "find in page")), None)
 
 
-def scroll_status(before, after, way):
-    """Use the same vertical scrollbar, when the window exposes just one."""
+def scroll_status(before, after, way, node=None, main=True):
+    """Use the same vertical scrollbar, when the window exposes just one. It may not belong to the panel that was scrolled."""
     old, new = vertical_bar(before), vertical_bar(after)
     if not old or not new or not same(old, new, False):
         return None
@@ -372,9 +372,13 @@ def scroll_status(before, after, way):
     if any(prior[k] != current[k] for k in ("minimum", "maximum")):
         return None
     down = way in ("down", "to bottom")
+    if (node is not None or not main) and (start == end or (end > start) != down):
+        return None
     if end == (high if down else low):
         return "ok", "at bottom" if down else "at top"
     if start == end:
+        if diff_looks(snapshot_summary(before), after) != "no visible change":
+            return None
         return "failed", "The scroll position didn’t change."
     if (end > start) != down:
         return "failed", "The page moved the other way."
@@ -398,8 +402,11 @@ def selected_file(look, bar, value):
                 and look.typing.get("focused") == bar["index"] and selection(bar, value) == (0, len(value)))
 
 
-def same_address(before, after):
-    """Only accept a display change when focus moved into the same page field."""
+def same_address(before, after, held=False):
+    """Only accept a display change when focus moved into the same page field.
+
+    held: the edited field is still there with the new text, so a page that keeps its state in the query is the same page.
+    """
     address = before.typing.get("address_bar")
     old = next((n for n in before.nodes if n.get("index") == address), None)
     new = rematch(old, after) if old else None
@@ -408,9 +415,13 @@ def same_address(before, after):
             or not new or new.get("index") != after.typing.get("address_bar")):
         return False
     original, current = field_text(before, old), field_text(after, new)
-    if not original or not current:
+    if original is None or current is None:
         return False
     if original == current:
+        return True
+    if not original or not current:
+        return False
+    if held and re.split(r"[?#]", original, maxsplit=1)[0] == re.split(r"[?#]", current, maxsplit=1)[0]:
         return True
     if (not selected_file(before, old, original) or current != original.removeprefix("file://")
             or "focused" in (new.get("states") or ())):
@@ -420,6 +431,17 @@ def same_address(before, after):
     match = rematch(field, before) if field and field.get("object_ref") else None
     return bool(match and focus in (after.typing.get("page_fields") or ())
                 and match.get("index") in (before.typing.get("page_fields") or ()))
+
+
+def edit_held(before, after, node, text, replace):
+    """Does the same control hold exactly what was asked for?"""
+    field = rematch(node, after)
+    if not field or not node.get("object_ref") or field.get("object_ref") != node["object_ref"]:
+        return False
+    original, value = field_text(before, node), field_text(after, field)
+    if original is None or value is None:
+        return False
+    return value == text if replace else inserted(node, original, value, text)
 
 
 def at_address(look, requested):
@@ -489,8 +511,12 @@ def assess(before, after, desk, kind, what, meta, request):
         return "unverified", "I couldn’t confirm a new document opened."
     here = old.get("id") is not None and old.get("id") == new.get("id")
     current = rematch(node, after) if node and here else None
-    if here and kind == "scroll" and (movement := scroll_status(before, after, what)):
+    if here and kind == "scroll" and (movement := scroll_status(before, after, what, node, meta.get("bar", True))):
         return movement
+    if before.ambiguous != after.ambiguous and not (kind == "key" and closes(what.split("+"))):
+        if here and old.get("title") != new.get("title"):
+            return "changed", "active title changed"
+        return "unverified", "I couldn’t tell the browser windows apart to check the result."
     if kind in ("click", "key"):
         added = notices(after) - notices(before)
         status = {norm(line) for line in added}
@@ -517,9 +543,12 @@ def assess(before, after, desk, kind, what, meta, request):
                     return "ok", "all text selected"
                 return "unverified", "I couldn’t confirm the selection."
         if here and kind == "key" and what == f"{CMD}+f":
-            if search_focus(after):
+            found, prior = search_focus(after), search_focus(before)
+            # A page can have its own search box, and the caret may already have been there.
+            if found and not (prior and rematch(prior, after) is found
+                              and found.get("index") in (after.typing.get("page_fields") or ())):
                 return "ok", "search field focused"
-            if search_focus(before):
+            if prior:
                 return "unverified", "I couldn’t confirm Find still has focus."
             if any("editable" in (n.get("states") or ()) and "focused" in n["states"]
                    and "focused" in ((rematch(n, after) or {}).get("states") or ()) for n in before.nodes):
@@ -737,12 +766,26 @@ def selection_target(look):
 LITERAL = r'("[^"\n]+"|“[^”\n]+”|[\w-]+)'
 
 
-def literal_value(value):
+# These may describe the result instead of being its text. Only quotes or "the word" settle it.
+DESCRIBES = re.compile(
+    r"blank|empty|clear|default|none|null|bold(?:ed)?|italics?|italici[sz]ed|underlined?|strikethrough|"
+    r"(?:upper|lower|title|sentence)[ -]?case|capitals?|capitali[sz]ed?|caps|today|tomorrow|yesterday|tonight|now|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand"
+)
+
+
+def literal_value(value, exact=False):
     if value[0] in '"“':
         value = value[1:-1]
-    elif norm(value) in ("it", "this", "that", "something", "anything", "nothing", "whatever", "here", "there"):
+    elif (norm(value) in ("it", "this", "that", "something", "anything", "nothing", "whatever", "here", "there")
+            or not exact and DESCRIBES.fullmatch(norm(value))):
         return None
     return value if value.strip() else None
+
+
+def several_lines(text):
+    return "\n" in (text or "").strip("\n")
 
 
 def page_labels(look):
@@ -804,6 +847,13 @@ def form_request(text, look):
         value = literal_value(literal)
         if not field or not value or field["object_ref"] in seen:
             return None
+        # An unquoted field name is probably a source, and a longer text is
+        # not something to lose to a request that only sounds like this one.
+        old = field_text(look, field)
+        inside = verb == "replace" and " field with " not in match[0].lower() and f" {norm(name)} " in f" {norm(old or '')} "
+        if (literal[0] not in '"“' and norm(value) in page_labels(look) or several_lines(old) or inside
+                or verb == "put" and old not in ("", None)):
+            return None
         seen.add(field["object_ref"])
         edits.append((field, value))
         pos = match.end()
@@ -834,20 +884,31 @@ def literal_edit(text, look, desk):
     if len(clauses) > 2:
         return None
     head = re.sub(rf"^{FILLER}", "", clauses[0], flags=re.IGNORECASE).rstrip(" .!?")
-    put = re.fullmatch(rf"(?:put|type|enter) (?:the word )?{LITERAL} (?:in|into) (?:the |this )?(.+)", head, re.I)
-    change = re.fullmatch(rf"(?:replace (?:the |this )?(.+?) with|set (?:the |this )?(.+?) to) (?:the word )?{LITERAL}", head, re.I)
+    put = re.fullmatch(rf"(?:put|type|enter) (the word )?{LITERAL} (?:in|into) (?:the |this )?(.+)", head, re.I)
+    change = re.fullmatch(rf"(?:replace (the |this )?(.+?) with|set (?:the |this )?(.+?) to) (the word )?{LITERAL}", head, re.I)
     if put:
-        value, target = put.groups()
+        exact, value, target = put.groups()
     elif change:
-        value, target = change[3], change[1] or change[2]
+        value, target, exact = change[5], change[2] or change[3], change[4]
     else:
         return None
-    value = literal_value(value)
+    exact = bool(exact) or value[0] in '"“'
+    value = literal_value(value, exact)
     node = single_editor(look)
-    if not node or not value or (put and field_text(look, node) != ""):
+    if not node or not value:
+        return None
+    original = field_text(look, node)
+    if (put and original != "") or several_lines(original):
         return None  # never infer replacement of existing text
     field = norm(node.get("name") or "")
     target = norm(target)
+    generic = target in ("text", "text box", "text field", "field", "entry", "input")
+    if change and change[2]:
+        # "Replace input with output" can mean a word in the text, not the whole of it.
+        if generic and not change[1] or f" {target} " in f" {norm(original)} ":
+            return None
+    elif change and target == "text" and not exact:
+        return None  # "set the text to red" can be about how it looks
     # Speech can omit the comma between a named destination and "save it".
     # Never split a field name, quoted value or open dictation at "save".
     if (put and len(clauses) == 1 and target != field
@@ -859,7 +920,7 @@ def literal_edit(text, look, desk):
         matches = [w for w in desk["windows"] if (" " + norm(w.get("title") or "")).endswith(" " + title)]
         if len(matches) != 1 or matches[0].get("id") != look.win.get("id"):
             return None
-    elif not (put and target == "window") and target not in ("text", "text box", "text field", "field", "entry", "input") and not (
+    elif not (put and target == "window") and not generic and not (
             field and target in (field, field + " field", field + " box")):
         return None
     save = None
@@ -1111,7 +1172,7 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
     return "\n".join([
         f"Focused window: {win['title'] + ' (' + win['app'] + ')' if win else 'none'}",
         f"Other windows: {', '.join(others) or 'none'}",
-        "Controls:", *(lines or ["(none)"]),
+        "Controls:", *(lines or ["(hidden: another browser window has the same title. Keys and scrolling still work)" if look.ambiguous else "(none)"]),
     ])
 
 
@@ -1355,6 +1416,41 @@ def apart(line):
         line = line[end:].lstrip(" ,")
 
 
+UM = {"um", "uh", "er", "erm", "hmm", "please"}
+FIELDS = {"field", "box", "entry", "input", "window"}
+PLACES = FIELDS | {"document", "note", "notes", "editor", "page", "body", "text", "form", "file", "line", "end", "top", "bottom",
+                   "start", "beginning"}
+
+
+def spoken(text):
+    """The words that count, without case, punctuation and filler."""
+    return [w for w in norm(text).split() if w not in UM]
+
+
+def is_place(words, name, places):
+    """Does "in the notes" name where the text goes? Any other ending is part of the text itself."""
+    where = re.fullmatch(r"(?:in|into|on|at) (?:(?:the|this|my) )?(.+)", " ".join(words))
+    where = where[1].split() if where else []
+    return 0 < len(where) <= 4 and (where[-1] in places or where == spoken(name))
+
+
+def quoted(words, text):
+    return any(f" {' '.join(words)} " in f" {' '.join(spoken(q))} " for q in re.findall(r'["“]([^"”]+)["”]', text))
+
+
+def lost_symbol(text, final):
+    """Was "C#" or "5%" said where the text only has the letter or the number?"""
+    mark, plain = r"[^\w\s.,;:!?'’\"“”()\[\]…-]", re.escape(text.strip(" .!?,"))
+    return bool(plain) and bool(re.search(rf"{mark}{plain}(?!\w)|(?<!\w){plain}{mark}", final, re.I))
+
+
+def cut_off(words, whole):
+    """Do these words stop in the middle of one that was said in full?"""
+    n = len(words)
+    runs = [whole[i:i + n] for i in range(len(whole) - n + 1)] if n else []
+    return words not in runs and any(run[:-1] == words[:-1] and run[-1].startswith(words[-1]) for run in runs)
+
+
 @dataclass(frozen=True)
 class DeferredEdit:
     window: object
@@ -1364,24 +1460,39 @@ class DeferredEdit:
     request: str
 
     def expected(self, final):
-        # Only accept a correction at the same literal position. An unrelated
-        # mention of the new words somewhere else cannot authorize a save.
-        if not final:
-            return None
-        prior = self.request.rstrip(" .!?")
-        clauses = split(final)
+        """The words at the same position in the finished sentence. None when it has another structure.
+
+        An unrelated mention of the new words somewhere else cannot authorize a save.
+        """
+        clauses = split(final) if final else []
         if not clauses:
             return None
-        head = clauses[0].rstrip(" .!?")
-        if prior in (head, final.rstrip(" .!?")):
-            return self.value
-        if self.value and prior.endswith(" " + self.value):
-            prefix = prior[:-len(self.value)]
-            if head.startswith(prefix):
-                updated = head[len(prefix):]
-                if updated and not re.search(r"\b(?:then|but|unless|instead|except|if)\b", updated, re.I):
-                    return updated
+        prior, value, head = spoken(self.request), spoken(self.value), spoken(clauses[0])
+        if prior in (head, spoken(final)):
+            return value
+        prefix = prior[:-len(value)] if value and prior[-len(value):] == value else []
+        updated = head[len(prefix):]
+        if prefix and head[:len(prefix)] == prefix and not {"then", "but", "unless", "instead", "except", "if"}.intersection(updated):
+            return updated or None
         return None  # a revised request must never inherit the old value by default
+
+    def allows(self, final, text, replace, blank, name=""):
+        """The finished sentence decides what is typed. It must not be the shorter text again, or another part of the request."""
+        if not final or replace != self.replace and not blank or lost_symbol(text, final):
+            return False
+        words, old, due = spoken(text), spoken(self.value), self.expected(final)
+        if due is None:
+            return words != old and not cut_off(words, spoken(final))
+        if f" {' '.join(old)} " not in f" {' '.join(spoken(self.request))} ":
+            return True  # the same request, whose text the planner writes itself
+        if due == old and text == self.value:
+            return True
+        if words == due:
+            return bool(words)
+        # The same short text again has to be all of it, so only a named field
+        # explains the rest. A new text was written for the finished sentence.
+        return (bool(words) and words == due[:len(words)] and not quoted(due, final)
+                and is_place(due[len(words):], name, FIELDS if words == old else PLACES))
 
 
 class Talk:
@@ -1431,6 +1542,12 @@ class Talk:
             return []
         return [p for p in self.pending_edits if p.window is not None and p.window == look.win.get("id")
                 and p.target and rematch(p.target, look) is original]
+
+    def settled_by(self, look, text, replace, blank, name=""):
+        """Edits whose field was not known yet, and which this one completes."""
+        final = self.text if self.final else ""
+        return [p for p in self.pending_edits if not p.target and p.window == (look.win or {}).get("id")
+                and p.expected(final) is not None and p.allows(final, text, replace, blank, name)]
 
     def update(self, text, final):
         if text and not self.first:

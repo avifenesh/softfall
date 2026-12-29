@@ -75,6 +75,31 @@ class Asking(unittest.TestCase):
             self.assertIs(guard.model, created[1])
             self.assertEqual(len(created), 2)
 
+    def test_resumed_speech_does_not_make_the_request_wait_for_a_new_guard(self):
+        guard = decide.Decider(SimpleNamespace(conf=conf(), log=lambda *_, **__: None))
+        self.addCleanup(guard.close)
+        created, spare = [], threading.Event()
+
+        def ask(*_):
+            self.assertTrue(spare.wait(2))
+            raise decide.Stopped
+
+        def start(*_):
+            model = SimpleNamespace(up=lambda: True, warm=lambda: None, ask=ask, forget=lambda: None, close=lambda: None,
+                                    thread=threading.current_thread())
+            created.append(model)
+            if len(created) == 2:
+                spare.set()
+            return model
+
+        with mock.patch.object(decide, "connect", start):
+            guard.connect()
+            self.assertEqual(len(created), 1)  # nothing extra until a decision is under way
+            with self.assertRaises(decide.Stopped):
+                guard.ask("find the", lambda: None, preview=True)
+        self.assertIs(guard.model, created[1])
+        self.assertIsNot(created[1].thread, threading.current_thread())
+
     def test_planner_only_prepares_a_replacement_while_answering(self):
         planner = Planner(SimpleNamespace(alive=lambda: None), SimpleNamespace(conf=conf()))
         self.addCleanup(planner.close)

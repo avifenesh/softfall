@@ -88,8 +88,14 @@ class Target(unittest.TestCase):
                     self.assertEqual(current.typing, dict(address_bar=7, page_fields=[9], target=9, focused=9))
                     self.assertEqual(current.field("hello")["object_ref"], "right/city")
                 else:
-                    with self.assertRaises(Trouble):
-                        current.scope_browser(old)
+                    current.scope_browser(old)
+                    self.assertTrue(current.ambiguous)
+                    self.assertEqual((current.nodes, current.other_frames), ([], set()))
+                    self.assertEqual(current.typing, {"secret": True} if change == "secret" else {})
+                    for use in (lambda look=current: look.field("hello"), lambda look=current: look.find("City"),
+                                lambda look=current: look.by_index(9)):
+                        with self.assertRaisesRegex(Trouble, "distinguish"):
+                            use()
 
     def test_one_field_in_sight_is_the_one(self):
         def field(typing, *unseen):
@@ -970,6 +976,19 @@ class LatencyAndCapabilities(unittest.TestCase):
         h.look_now = Look(win, 1, "here", [bar])
         h.desk = {"focus": win}
         h.computer = SimpleNamespace(has_param=lambda *args: True, call=mock.Mock(return_value={"ok": True}))
+        # A sidebar or a short panel can have the only bar. The gesture goes to the middle of the window instead.
+        with mock.patch.object(linux.hands.Hands, "scroll") as gesture:
+            for place in ({"x": 180, "y": 30, "w": 10, "h": 300}, {"x": 400, "y": 250, "w": 10, "h": 60}, None):
+                h.box = mock.Mock(return_value=place)
+                h.scroll("to bottom")
+            self.assertEqual(gesture.call_count, 3)
+        h.computer.call.assert_not_called()
+        h.box = mock.Mock(return_value={"x": 405, "y": 60, "w": 10, "h": 260})
+        panel = {"role": "scroll pane", "index": 3, "object_ref": "panel", "states": ["showing"]}
+        side = Look(win, 1, "here", [panel, {**bar, "parent_index": 3}])
+        h.box = lambda n, _: {"x": 405, "y": 60, "w": 10, "h": 260} if n["index"] == 7 else {"x": 300, "y": 60, "w": 115, "h": 260}
+        self.assertIsNone(h.main_bar(side))
+        h.box = mock.Mock(return_value={"x": 405, "y": 60, "w": 10, "h": 260})
         h.scroll("to bottom")
         h.computer.call.assert_called_once_with("set_value", window_id=1, snapshot_id="here", element_index=7, value="1083.5")
         h.shell.ask.assert_not_called()

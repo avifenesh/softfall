@@ -1672,7 +1672,7 @@ class Feedback(unittest.TestCase):
     def test_short_named_form_requests_still_require_every_destination(self):
         self.browser_form([["City", None], ["Country", None]])
         self.instruction("Set city to Rome and country to Italy.")
-        self.instruction("Put London in the City field and England in the Country field.")
+        self.instruction("Replace City with London and Country with England.")
         self.assertEqual(self.h.actions, [("City", "Rome", False), ("Country", "Italy", False),
                                          ("City", "London", True), ("Country", "England", True)])
         self.assertFalse(self.asks)
@@ -1706,6 +1706,14 @@ class Feedback(unittest.TestCase):
         fields = [["City", "Rome"], ["Search", ""]]
         self.browser_form(fields)
         self.h.target = 3
+        read = self.h.read
+
+        def toolbar(win, words=False):
+            look = read(win, words)
+            look.typing["page_fields"] = [2]  # the find bar belongs to the browser, not to the page
+            return look
+
+        self.h.read = toolbar
         wrong = {"do": "type", "text": "purple", "n": 2}
         self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"}, wrong],
                       [{"do": "type", "text": "purple", "n": 3}, {"do": "done"}])
@@ -1788,6 +1796,398 @@ class Feedback(unittest.TestCase):
             self.b.think.reset_mock()
         self.assertEqual(self.h.actions, [])
         self.assertIsNone(self.h.target)
+
+    def retitled(self, title, **more):
+        win = {**self.h.desk["focus"], "title": title, **more}
+        self.b.last = win["id"]
+        self.b.take({"t": "desk", "focus": win, "windows": [win]})
+
+    def test_a_vague_replacement_never_overwrites_a_document_without_a_plan(self):
+        code = "input = 3\nprint(input)"
+        for content, words in ((code, "Replace input with output"), (code, "Replace field with column"),
+                               (code, "Replace the text with pine"), ("the input is cold", "Replace the input with output"),
+                               ("draft", "Set the text to lowercase"), ("draft", "Set the text to Arial"),
+                               ("draft", "Set the field to blank"), ("draft", "Set the Note field to today")):
+            with self.subTest(words=words, content=content):
+                self.setUp()
+                self.h.value, self.b.think = content, mock.Mock()
+                self.instruction(words)
+                self.b.think.assert_called_once()
+                self.assertEqual(self.h.actions, [])
+
+    def test_an_explicit_value_is_typed_even_when_it_could_be_a_description(self):
+        for words, value in (('Set the Note field to "blank"', "blank"), ("Replace the text with the word bold", "bold")):
+            self.setUp()
+            self.h.value = "draft"
+            self.h.type = lambda text, *_: setattr(self.h, "value", text)
+            self.instruction(words)
+            self.assertEqual((self.h.value, self.asks), (value, []))
+
+    def test_the_title_changing_because_of_the_action_is_not_a_failure(self):
+        def late(change):
+            def pause(seconds):
+                if self.h.reads == 2 and not self.arrived:
+                    self.arrived = True
+                    change()
+            return pause
+
+        for action, words, step, status in (("save", "Save the file", {"do": "click", "n": 4}, "ok"),
+                                            ("type", "Enter apricot", {"do": "type", "n": 2, "text": "apricot"}, "ok"),
+                                            ("link", "Open the report", {"do": "click", "n": 9}, "changed")):
+            with self.subTest(action=action):
+                self.setUp()
+                self.arrived, extra = False, [node(9, "link", "Report")]
+                self.h.page = lambda extra=extra: [*self.h.form(), *extra]
+                self.h.type = lambda *_: None
+
+                def change(action=action, extra=extra):
+                    if action == "type":
+                        self.h.value = "apricot"
+                    else:
+                        extra[:] = [node(10, "label", "Saved" if action == "save" else "Quarterly report")]
+                    self.retitled("Draft" if action == "save" else "New title")
+
+                if action == "save":
+                    self.h.desk = {"focus": {**WIN, "title": "*Draft"}, "windows": [WIN]}
+                self.h.pause = late(change)
+                self.run_plan(words, [step, {"do": "done"}])
+                self.assertTrue(self.arrived)
+                self.assertEqual(self.talk.did[0]["status"], status, self.talk.did)
+                self.assertFalse(any("window changed" in e.get("text", "") for e in self.events))
+
+    def test_input_during_the_second_readback_still_stops(self):
+        self.h.pause = lambda _: self.h.reads == 2 and self.b.take({"t": "user"})
+        self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "click", "n": 3}])
+        self.assertEqual((self.h.actions, self.talk.did[0]["status"]), (["Save"], "unverified"))
+
+    def test_the_whole_sentence_replaces_composed_text_that_was_never_typed(self):
+        early, late = "Write a mail to Dana that I'm late", "Write a mail to Dana that I'm late because of the train"
+        for text, typed in (("Hi Dana, I'm late because of the train.", True), ("Hi Dana, I'm late.", False)):
+            self.setUp()
+            self.talk.typed = False
+            self.h.type = lambda value, *_: setattr(self.h, "value", value)
+            self.talk.update(early, False)
+            self.talk.defer_edit(self.b.see(), {"n": 2, "text": "Hi Dana, I'm late."})
+            self.run_plan(late, [{"do": "type", "n": 2, "text": text}, {"do": "done"}])
+            self.assertEqual(self.h.value, text if typed else "")
+
+    def test_a_verified_edit_settles_one_whose_field_was_not_known_yet(self):
+        for value, saved in (("Rome", True), ("Ro", False)):
+            self.setUp()
+            self.browser_form([["City", ""], ["Country", ""]])
+            self.talk.typed = False
+            self.talk.update(f"Put the word {value}", False)
+            look = self.b.see()
+            with mock.patch("planner.Planner.field", return_value=None):
+                self.talk.defer_edit(look, {"text": value})
+            self.assertIsNone(self.talk.pending_edits[0].target)
+            self.run_plan("Put the word Rome in the City field and save", [
+                {"do": "type", "n": 2, "text": value}, {"do": "key", "keys": "ctrl+s"}, {"do": "done"}])
+            self.assertEqual("key" in self.h.actions, saved, self.h.actions)
+
+    def test_a_cut_off_value_never_settles_or_repeats_itself(self):
+        for partial, old, final, text, allowed in (
+                ("Put Ro", "Ro", "Now put Rome in the City field and Italy in the Country field and save", "Ro", False),
+                ("type hello", "hello", "Type hello world and save", "hello wor", False),
+                ("type hello", "hello", "Type hello world and save", "hello", False),
+                ("type hello", "hello", "Type hello world and save", "hello world", True),
+                ("type um hello", "hello", "Type hello world and save", "Hello world.", True),
+                ("Type hello", "hello", "Type hello world in the notes", "hello world", True),
+                ("Type hello", "hello", "Type hello world into the document", "hello world", True),
+                ("Type hello", "hello", "Type hello world at the end", "hello world", True),
+                ("Type hello", "hello", "Type hello world on the first line", "hello world", True),
+                ("Type hello", "hello", "Type hello in the note field", "hello", True),
+                ("Type hello", "hello", "Type hello in the Note", "hello", True),
+                ("Type hello", "hello", "Type hello in the notes", "hello", False),
+                ("Type fly", "fly", "Type fly to Draft", "fly", False),
+                ("Type we arrive", "we arrive", "Type we arrive in Draft and save", "we arrive", False),
+                ("Type send this", "send this", "Type send this to the editor and save", "send this", False),
+                ("Type meet me", "meet me", "Type meet me at the top and save", "meet me", False),
+                ("Type meet", "meet", 'Type "meet me at the top" and save', "meet me", False),
+                ("Type meet me", "meet me", 'Type "meet me in the box" and save', "meet me", False),
+                ('Type "hello"', "hello", 'Type "hello world" in the box', "hello world", True),
+                ("Type C", "C", "Type C# and save", "C", False),
+                ("Type C", "C", "Type C# and save", "C#", True),
+                ("Type 5", "5", "Type 5% and save", "5", False),
+                ("Type 5", "5", "Type $5, and save", "5", False),
+                ("Type meet", "meet", "Type meet me in the park", "meet me", False),
+                ("Type meet", "meet", "Type meet me in the park", "meet me in the park", True)):
+            with self.subTest(final=final, text=text):
+                self.setUp()
+                self.talk.typed = False
+                self.h.type = lambda value, *_: setattr(self.h, "value", value)
+                self.talk.update(partial, False)
+                self.talk.defer_edit(self.b.see(), {"n": 2, "text": old})
+                self.run_plan(final, [{"do": "type", "n": 2, "text": text}, {"do": "done"}])
+                self.assertEqual(self.h.value, text if allowed else "")
+
+    def test_another_edit_does_not_settle_a_cut_off_one(self):
+        self.browser_form([["City", ""], ["Country", ""]])
+        self.talk.typed = False
+        self.talk.update("Put Ro", False)
+        with mock.patch("planner.Planner.field", return_value=None):
+            self.talk.defer_edit(self.b.see(), {"text": "Ro"})
+        self.run_plan("Now put Rome in the City field and Italy in the Country field and save", [
+            {"do": "type", "n": 3, "text": "Italy"}, {"do": "key", "keys": "ctrl+s"}, {"do": "done"}])
+        self.assertNotIn("key", self.h.actions)
+
+    def test_a_form_name_inside_its_own_text_is_left_to_the_planner(self):
+        fields = [["Title", "My title draft for Dana"], ["City", ""]]
+        self.browser_form(fields)
+        self.b.think = mock.Mock()
+        self.instruction("Replace title with heading")
+        self.b.think.assert_called_once()
+        self.instruction("Replace the Title field with heading")
+        self.assertEqual(fields[0][1], "heading")
+
+    def test_a_page_may_keep_a_whole_form_in_its_address(self):
+        for reset, right in ((False, True), (True, False)):
+            self.setUp()
+            fields = [["Filter", ""], ["Country", ""]]
+            self.browser_form(fields)
+            self.h.address, write = "example.test/list", self.h.type
+
+            def live(text, look, field, replace, reset=reset, fields=fields, write=write):
+                write(text, look, field, replace)
+                self.h.address = "example.test/list?" + "&".join(v for _, v in fields)
+                if reset and field["name"] == "Country":
+                    fields[0][1] = ""
+
+            self.h.type = live
+            if right:
+                self.instruction("Set Filter to cats and Country to Peru")
+                self.assertEqual([v for _, v in fields], ["cats", "Peru"])
+            else:
+                with self.assertRaises(Trouble):
+                    self.instruction("Set Filter to cats and Country to Peru")
+
+    def test_another_document_after_the_guard_is_not_the_same_control(self):
+        for ref, text in (("note", "Second"), (None, "First")):
+            self.setUp()
+            row = {**self.h.form()[1], "text": {"content": "First"}}
+            self.h.page = lambda row=row: [row]
+
+            def needed(*_, row=row, ref=ref, text=text):
+                row["text"] = {"content": text}
+                row["object_ref"] = ref
+                self.retitled("Note B")
+                return True
+
+            if ref is None:
+                row["object_ref"] = None
+            self.h.type = mock.Mock()
+            self.b.planner.needed = needed
+            with self.assertRaisesRegex(Trouble, "changed"):
+                self.instruction("Set the Note field to Lime")
+            self.h.type.assert_not_called()
+
+    def test_a_bar_that_is_not_the_main_one_proves_nothing_when_it_rests(self):
+        bar = node(6, "scroll bar", "", "vertical", object_ref="bar", value={"current": 0, "minimum": 0, "maximum": 40})
+        for main, status in ((None, "submitted"), (bar, "ok")):
+            self.setUp()
+            self.h.page = lambda: [bar]
+            self.h.main_bar = lambda _, main=main: main
+            self.h.scroll = lambda *_, **_k: None
+            self.run_plan("Scroll to the top", [{"do": "scroll", "way": "top"}, {"do": "done"}])
+            self.assertEqual(self.talk.did[0]["status"], status)
+
+    def tied_browser(self):
+        win = {**WIN, "app": "Google Chrome", "title": "New Tab"}
+        self.h.desk, self.h.front = {"focus": win, "windows": [win]}, win
+
+        def read(win, words=False):
+            self.h.reads += 1
+            rows = [node(1, "frame", "New Tab", object_ref="a"), node(2, "frame", "New Tab", object_ref="b"),
+                    node(3, "entry", "Search", "editable", parent_index=1, object_ref="a/q"),
+                    node(4, "entry", "Search", "editable", parent_index=2, object_ref="b/q")]
+            look = hands.Look(win, win["id"], str(self.h.reads), rows, {"page_fields": [3, 4]})
+            look.scope_browser(self.h.look_now, rows)
+            return look
+
+        self.h.read = read
+        self.h.scroll = lambda *_, **_k: self.h.actions.append("scroll")
+        return win
+
+    def test_browser_windows_that_cannot_be_told_apart_only_stop_what_needs_a_control(self):
+        self.tied_browser()
+        look = self.b.see()
+        self.assertEqual(look.nodes, [])
+        self.assertTrue(look.ambiguous)
+        self.assertFalse([e for e in self.events if e["t"] == "say"])
+        self.instruction("Scroll down")
+        self.assertEqual(self.h.actions, ["scroll"])
+        self.b.fresh.clear()
+        with self.assertRaisesRegex(Trouble, "distinguish"):
+            self.instruction("Type hello")
+        with self.assertRaisesRegex(Trouble, "distinguish"):
+            self.b.perform(Act("key", keys=("Return",)))
+        self.assertEqual(self.h.actions, ["scroll"])
+
+    def test_a_watch_says_once_that_it_cannot_tell_two_windows_apart(self):
+        win = self.tied_browser()
+        watch = brain.Watch("the download", "", win["id"], time.monotonic() + 600)
+        self.b.watches.append(watch)
+        for _ in range(3):
+            self.b.glance()
+        self.assertEqual(sum("distinguish" in e.get("text", "") for e in self.events), 1)
+        self.assertGreater(watch.later, time.monotonic())
+
+    def test_a_form_leaves_unclear_values_and_existing_text_to_the_planner(self):
+        self.browser_form([["Notes", "call Dana\nabout the rent"], ["Date", ""], ["Billing", "Haifa"], ["Shipping", "Jaffa"]])
+        self.b.think = mock.Mock()
+        for words in ("Put hello in the Notes field", "Set the Notes field to hello", "Set the Date field to today",
+                      "Set the Date field to Monday", "Set Date to blank", "Set Date to five", "Put Lod in the Billing field",
+                      "Replace billing with shipping"):
+            self.instruction(words)
+            self.b.think.assert_called_once()
+            self.b.think.reset_mock()
+        self.assertEqual(self.h.actions, [])
+
+    def test_a_blank_or_live_address_does_not_disprove_an_edit(self):
+        for start, end, how in (("", "", "plan"), ("example.test/list", "example.test/list?q=cats", "plan"),
+                                ("example.test/list?q=dogs#top", "example.test/list?q=cats", "form")):
+            with self.subTest(end=end, how=how):
+                self.setUp()
+                fields = [["Filter", ""], ["Country", ""]]
+                self.browser_form(fields)
+                self.h.address = start
+                write = self.h.type
+
+                def live(*args, end=end, write=write):
+                    write(*args)
+                    self.h.address = end
+
+                self.h.type = live
+                if how == "form":
+                    self.instruction("Set Filter to cats")
+                else:
+                    self.run_plan("Enter cats in the filter", [{"do": "type", "n": 2, "text": "cats"}, {"do": "done"}])
+                self.assertEqual((self.talk.outcome.status, self.talk.unchecked_edit, fields[0][1]), ("ok", False, "cats"))
+
+    def test_another_scrollbar_does_not_judge_a_scrolled_list(self):
+        rows = ["one"]
+        bar = node(6, "scroll bar", "", "vertical", object_ref="bar", value={"current": 0, "minimum": 0, "maximum": 40})
+        self.h.page = lambda: [node(5, "list", "Messages", object_ref="list"), node(7, "label", rows[0]), bar]
+        self.h.scroll = lambda *_, **_k: rows.__setitem__(0, "nine")
+        self.run_plan("Scroll the messages down", [{"do": "scroll", "way": "down", "n": 5}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "changed")
+
+    def test_find_that_did_not_open_never_types_into_the_search_box_of_the_page(self):
+        fields = [["City", "Rome"], ["Search", ""]]
+        self.browser_form(fields)
+        self.h.target = 3
+        self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"},
+                                      {"do": "type", "text": "purple", "n": 3}, {"do": "done"}])
+        self.assertEqual((fields[1][1], self.talk.did[0]["status"]), ("", "unverified"))
+
+    def test_a_title_that_changes_during_the_guard_is_read_again(self):
+        for change, typed in (("title", True), ("address", False)):
+            self.setUp()
+            fields = [["City", ""], ["Country", ""]]
+            self.browser_form(fields)
+
+            def needed(*_, change=change):
+                self.retitled("(1) Travel")
+                if change == "address":
+                    self.h.address = "example.test/elsewhere"
+                return True
+
+            self.b.planner.needed = needed
+            if typed:
+                self.instruction("Set City to Rome")
+            else:
+                with self.assertRaisesRegex(Trouble, "changed"):
+                    self.instruction("Set City to Rome")
+            self.assertEqual(fields[0][1], "Rome" if typed else "")
+
+    def test_a_visible_change_gets_the_same_tick_as_a_confirmed_one(self):
+        self.h.page = lambda: [node(7, "button", "Refresh"), node(8, "label", "Old")]
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [node(7, "button", "Refresh"), node(8, "label", "New")])
+        self.talk.update("Click Refresh", True)
+        self.b.rested = lambda: setattr(self.b, "_shut_down", True)
+        self.b.do(lambda: self.b.perform(Act("click", "Refresh")), self.talk)
+        self.b.work()
+        self.assertEqual(self.talk.outcome.status, "changed")
+        self.assertTrue(any(e["t"] == "tick" for e in self.events))
+
+    def test_a_countdown_waits_for_speech_that_began_just_before_it(self):
+        # Speech that is still the request itself is not an answer to its countdown.
+        for begun, whole, ended, stopped in ((True, True, False, True), (False, True, False, False),
+                                             (True, False, False, False), (True, False, True, True)):
+            self.setUp()
+            self.b.busy, tick = True, 0
+            self.b.stop = mock.Mock(side_effect=brain.Stopped)
+            if ended:  # the first part ended, but more of the request may follow
+                self.b.take({"t": "speech"})
+            self.talk.update("Click Send, then type hello", whole)
+            if ended:
+                self.b.hear = mock.Mock()
+                self.b.take({"t": "final", "who": None, "text": "Click Send, then type hello"})
+                del self.b.hear
+            self.b.take({"t": "speech"})
+            if not begun:
+                self.b.take({"t": "final", "who": None, "text": ""})
+
+            def step(_, begun=begun, whole=whole or ended):
+                nonlocal tick
+                tick += 1
+                self.assertLess(tick, 100)
+                if begun and whole and tick == 14:
+                    self.b.take({"t": "final", "who": None, "text": "No."})
+
+            self.h.pause = step
+            with mock.patch.object(brain, "time", SimpleNamespace(monotonic=lambda: 100 + tick / 20)):
+                if stopped:
+                    with self.assertRaises(brain.Stopped):
+                        self.b.pause(0.5, "Send")
+                else:
+                    self.b.pause(0.5, "Send")
+            self.assertEqual(tick, 14 if stopped else 10)
+
+    def test_a_request_begun_while_the_last_one_was_still_read_is_not_an_answer(self):
+        self.b.hear = mock.Mock()
+        self.b.take({"t": "speech", "at": 1.0})
+        self.b.take({"t": "final", "who": None, "text": "Scroll down", "at": 5.0})  # handled long after it ended
+        self.b.take({"t": "speech", "at": 6.0})
+        self.talk.update("Click Send, then type", False)
+        self.talk.first = 6.0
+        self.h.pause = lambda _: time.sleep(0.01)
+        self.b.pause(0.05, "Send")
+        self.assertFalse(self.b.late)
+
+    def test_a_restarted_listener_leaves_no_open_sentence_behind(self):
+        self.b.take({"t": "speech"})
+        self.b.greet = mock.Mock()
+        self.b.take({"t": "ready"})
+        self.h.pause = lambda _: time.sleep(0.01)
+        self.b.pause(0.05, "Send")
+
+    def test_a_shortened_yes_is_unclear_and_leaves_nothing_behind(self):
+        for carry in ("", "Find the newest invoice"):
+            self.setUp()
+            self.b.settle = mock.Mock()
+            self.b.asked, self.b.spoke, self.b.holding = time.monotonic() - 1, time.monotonic(), True
+            self.b.wanted, self.b.answer = "close it", None
+            self.b.carry, self.b.keep = carry, time.monotonic() + 60
+            self.b.talk.update("Close it", False)
+            self.b.heard = "Close it"
+            self.b.take({"t": "final", "text": "Close it", "who": None, "segmented": True})
+            self.assertIsNone(self.b.answer)
+            self.assertEqual((self.b.heard, self.b.talk.text), ("", carry))
+            self.assertEqual(self.b.settle.called, bool(carry))
+            self.assertTrue(any("didn’t catch" in e.get("text", "") for e in self.events))
+
+    def test_a_field_question_does_not_swallow_other_short_requests(self):
+        for word in ("Help.", "Again."):
+            self.setUp()
+            self.browser_form([["City", None], ["Country", None]])
+            self.instruction("Type hello there")
+            self.b.think, self.b.help = mock.Mock(), mock.Mock()
+            self.instruction(word)
+            self.instruction(word)
+            self.assertLessEqual(sum("catch the field name" in e.get("text", "") for e in self.events), int(word != "Help."))
+            self.assertTrue(self.b.think.called or self.b.help.called)
+            self.assertFalse(self.h.actions)
 
     def test_same_window_title_change_before_action_invalidates_target(self):
         def switch_tabs(prompt, *_):

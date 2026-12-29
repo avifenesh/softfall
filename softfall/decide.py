@@ -150,7 +150,9 @@ class Decider:
                 raise Trouble("It took too long.")
 
         try:
-            if self.pool and self.asked + 1 == self.ROTATE_AFTER:
+            # More speech can interrupt a preview. The request that follows must
+            # not wait for a new process then.
+            if self.pool and (preview or self.asked + 1 == self.ROTATE_AFTER):
                 self.pool.prepare_next()
             answer = " ".join(self.model.ask(question(self.model, text), still, picture))
         except Stopped:

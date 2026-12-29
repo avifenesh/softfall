@@ -61,7 +61,7 @@ from intent import (
 )
 from models import Trouble
 from planner import (
-    EditorDocument, Observation, Planner, Talk, already_set, assess, button_list, describe, editor_document, field_text,
+    EditorDocument, Observation, Planner, Talk, already_set, assess, button_list, describe, edit_held, editor_document, field_text,
     form_request, is_window_chrome, keys_from, literal_edit, page_field, page_labels, page_status, same as same_node, saving, search_focus,
     same_address, selected_file, selection_target,
 )
@@ -304,6 +304,7 @@ class FieldTurn:
     labels: tuple
     text: str
     source: str
+    repeated: bool = False  # asked once more already, so another word is a new request
 
     def answer(self, text):
         key = norm(text)
@@ -328,6 +329,8 @@ class Brain:
         self.opened = time.monotonic()
         self.holding = False
         self.replying, self.last_sound = False, 0.0
+        self.speaking = None  # since when somebody has been speaking, as far as the listener has said
+        self.closed = -math.inf  # when a spoken sentence last ended
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
         self.close_target = ""
         self.field_turn = None
@@ -506,6 +509,7 @@ class Brain:
     def drop(self):
         """Forget a sentence whose end will not be heard, and stop who waits for it."""
         self.field_turn = None
+        self.speaking = None
         self._cancel_settling()
         self.turn += 1
         self.rest += 1
@@ -682,7 +686,7 @@ class Brain:
                 if self.steps and self.steps[-1] is not before and not self.told and self.jobs.empty() and turn == self.turn and not self.heard:
                     if talk.outcome and talk.outcome.status == "submitted":
                         self.note("Input sent. I couldn’t verify the result.")
-                    elif not talk.outcome or talk.outcome.status == "ok":
+                    elif not talk.outcome or talk.outcome.status in ("ok", "changed"):
                         self.shell.send(t="tick")
             except Stopped:
                 log("stopped")
@@ -720,6 +724,9 @@ class Brain:
             if not look:
                 continue
             w.at = time.monotonic()
+            if look.ambiguous:
+                self.later_for(w, look.ambiguous)
+                continue
             seen = describe(look, {"windows": []})
             second = False
             if not w.ask(seen):
@@ -741,10 +748,7 @@ class Brain:
                 answer = self.planner.happened(w, look, second)
                 w.failed = 0
             except Trouble as err:
-                if not w.failed:
-                    self.say(str(err))
-                w.failed += 1
-                w.later = time.monotonic() + min(600, 15 * 2**w.failed)
+                self.later_for(w, str(err))
                 continue
             if not answer:
                 if answer is False:
@@ -764,6 +768,13 @@ class Brain:
             talk.own = False
             talk.update(w.then, True)
             self.think(talk, str)
+
+    def later_for(self, watch, why):
+        """It could not be checked this time. Say so once and leave more time between tries."""
+        if not watch.failed:
+            self.say(why)
+        watch.failed += 1
+        watch.later = time.monotonic() + min(600, 15 * 2**watch.failed)
 
     def watch_for(self, what, then):
         focus = self.hands.desk["focus"]
@@ -861,6 +872,9 @@ class Brain:
                     talk.outcome = Observation(look, "unverified", f"I couldn’t confirm the same {target} was still open.")
                     return talk.outcome
             stays(self.hands.front or look.win, self.hands.desk)
+            if ((look.win or {}).get("id") == focus.get("id") and (kind not in ("key", "scroll")
+                    or kind == "key" and is_activate_key(what.split("+")))):
+                look.readable()  # what it would land on is not known
         app = focus.get("app") or "this app"
         if kind == "key" and selects_nothing(what.split("+"), app, talk.text):
             self.say(f"{line.removeprefix('Pressing ')} doesn’t select all in {app}.")
@@ -896,9 +910,12 @@ class Brain:
                     talk.outcome = Observation(look, "unverified", "The search field changed. I didn’t type the query.")
                     return talk.outcome
             pending = talk.pending_for(look, node)
-            if any(p.replace != bool(meta.get("replace")) or p.expected(talk.text if talk.final else "") != what for p in pending):
+            field = (node or {}).get("name") or ""
+            blank = bool(talk.pending_edits) and self.field_value(look, node) == ""
+            if any(not p.allows(talk.text if talk.final else "", what, bool(meta.get("replace")), blank, field) for p in pending):
                 talk.outcome = Observation(look, "unverified", "The edit changed while you spoke. I stopped before typing.")
                 return talk.outcome
+            pending += talk.settled_by(look, what, bool(meta.get("replace")), blank, field)
         if (talk.unchecked_edit or talk.pending_edits) and kind in ("click", "key") and (
                 need or saving(kind, what) or kind == "key" and is_activate_key(what.split("+"))):
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
@@ -953,6 +970,8 @@ class Brain:
             if kind == "type" and (node := meta.get("node")) and self.field_value(look, node) == "":
                 empty = {**(node.get("text") or {}), "character_count": 0, "content": ""}
                 meta = {**meta, "node": {**node, "text": empty}, "previous_text": ""}
+            if kind == "scroll" and (main_bar := getattr(self.hands, "main_bar", None)):
+                meta = {**meta, "bar": main_bar(look)}  # another bar says nothing about what was scrolled
             if guarded:
                 talk.dispatched.add(guarded)
             opened = step()
@@ -1059,7 +1078,7 @@ class Brain:
         log("done", kind=kind, what="" if from_undo or kind == "type" else what)
         return result
 
-    def after_page_input(self, before, after, talk):
+    def after_page_input(self, before, after, talk, held=lambda look: False):
         """AT-SPI may already show the new title while the shell still has the old one."""
         if before.win and after.win == before.win:
             frames = [n for n in before.nodes if n.get("role") == "frame" and n.get("object_ref")
@@ -1082,7 +1101,7 @@ class Brain:
                         raise Trouble("The page changed again.")
         if self.touched > before.at:
             raise Trouble("You took over, so I stopped editing the page.")
-        if before.typing.get("address_bar") is not None and not same_address(before, after):
+        if before.typing.get("address_bar") is not None and not same_address(before, after, held(after)):
             raise Trouble("The page changed after typing.")
         return after
 
@@ -1101,11 +1120,12 @@ class Brain:
                 self.hands.wait_for_focus(lambda win: (win.get("id"), win.get("title")) != (before.win.get("id"), before.win.get("title")))
             elif retry:
                 wait = getattr(self.hands, "wait_for_notice", None)
-                waiting = self.hands.look_now
                 if not (kind == "click" and saving(kind, what) and wait and wait(meta.get("node"), before)):
                     self.hands.pause(0.12)
-                if self.touched > before.at or waiting.replaced:
-                    return Observation(waiting, "unverified", "The window changed while I was checking. I stopped there.")
+                # The action itself can change the title meanwhile. The second
+                # reading judges that. Only the person's own input ends it here.
+                if self.touched > before.at:
+                    return Observation(self.hands.look_now, "unverified", "The window changed while I was checking. I stopped there.")
             elif not inline and kind in ("click", "menu", "scroll"):
                 self.hands.pause(0.06)
             if kind == "url" and not BROWSER.search((self.hands.desk["focus"] or {}).get("app") or ""):
@@ -1113,7 +1133,8 @@ class Brain:
             self.fresh.clear()
             after = self.see(talk, inline=None if retry else inline)
             if kind == "type" and (meta.get("node") or {}).get("index") in (before.typing.get("page_fields") or ()):
-                after = self.after_page_input(before, after, talk)
+                after = self.after_page_input(before, after, talk, lambda look: edit_held(
+                    before, look, meta["node"], what, bool(meta.get("replace"))))
             status, detail = assess(before, after, self.hands.desk, kind, what, meta, talk.text)
             if (meta.get("canvas") and status in ("unverified", "submitted")
                     and before.picture and after.win == before.win and not saving(kind, what)):
@@ -1159,8 +1180,12 @@ class Brain:
 
     def pause(self, seconds, line, over=lambda: False, spot=None):
         """Show a line while time runs out around the control, or on the orb. Esc, "no" and your own hands end the whole request."""
+        own = getattr(self.mine, "talk", None)
         with self.board:
-            self.replying, self.last_sound = False, 0.0
+            # What somebody began to say just before this may be the answer to
+            # it, unless it is still the request itself.
+            asking = own is not None and not own.final and self.closed < own.first
+            self.replying, self.last_sound = self.speaking is not None and not asking, 0.0
             self.holding, self.showing, self.late = True, False, ""  # from here on no other line takes its place
         self.shell.send(t="hold", ms=int(seconds * 1000), **(spot or {}))
         self.shell.send(t="say", text=line, ms=int(seconds * 1000))
@@ -1602,9 +1627,10 @@ class Brain:
             limit = self.conf["behavior"]["ask_for"]
         if key not in prior.labels:
             if (not prior.source and time.monotonic() - prior.at <= limit and talk.who == prior.who
+                    and not prior.repeated and norm(talk.text) not in intent.HELP
                     and not intent.DOES.match(bare(talk.text)) and not refuses(talk.text, True)
                     and (prior.mentions(talk.text) or len(key.split()) == 1)):
-                self.field_turn = prior
+                self.field_turn, prior.repeated = prior, True
                 self.say("I didn’t catch the field name. Please repeat just the name.")
                 return True
             return False
@@ -1653,11 +1679,16 @@ class Brain:
         if not address or ("focused" in bar.get("states", ()) and not selected_file(look, bar, address)):
             return False
 
+        written = []
+
         def checked(current, node, expected):
+            # A page can keep what was entered in its address. It is the same
+            # page as long as all of that is still in its fields.
+            held = bool(written) and all(self.field_value(current, rematch(n, current)) == v for n, v in written)
             if self.touched > look.at:
                 raise Trouble("You took over, so I stopped editing the page.")
             field = page_field(current, norm(node["name"]))
-            if (not field or rematch(node, current) is not field or not same_address(look, current)
+            if (not field or rematch(node, current) is not field or not same_address(look, current, held)
                     or self.field_value(current, field) != expected):
                 raise Trouble("The page or field changed. I stopped there.")
             return field
@@ -1667,6 +1698,7 @@ class Brain:
             field = checked(current, node, old)
             if old != value:
                 self.edit_field(current, field, value, bool(old))
+                written.append((node, value))
         # Later inputs can reset an earlier field, or navigate away.
         final = self.see(talk)
         for node, value in fields:
@@ -1681,14 +1713,21 @@ class Brain:
         if not talk.final or not talk.own or talk.did or talk.outcome or talk.pending_edits or talk.unchecked_edit:
             return False
         h = self.hands
-        look = self.see(talk)
-        answer = button_list(text, look)
         certain = talk.direct or not talk.doubt
-        form = form_request(text, look) if certain else None
-        edit = literal_edit(text, look, h.desk) if not answer and certain and not form else None
-        select = (norm(text) in ("select all", "select all text", "select all the text")
-                  and certain and selection_target(look)
-                  and not any("select all" in norm(n.get("name") or "") for n in look.nodes if n.get("role") in CLICKABLE))
+
+        def resolve(look):
+            answer = button_list(text, look)
+            form = form_request(text, look) if certain else None
+            edit = literal_edit(text, look, h.desk) if not answer and certain and not form else None
+            select = (norm(text) in ("select all", "select all text", "select all the text")
+                      and certain and selection_target(look)
+                      and not any("select all" in norm(n.get("name") or "") for n in look.nodes if n.get("role") in CLICKABLE))
+            aims = [n for n, _ in form[1]] if form else [edit.field] if edit else [selection_target(look)] if select else []
+            kind = "answer" if answer else form[0] if form else "edit" if edit else "select"
+            return answer, form, edit, select, (kind, [(n.get("object_ref"), self.field_value(look, n)) for n in aims])
+
+        look = self.see(talk)
+        answer, form, edit, select, aim = resolve(look)
         if not answer and not edit and not select and not form:
             return False
         if not self.planner.needed(text, True, False, talk, []):
@@ -1696,7 +1735,13 @@ class Brain:
             return True
         self.alive()
         if not self.fresh.is_set() or h.look_now is not look or look.replaced or look.stale:
-            raise Trouble("The window changed. I left it alone.")
+            # A counter or a clock in the title is not another window. Only go
+            # on when the words still mean the same control on this page, with the same text.
+            was, look = look, self.see(talk)
+            answer, form, edit, select, now = resolve(look)
+            if (self.touched > was.at or not was.win or (look.win or {}).get("id") != was.win.get("id") or now != aim or not all(ref and value is not None for ref, value in now[1])
+                    or was.typing.get("address_bar") is not None and not same_address(was, look)):
+                raise Trouble("The window changed. I left it alone.")
         stays(look.win, h.desk)
         if answer:
             self.say(answer)
@@ -2087,7 +2132,7 @@ class Brain:
             elif kind == "final" and self.agreed(text):
                 began = max((i for i, x in enumerate(self.later) if x["t"] == "speech"), default=len(self.later))
                 self.later = self.later[:began] + [x for x in self.later[began:] if x["t"] not in ("speech", "partial")]
-                self.hear(e["text"], True, who)
+                self.hear(e["text"], True, who, shortened=e.get("segmented", False))
                 return
         self.later.append(e | ({"sound": sound} if sound else {}))
 
@@ -2205,7 +2250,7 @@ class Brain:
         self.settle(wait)
         return True
 
-    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None, fast_final=False, command_end=False):
+    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None, fast_final=False, command_end=False, shortened=False):
         """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
         (sure, direct), self.vouched = self.vouched, (0, False)
         if self.deaf:
@@ -2275,7 +2320,9 @@ class Brain:
         # Any other single word, such as "yeah", settles nothing: the question stays.
         safe = norm(self.conf["behavior"]["safe_word"])
         matches = self.asked and final and self.agreed(raw)
-        yes = matches and who != "" and (typed or self.spoke > self.asked)
+        # An endpoint already in flight when the prompt appeared, or a restarted
+        # listener, cannot give permission from shortened audio.
+        yes = matches and not shortened and who != "" and (typed or self.spoke > self.asked)
         needs_word = self.asked and final and safe and not matches and self.ordinary_reply(raw)
         if self.asked and final and (matches or len(norm(raw).split()) < 2 or needs_word):
             self.heard = ""
@@ -2409,6 +2456,15 @@ class Brain:
             self.draw()
 
     def take(self, e):
+        if e["t"] == "speech":
+            self.speaking = time.monotonic()
+        elif e["t"] in ("final", "ready", "error"):
+            self.speaking = None
+            if e["t"] == "final":
+                self.closed = e.get("at", time.monotonic())  # when it was said, not when it was read
+        elif (e["t"] == "partial" and e.get("who") == "" and self.speaking is not None
+                and time.monotonic() - self.speaking > 2):
+            self.speaking = None  # long enough to know that it is somebody else
         if self.holding:
             if e["t"] == "speech":
                 self.replying = True
@@ -2426,11 +2482,6 @@ class Brain:
         kind, sound = e["t"], e.pop("sound", None)
         if kind not in ("level", "desk", "broke", "read"):
             log("event", event=e)
-        if kind == "final" and self.asked and e.get("segmented") and self.agreed(e["text"]):
-            # An endpoint already in flight when the prompt appeared, or a
-            # restarted listener, cannot give permission from shortened audio.
-            self.heard = ""
-            return
         if self.unread and kind in ("speech", "partial", "final", "again", "settle"):
             self.meanwhile(e, sound)
         elif kind == "read":
@@ -2543,7 +2594,7 @@ class Brain:
                 self.who = e.get("who")
             self.talk.segmented = bool(e.get("segmented") and (e.get("over") or 0) >= 0.85)
             self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"),
-                      fast_final=bool((e.get("prosody") or {}).get("fast_final")), command_end=e.get("command_end", False))
+                      fast_final=bool((e.get("prosody") or {}).get("fast_final")), command_end=e.get("command_end", False), shortened=e.get("segmented", False))
         elif kind == "text":
             self.yielded = True
             self.typed = False

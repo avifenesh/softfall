@@ -1321,6 +1321,15 @@ class DualModeEoTTests(unittest.TestCase):
                                 confirming=lambda: True)
                     self.assertFalse([r for k, r in events if k == "final"])
 
+    def test_room_noise_after_quiet_speech_does_not_restart_the_pause(self):
+        for voice, noise in ((0.03, 0.002), (0.03, 0.001), (0.015, 0.001)):
+            frames = [np.full(sound.FRAME, voice, np.float32)] * 20 + [np.full(sound.FRAME, noise, np.float32)] * 23
+            events = []
+            ears.listen(frames, FakeVad([(True, 0)] * 42 + [(False, 1)]), types.SimpleNamespace(recognize=lambda _: "Click save"),
+                        types.SimpleNamespace(known={}, reload=lambda: None), types.SimpleNamespace(done=lambda _: 0.94), 0.55,
+                        emit=lambda k, events=events, **r: events.append((k, r)))
+            self.assertGreaterEqual(events[-1][1]["pause_ms"], 700, (voice, noise))
+
     @mock.patch.object(ears, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
     def test_trailing_silence_emits_over_and_pause_ms_at_250ms_before_vad_pop(self):
         # 25 frames (~0.8s) of short imperative speech with falling tail energy,

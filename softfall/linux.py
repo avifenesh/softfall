@@ -415,14 +415,30 @@ class Controls(hands.Hands):
             args["require_focused_window_id"] = look.wid
         return hands.accepted(self.computer.call("type_text", text=text, paste_fallback=False, **args))
 
+    def main_bar(self, look):
+        """The scroll bar of what fills the window. A sidebar can have the only one."""
+        bar, win = hands.vertical_bar(look), look.win
+        if not bar or not win or "sensitive" not in bar["states"] or not (at := self.box(bar, look)):
+            return None
+        x, y = win["x"] + win["w"] / 2, win["y"] + win["h"] / 2
+        if at["x"] <= x or not at["y"] <= y <= at["y"] + at["h"]:
+            return None
+        # GTK 4 puts the bar directly under the window. Where an app tells the
+        # panel it belongs to, that has to reach the middle as well.
+        panel = next((n for n in look.nodes if n["index"] == bar.get("parent_index")), None)
+        if panel and panel.get("role") not in ("window", "frame", "application"):
+            around = self.box(panel, look)
+            if around and not around["x"] <= x <= around["x"] + around["w"]:
+                return None
+        return bar
+
     def scroll(self, way, amount=0.5, over=None, look=None):
         # A numerical endpoint needs no wheel gesture or pointer round trip.
         # Keep gestures for relative distances, which may use different units.
         view = look or self.look_now
         if (over is None and way in ("to top", "to bottom") and self.pace <= 1
                 and view.win and view.snapshot and not view.stale and not view.replaced
-                and (bar := hands.vertical_bar(view)) and "sensitive" in bar["states"]
-                and self.computer.has_param("set_value", "snapshot_id")):
+                and self.computer.has_param("set_value", "snapshot_id") and (bar := self.main_bar(view))):
             self.alive()
             self.check_target(view)
             target = bar["value"]["minimum" if way == "to top" else "maximum"]

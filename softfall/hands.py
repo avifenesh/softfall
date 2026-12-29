@@ -177,6 +177,8 @@ class Look:
         self.replaced = False  # a later one was taken in the middle of an answer, so its numbers no longer count
         self.typing = typing or {}  # which field takes text, as Computer Use sees it
         self.other_frames = set()
+        self.ambiguous = ""  # why nothing in it can be told apart, so only what needs no control is safe
+        self.trusted = None  # the last view that did tell this window from the others
         self.nodes = [n for n in nodes if "showing" in n.get("states", ["showing"])]
 
     def names(self):
@@ -186,7 +188,12 @@ class Look:
     def clickable(n):
         return n.get("role") in CLICKABLE and "sensitive" in n.get("states", ["sensitive"])
 
+    def readable(self):
+        if self.ambiguous:
+            raise Trouble(self.ambiguous)
+
     def find(self, name):
+        self.readable()
         hits = [n for n in self.nodes if self.clickable(n) and norm(n.get("name") or "") == norm(name)]
         # GTK nests a toggle inside its menu button under one name. Either one is the control.
         if len(hits) > 1 and len({n.get("role") for n in hits}) == len(hits):
@@ -202,17 +209,28 @@ class Look:
         frames = [n for n in self.nodes if n.get("role") == "frame" and n.get("name")]
         if len(frames) < 2 or len({n["name"] for n in frames}) == len(frames):
             return
-        problem = "I couldn’t distinguish the browser windows. I stopped there."
-        if (not previous or not previous.win or self.win.get("id") is None or self.typing.get("secret")
-                or any(previous.win.get(k) != self.win.get(k) for k in ("id", "app"))):
-            raise Trouble(problem)
+        same_window = (previous and previous.win and self.win.get("id") is not None
+                       and all(previous.win.get(k) == self.win.get(k) for k in ("id", "app")))
+        if same_window:
+            previous = previous.trusted or previous
+
+        def hide():
+            """Never show the controls of a window that may be the other one."""
+            self.ambiguous = "I couldn’t distinguish the browser windows. I stopped there."
+            self.nodes = []
+            self.typing = {"secret": True} if self.typing.get("secret") else {}
+            if same_window:
+                self.trusted, self.other_frames = previous, previous.other_frames
+
+        if not same_window or self.typing.get("secret"):
+            return hide()
         old = [n for n in previous.nodes if n.get("role") == "frame" and n.get("name") and n.get("object_ref")]
         bar = next((n for n in previous.nodes if n.get("index") == previous.typing.get("address_bar")), None)
         if len(old) != 1 or not bar or not bar.get("object_ref"):
-            raise Trouble(problem)
+            return hide()
         matches = [n for n in frames if n.get("object_ref") == old[0]["object_ref"]]
         if len(matches) != 1:
-            raise Trouble(problem)
+            return hide()
 
         # Parents precede their children. Keep this snapshot's original numbers
         # so the helper can still validate each input against the same tree.
@@ -227,7 +245,7 @@ class Look:
         if (not address or address["index"] not in keep or len(focused) != 1
                 or not focused[0].get("object_ref") or not (original := rematch(focused[0], previous))
                 or original["index"] not in (previous.typing.get("page_fields") or ())):
-            raise Trouble(problem)
+            return hide()
         self.nodes = nodes
         self.other_frames = {n["object_ref"] for n in frames if n.get("object_ref")
                              and n["index"] not in keep and n["name"] == matches[0]["name"]}
@@ -236,6 +254,7 @@ class Look:
 
     def field(self, text=""):
         """Where typing goes when nobody said where. None leaves it to the caret."""
+        self.readable()
         if self.stale:  # a click may have moved the caret since
             return None
         t = self.typing
@@ -256,6 +275,7 @@ class Look:
         return None if n is None else self.by_index(n)
 
     def by_index(self, i):
+        self.readable()
         for n in self.nodes:
             if n["index"] == i:
                 return n
@@ -467,7 +487,7 @@ class Hands:
             if look:
                 break
             time.sleep(0.05)
-        previous = self.look_now
+        previous = self.look_now.trusted or self.look_now
         if (win and look and previous.other_frames and previous.win and win.get("id") == previous.win.get("id")
                 and any(n.get("role") == "frame" and n.get("object_ref") in previous.other_frames for n in look.nodes)):
             # The browser has renamed our frame, but the shell's old title

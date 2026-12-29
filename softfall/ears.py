@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,7 @@ from turn import EOT_MIN_SILENCE_MS, EOT_POLL_MS, Turn
 STEP = 0.2  # seconds of new speech between two readings, more when reading is slow
 MAX_SPEECH = 25
 MIN_PAUSE_RMS = 0.004
+STEADY = 20  # frames, about 0.6 s, whose quietest one is the level of the room
 ACTIVE_WINDOW = 6.0  # seconds of active audio decoded before sliding commit
 WINDOW_OVERLAP = 0.5  # seconds of overlap retained across sliding window commits
 MAX_DECODE_SAMPLES = int((ACTIVE_WINDOW + WINDOW_OVERLAP) * RATE)
@@ -725,9 +727,10 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
 
     emit("ready")
     level = VadLevel()
+    recent = deque(maxlen=STEADY)
     audible = False
     before, speech, heard, talking, text, name, step = np.zeros(0, np.float32), [], 0, False, "", None, STEP
-    silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
+    silence_samples, last_eot_ms, peak_rms, loudest = 0, 0, 0.0, 0.0
     trailing, scored_until, unread_sound = 0, 0, False
     decoded, heard_yes = "", False
     quiet_samples, endpoint = 0, ""
@@ -736,7 +739,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             frame, frame_at = item
         else:
             frame, frame_at = item, time.monotonic()
-        rms = float(np.sqrt(np.mean(frame**2)))
+        raw = rms = float(np.sqrt(np.mean(frame**2)))
+        recent.append(raw)
         gain = level.gain(frame)
         # A word can begin between meter updates or below the meter's range.
         # Signal the first audible frame at the detector's minimum pause floor.
@@ -752,7 +756,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         if vad.is_speech_detected():
             if not talking:
                 talking, speech, heard, text, step = True, [before], 0, "", STEP
-                silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
+                silence_samples, last_eot_ms, peak_rms, loudest = 0, 0, 0.0, 0.0
                 scored_until, unread_sound = 0, False
                 decoded, heard_yes = "", False
                 decoder.reset()
@@ -767,7 +771,11 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             if rms >= 0.008:
                 peak_rms = max(peak_rms * 0.98, rms)
             sil_floor = min(0.012, max(MIN_PAUSE_RMS, peak_rms * 0.15)) if peak_rms > 0 else 0.008
-            if rms < sil_floor and len(speech) > 1:
+            loudest = max(loudest, raw)
+            # The lift for a quiet voice also lifts the room after it. A level
+            # that stays far below the voice, without a rise, is the room.
+            room = raw < loudest * 0.15 and raw <= 2 * min(recent)
+            if (rms < sil_floor or room) and len(speech) > 1:
                 silence_samples += len(frame)
             else:
                 silence_samples, last_eot_ms = 0, 0
