@@ -1910,6 +1910,7 @@ class Brain:
         elif kind == "speech":
             self.talk.paused = False
             self.talk.early_check = None
+            self.talk.last_partial = None
             self.talk.final_due = 0.0
             self.deaf, self.spoke, self.rest = False, e.get("at", time.monotonic()), self.rest + 1  # when it was said, which may be a while ago
             self.talk.first = self.talk.first if self.talk.text else self.spoke
@@ -1922,7 +1923,9 @@ class Brain:
         elif kind == "partial":
             talk, text, over = self.talk, e["text"], e.get("over")
             self.who = e.get("who", self.who)
-            stable = talk.text == text and talk.who == self.who
+            partial = (text, self.who)
+            stable = talk.last_partial == partial
+            talk.last_partial = partial
             quiet = e.get("quiet") or ("over" in e and e.get("pause_ms"))
             # Keep the first deadline for one pause. Buffered frames can
             # shorten later estimates or change the score without new speech.

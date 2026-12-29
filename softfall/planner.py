@@ -754,6 +754,7 @@ class Talk:
         self.early_check = None  # only for this speaker's exact words in this utterance
         self.direct = False  # said to Softfall by name, or soon after a request, so nobody needs to confirm it
         self.paused = False  # silent for a moment, but not known to be finished
+        self.last_partial = None  # original words and speaker before joining phrases or correcting the name
         self.final_due = 0.0  # latest time to wait for an imminent final transcript
         self.sure = 0  # how surely it is for Softfall, when another model has written the words since
         self.speculative = False  # started early while a secondary speech.Reader is still verifying the utterance

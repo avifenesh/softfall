@@ -318,6 +318,23 @@ class Words(unittest.TestCase):
         self.until(lambda: self.gated and not self.b.busy)
         self.assertEqual(len(self.gated), 1)
 
+    def test_repeated_turn_polls_keep_the_deadline_after_joining_or_renaming_words(self):
+        b = self.b
+        b.conf["behavior"]["start_early"] = False
+        for carry, text in (("Put apricot in", "the note and save it."), ("", "soft fall, explain this to me")):
+            with self.subTest(carry=carry):
+                b.drop()
+                b.carry, b.whose, b.keep, b.short = carry, "Owner", time.monotonic() + 5, False
+                b.take({"t": "speech"})
+                due = time.monotonic() + 0.4
+                event = {"t": "partial", "text": text, "who": "Owner", "quiet": True}
+                b.take({**event, "over": 0.93, "pause_ms": 256, "final_due": due})
+                self.assertNotEqual(b.talk.text, text)
+                b.take({**event, "over": 0.68, "pause_ms": 384})
+                self.assertEqual(b.talk.final_due, due)
+                b.take({**event, "text": text + " Then", "pause_ms": 0, "quiet": False})
+                self.assertEqual(b.talk.final_due, 0.0)
+
     def test_an_empty_final_cannot_use_a_preliminary_pass(self):
         self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass"])
         self.until(lambda: self.gated and not self.b.busy)
