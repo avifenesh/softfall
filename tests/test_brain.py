@@ -1694,15 +1694,22 @@ class Words(unittest.TestCase):
                 return self.reply
 
         self.b.reader = SlowReader("Softfall open the budget sheet and work out fifteen times four now")
-        self.answers = [
-            ['{"do":"open","app":"calculator"}', '{"do":"wait"}'],
-            ['{"do":"done"}'],
-        ]
+
+        def reply(alive):
+            # Until the sentence is over there is nothing left to do but wait.
+            if "still speaking" not in self.asked[-1]:
+                yield from ('{"do":"open","app":"calendar"}', '{"do":"done"}') if "calendar" in self.asked[-1] else ('{"do":"done"}',)
+            elif "already taken" not in self.asked[-1]:
+                yield '{"do":"open","app":"calculator"}'
+            yield '{"do":"wait"}'
+
+        self.answers = [reply] * 9
         self.say("Softfall open the budget sheet and work out fifteen times four", final=False)
         self.until(lambda: opened == ["calc"] and self.b.talk.speculative)
         self.b.events.put({"t": "final", "text": "Softfall open the budget sheet and work out fifteen times four now", "who": None, "over": 1.0, "sound": "AAA="})
+        self.until(lambda: self.b.unread)  # the sentence is with the reader now
         release.set()
-        self.until(lambda: not self.b.busy and not self.b.unread)
+        self.until(lambda: not self.b.busy and not self.b.unread and self.b.jobs.empty() and not self.b.talk.text)
         self.assertEqual(opened, ["calc"])
 
         # Case 2: Reread diverges materially -> speculative turn cancelled and accurate reread runs fresh.
@@ -1710,13 +1717,11 @@ class Words(unittest.TestCase):
         self.asked.clear()
         release.clear()
         self.b.reader = SlowReader("Softfall open my calendar schedule and check Tuesday morning meetings")
-        self.answers = [
-            ['{"do":"open","app":"calculator"}', '{"do":"wait"}'],
-            ['{"do":"open","app":"calendar"}', '{"do":"done"}'],
-        ]
+        self.answers = [reply] * 9
         self.say("Softfall open the budget sheet and check Tuesday morning meetings", final=False)
         self.until(lambda: opened == ["calc"] and self.b.talk.speculative)
         self.b.events.put({"t": "final", "text": "Softfall open the budget sheet and check Tuesday morning meetings", "who": None, "over": 1.0, "sound": "AAA="})
+        self.until(lambda: self.b.unread)  # the sentence is with the reader now
         release.set()
         self.until(lambda: "cal" in opened and not self.b.busy and not self.b.unread)
         self.assertTrue(any("calendar" in p for p in self.asked))
