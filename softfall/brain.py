@@ -1154,7 +1154,7 @@ class Brain:
                     # A level frame arrives before speech detection. Allow the
                     # recognizer's pre-roll for a last-moment onset. Continuous
                     # noise cannot keep moving the end of the countdown.
-                    until = deadline + 3 if answering else min(self.last_sound, deadline) + 0.35
+                    until = deadline + 3 if answering else min(self.last_sound, deadline) + settings.SPEECH_PRE_ROLL
                     if now >= until:
                         if self.replying and not self.asked:
                             self.late = "I stopped because you were still speaking."
@@ -1598,6 +1598,8 @@ class Brain:
         self.edit_field(look, node, value, edit.replace)
         if save:
             current = self.see(talk)
+            if self.touched > look.at:
+                raise Trouble("You took over. I stopped before saving.")
             if isinstance(save, EditorDocument):
                 updated = editor_document(current)
                 if not updated or updated.identity != save.identity or updated.value != value:
@@ -2283,7 +2285,7 @@ class Brain:
         if self.holding:
             if e["t"] == "speech":
                 self.replying = True
-            elif e["t"] == "level" and e["v"] > 0:
+            elif e["t"] == "level" and (e["v"] > 0 or e.get("onset")):
                 self.last_sound = e.get("at", time.monotonic())
             elif e["t"] == "final":
                 # Process a refusal before releasing the worker to act.
@@ -2419,8 +2421,9 @@ class Brain:
             self.request(e["id"], e["text"])
         elif kind == "user":
             self.invalidate_view()
-            # The click or shortcut that opened the orb is not a takeover.
-            if time.monotonic() - self.opened > 1.5:
+            # Ignore the click that opened the orb, but never an interruption
+            # once the worker has started delivering an input.
+            if self.hands.observing or time.monotonic() - self.opened > 1.5:
                 self.touched = time.monotonic()
                 self.typed = False
         elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread):

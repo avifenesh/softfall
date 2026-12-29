@@ -21,6 +21,7 @@ path = Path(os.getenv("SOFTFALL_SETTINGS") or Path(os.getenv("XDG_CONFIG_HOME", 
 home = Path.home() / ".local/share/softfall"  # programs and models
 STORES = (home / "models", Path.home() / ".local/share/parlar/models")  # Parlar keeps the same kind of models
 speaker = home / "speaker.onnx"
+SPEECH_PRE_ROLL = 0.35  # seconds retained while the detector confirms an onset
 
 
 def model(name):

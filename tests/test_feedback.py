@@ -224,7 +224,7 @@ class Feedback(unittest.TestCase):
                     if mode in ("speech", "unfinished"):
                         self.b.take({"t": "speech"})
                     elif mode in ("onset", "noise"):
-                        self.b.take({"t": "level", "v": 0.6})
+                        self.b.take({"t": "level", "v": 0 if mode == "onset" else 0.6, "onset": mode == "onset"})
                 if tick == 12 and mode == "onset":
                     self.b.take({"t": "speech"})
                 if tick == 19 and mode in ("speech", "onset"):
@@ -747,7 +747,9 @@ class Feedback(unittest.TestCase):
             nonlocal modified, folder
             self.assertTrue(replacing)
             self.h.value, modified = value, True
-            if switch:
+            if switch == "interrupt":
+                self.b.take({"t": "user"})
+            elif switch:
                 folder = "/elsewhere"
 
         def key(keys):
@@ -758,6 +760,7 @@ class Feedback(unittest.TestCase):
             modified = False
 
         for initial, switch, order, runs in (("/writing", False, "save it", True), ("/writing", True, "save", True),
+                                             ("/writing", "interrupt", "save", True),
                                              ("Draft", False, "save it", False), ("/writing", False, "click Save", False)):
             self.setUp()
             folder = initial
@@ -871,6 +874,17 @@ class Feedback(unittest.TestCase):
             self.b.finish(self.talk, Intent())
         self.assertEqual(values, [(2, "lemon", False), (2, "Red fox", True), (2, "Lime", True)])
         self.assertEqual((len(receipt), self.h.reads, self.asks, self.h.pictures), (2, 6, [], 0))
+
+    def test_user_input_after_the_edit_stops_save_even_when_the_field_is_unchanged(self):
+        def write(value, *_):
+            self.h.value = value
+            self.b.take({"t": "user"})
+
+        self.h.type = write
+        self.talk.update("Set the Note field to peach and click Save", True)
+        with self.assertRaisesRegex(Trouble, "stopped before saving"):
+            self.b.finish(self.talk, Intent())
+        self.assertEqual((self.h.value, self.h.actions), ("peach", []))
 
     def test_local_edit_never_uses_a_failed_write_or_a_new_save_target(self):
         self.talk.update("Put the word test in the text box and save it", True)

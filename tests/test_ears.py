@@ -528,6 +528,15 @@ class EarsListenTests(unittest.TestCase):
         self.assertEqual(events[-1]["text"], "Note.")
         self.assertFalse(any(e.get("text") == "No." for e in events))
 
+    def test_quiet_onset_reaches_the_countdown_before_vad_declares_speech(self):
+        quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.002, np.float32)
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+        for offset in (6, 7):
+            frames = [(f, i * 0.032) for i, f in enumerate([quiet] * offset + [word] * 4)]
+            events = self._run_listen(frames, [(False, 0)] * len(frames), lambda _: "", everyone)
+            levels = [e["at"] for e in events if e["t"] == "level" and (e["v"] or e.get("onset"))]
+            self.assertEqual(levels[:1], [offset * 0.032])
+
     def test_quiet_speech_reaches_detector_without_changing_asr_or_voice_print(self):
         quiet, loud = (np.full(sound.FRAME, v, np.float32) for v in (0.002, 0.7))
         seen, heard, scored = [], [], []

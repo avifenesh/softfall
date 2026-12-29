@@ -28,6 +28,7 @@ from turn import EOT_MIN_SILENCE_MS, EOT_POLL_MS, Turn
 
 STEP = 0.2  # seconds of new speech between two readings, more when reading is slow
 MAX_SPEECH = 25
+MIN_PAUSE_RMS = 0.004
 ACTIVE_WINDOW = 6.0  # seconds of active audio decoded before sliding commit
 WINDOW_OVERLAP = 0.5  # seconds of overlap retained across sliding window commits
 MAX_DECODE_SAMPLES = int((ACTIVE_WINDOW + WINDOW_OVERLAP) * RATE)
@@ -659,6 +660,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
 
     emit("ready")
     level = VadLevel()
+    audible = False
     before, speech, heard, talking, text, name, step = np.zeros(0, np.float32), [], 0, False, "", None, STEP
     silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
     trailing, scored_until, unread_sound = 0, 0, False
@@ -669,10 +671,14 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         else:
             frame, frame_at = item, time.monotonic()
         rms = float(np.sqrt(np.mean(frame**2)))
-        if n % 2 == 0:
-            loud = 20 * np.log10(max(rms, 1e-5))
-            emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2))
         gain = level.gain(frame)
+        # A word can begin between meter updates or below the meter's range.
+        # Signal the first audible frame at the detector's minimum pause floor.
+        active = rms * gain >= MIN_PAUSE_RMS
+        if n % 2 == 0 or active and not audible:
+            loud = 20 * np.log10(max(rms, 1e-5))
+            emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2), onset=active and not audible)
+        audible = active
         vad.accept_waveform(frame * gain)
         rms *= gain  # pause detection must hear the same quiet syllables as the VAD
         if vad.is_speech_detected():
@@ -692,7 +698,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             unread_sound = unread_sound or rms > 0
             if rms >= 0.008:
                 peak_rms = max(peak_rms * 0.98, rms)
-            sil_floor = min(0.012, max(0.004, peak_rms * 0.15)) if peak_rms > 0 else 0.008
+            sil_floor = min(0.012, max(MIN_PAUSE_RMS, peak_rms * 0.15)) if peak_rms > 0 else 0.008
             if rms < sil_floor and len(speech) > 1:
                 silence_samples += len(frame)
             else:
@@ -741,7 +747,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                         extra["quiet"] = True  # a full reading interval, even without a turn score
                     emit("partial", at=frame_at, text=text, who="" if name == "?" else name, **extra)
 
-        before = np.concatenate([before, frame])[-int(0.35 * RATE) :]
+        before = np.concatenate([before, frame])[-int(settings.SPEECH_PRE_ROLL * RATE) :]
         while not vad.empty():
             vad.pop()
             speech_len = sum(len(s) for s in speech[1:])
