@@ -1735,6 +1735,9 @@ class Brain:
         safe = norm(self.conf["behavior"]["safe_word"])
         if safe:
             return bool(re.fullmatch(rf"(?:(?:yes|yeah) )?{re.escape(safe)}(?: please)?", norm(raw)))
+        return self.ordinary_reply(raw)
+
+    def ordinary_reply(self, raw):
         app = (self.hands.desk.get("focus") or {}).get("app", "") if self.close_target else ""
         return agrees(raw, self.wanted, self.close_target, app)
 
@@ -1882,7 +1885,8 @@ class Brain:
         safe = norm(self.conf["behavior"]["safe_word"])
         matches = self.asked and final and self.agreed(raw)
         yes = matches and who != "" and (typed or self.spoke > self.asked)
-        if self.asked and final and (matches or len(norm(raw).split()) < 2 or safe and agrees(raw, self.wanted, self.close_target)):
+        needs_word = self.asked and final and safe and not matches and self.ordinary_reply(raw)
+        if self.asked and final and (matches or len(norm(raw).split()) < 2 or needs_word):
             self.heard = ""
             if self.carry:
                 self.talk.update(self.carry, False)  # a request that waits for its end is no part of the answer
@@ -1895,9 +1899,12 @@ class Brain:
             elif self.holding:
                 hint = "I didn’t recognize this voice." if who == "" else "I didn’t catch that."
                 reply = "your safe word" if safe else f"“{self.wanted}”"
+                message = f"{hint} Say {reply} or “no”."
+                if needs_word and who != "":
+                    message = "I heard you. Say your safe word to confirm or “no” to cancel."
                 left = max(2.0, self.conf["behavior"]["ask_for"]) - (time.monotonic() - self.asked)
                 if left > 0:
-                    self.shell.send(t="say", text=f"{hint} Say {reply} or “no”.", ms=max(1, round(left * 1000)))
+                    self.shell.send(t="say", text=message, ms=max(1, round(left * 1000)))
             return
         talk, engaged = self.talk, self.engaged()
         if talk.who != who:

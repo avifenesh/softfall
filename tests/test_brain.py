@@ -63,6 +63,26 @@ class Hands(hands.Hands):
 
 
 class Words(unittest.TestCase):
+    def test_recognized_close_reply_explains_why_a_safe_word_is_still_needed(self):
+        said = []
+        self.b.shell.send = lambda **m: said.append(m["text"]) if m["t"] == "say" and m.get("text") else None
+        self.b.conf["behavior"]["safe_word"] = "blue harbor"
+        with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
+            self.say("Quit Editor.")
+            self.until(lambda: self.b.asked)
+            for reply in ("Yes.", "Quit Editor."):
+                before = len(said)
+                self.say(reply)
+                self.until(lambda: len(said) > before)
+                self.assertIn("safe word to confirm", said[-1])
+                self.assertNotIn("catch that", said[-1])
+                self.assertFalse(self.b.hands.did)
+            self.say("Blue harbor.")
+            self.until(lambda: bool(self.b.hands.did))
+        self.assertEqual(self.b.hands.did, [(1, ("Super_L", "q"))])
+        self.assertFalse(any("blue harbor" in x.lower() for x in said))
+        self.assertFalse(self.asked)
+
     def test_named_quit_requires_confirmation_for_the_matching_app(self):
         with mock.patch.multiple(intent, MAC=True, CMD="Super_L"):
             self.say("Quit Editor.")
