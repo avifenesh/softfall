@@ -297,7 +297,7 @@ def _install_voice_shims():
             except ImportError:
                 mod = types.ModuleType(name)
                 if name == "onnxruntime":
-                    mod.SessionOptions = lambda: types.SimpleNamespace(intra_op_num_threads=1)
+                    mod.SessionOptions = lambda: types.SimpleNamespace(intra_op_num_threads=1, add_session_config_entry=mock.Mock())
                     mod.InferenceSession = mock.MagicMock()
                 elif name == "onnx_asr":
                     mod.load_model = mock.MagicMock()
@@ -1040,6 +1040,19 @@ class IncrementalStreamingDecoderTests(unittest.TestCase):
 
 
 class PluggableBackendAndCoreMLTests(unittest.TestCase):
+    def test_linux_recognizer_lets_idle_workers_sleep_between_frames(self):
+        options = mock.Mock()
+        model = types.SimpleNamespace(recognize=lambda _: "ready")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ears.sys, "platform", "linux"), \
+             mock.patch.object(ears.turn_mod.onnxruntime, "SessionOptions", return_value=options), \
+             mock.patch.object(ears.onnx_asr, "load_model", return_value=model) as load:
+            backend = ears.load_asr(tmp, threads=6, backend="nemo-conformer-tdt", providers=["CPUExecutionProvider"])
+            self.addCleanup(backend.close)
+            self.assertIs(load.call_args.kwargs["sess_options"], options)
+            self.assertEqual(options.intra_op_num_threads, 6)
+            options.add_session_config_entry.assert_any_call("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry.assert_any_call("session.inter_op.allow_spinning", "0")
+
     def test_detect_backend_supports_nemo_moonshine_and_apple_speech(self):
         self.assertEqual(ears.detect_backend("/models/phonon-2", "auto"), "nemo-conformer-tdt")
         self.assertEqual(ears.detect_backend("/models/parakeet-tdt", "nemo-conformer-tdt"), "nemo-conformer-tdt")

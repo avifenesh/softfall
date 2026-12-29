@@ -54,6 +54,53 @@ class Choosing(unittest.TestCase):
 
 
 class Asking(unittest.TestCase):
+    def test_a_resettable_guard_only_needs_a_spare_at_rotation(self):
+        guard = decide.Decider(SimpleNamespace(conf=conf(), log=lambda *_, **__: None))
+        self.addCleanup(guard.close)
+        created = []
+
+        def start(*_):
+            model = SimpleNamespace(up=lambda: True, ask=lambda *_: ["pass"], forget=mock.Mock(), close=lambda: None)
+            created.append(model)
+            return model
+
+        with mock.patch.object(decide, "connect", start):
+            guard.connect()
+            for _ in range(11):
+                self.assertTrue(guard.ask("scroll", lambda: None))
+            self.assertIsNone(guard.pool._warm_thread)
+            self.assertEqual(created, [guard.model])
+            self.assertEqual(created[0].forget.call_count, 11)
+            self.assertTrue(guard.ask("scroll", lambda: None))
+            self.assertIs(guard.model, created[1])
+            self.assertEqual(len(created), 2)
+
+    def test_planner_only_prepares_a_replacement_while_answering(self):
+        planner = Planner(SimpleNamespace(alive=lambda: None), SimpleNamespace(conf=conf()))
+        self.addCleanup(planner.close)
+        created, ready = [], threading.Event()
+
+        def answer(*_):
+            self.assertTrue(ready.wait(2))
+            yield "done"
+
+        def start(*_):
+            model = SimpleNamespace(up=lambda: True, warm=lambda: None, ask=answer, close=lambda: None)
+            created.append(model)
+            if len(created) == 2:
+                ready.set()
+            return model
+
+        with mock.patch.object(models, "make", start):
+            planner.connect()
+            self.assertIsNone(planner.pool._warm_thread)
+            self.assertEqual(created, [planner.model])
+            self.assertEqual(list(planner.answer("scroll", None)), ["done"])
+            planner.connect()
+            self.assertIs(planner.model, created[1])
+            self.assertIsNone(planner.pool._warm_thread)
+            self.assertEqual(len(created), 2)
+
     def decider(self, answer):
         said = []
         out = decide.Decider(SimpleNamespace(conf=conf(), log=lambda *_, **__: None, say=said.append))

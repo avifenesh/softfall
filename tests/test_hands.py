@@ -861,6 +861,86 @@ class ClipboardPaste(unittest.TestCase):
 class LatencyAndCapabilities(unittest.TestCase):
     """Removed redundant sleeps, adaptive settles, and typing.secret capability detection."""
 
+    def test_linux_replacement_requires_the_original_field_selection(self):
+        linux = _import_linux_module()
+        win = {"id": 7, "app": "Editor", "title": "Example"}
+        field = {"role": "entry", "index": 2, "name": "City", "object_ref": ":1.123/field",
+                 "text": {"content": "Rome", "character_count": 4}, "states": ["focused", "editable"]}
+        for offsets, allowed in (((0, 4), True), ((0, 1), False), ((0, 0), False), ((4, 0), True)):
+            h = linux.Controls.__new__(linux.Controls)
+            h.desk, h.look_now = {"focus": win}, Look(win, 7, "now", [field], {"target": 2})
+            h.alive = h.stay = h.note = h.pause = h.glide = h.key = mock.Mock()
+            h.shell = SimpleNamespace(send=mock.Mock())
+            h.send = h.can_paste = mock.Mock(return_value=False)
+            h.ref = mock.Mock(side_effect=lambda _, __, op, *args, offsets=offsets: (1,) if op == "GetNSelections" else offsets)
+            h.deliver = mock.Mock()
+            if allowed:
+                h.write("Milan", h.look_now, field, True)
+                h.deliver.assert_called_once_with("type", text="Milan")
+            else:
+                with self.assertRaisesRegex(Trouble, "selection"):
+                    h.write("Milan", h.look_now, field, True)
+                h.deliver.assert_not_called()
+
+    def test_linux_scroll_to_edge_targets_one_scrollbar_without_pointer_input(self):
+        linux = _import_linux_module()
+        h = linux.Controls.__new__(linux.Controls)
+        h.alive, h.pause = mock.Mock(), mock.Mock()
+        h.shell = SimpleNamespace(send=mock.Mock(), ask=mock.Mock(return_value=True))
+        bar = {"role": "scroll bar", "index": 7, "object_ref": "vertical", "states": ["vertical", "sensitive", "showing"],
+               "value": {"minimum": -2.0, "maximum": 1083.5, "current": 51.0}}
+        win = {"id": 1, "x": 20, "y": 30, "w": 400, "h": 300}
+        h.look_now = Look(win, 1, "here", [bar])
+        h.desk = {"focus": win}
+        h.computer = SimpleNamespace(has_param=lambda *args: True, call=mock.Mock(return_value={"ok": True}))
+        h.scroll("to bottom")
+        h.computer.call.assert_called_once_with("set_value", window_id=1, snapshot_id="here", element_index=7, value="1083.5")
+        h.shell.ask.assert_not_called()
+        h.computer.call.side_effect = Refused("stale snapshot")
+        with self.assertRaises(Trouble):
+            h.scroll("to top")
+        h.shell.ask.assert_not_called()
+        h.look_now.nodes.append({**bar, "index": 8})
+        h.scroll("to top")
+        self.assertEqual(h.shell.ask.call_args.kwargs["t"], "scroll")
+        h.look_now.nodes.pop()
+        h.desk["focus"] = {"id": 22}
+        with self.assertRaises(Trouble):
+            h.scroll("to top")
+        self.assertEqual(h.computer.call.call_count, 2)
+
+    def test_linux_can_animate_during_semantic_click_and_focused_insert(self):
+        linux = _import_linux_module()
+        h = linux.Controls.__new__(linux.Controls)
+        h.pace = 1.0
+        h.alive = h.tick = h.note = mock.Mock()
+        h.shell = SimpleNamespace(send=mock.Mock())
+        h.pause, h.tap = mock.Mock(), mock.Mock()
+        h.place = lambda *_: {"x": 0, "y": 0, "w": 20, "h": 20}
+        h.computer = SimpleNamespace(call=mock.Mock(return_value={"ok": True}))
+        win = {"id": 6, "title": "Notes", "app": "Editor"}
+        h.front, h.desk = win, {"focus": win}
+        look = h.look_now = Look(win, 6, "current")
+        button = {"index": 1, "role": "button", "actions": ["press"]}
+        h.click(button, look)
+        h.send = lambda *a, **k: False
+        h.insert = mock.Mock(return_value=True)
+        h.type("yes", look, {"role": "entry", "states": ["focused", "editable"], "index": 2})
+        self.assertEqual(h.shell.send.call_count, 2)
+        self.assertFalse(any(c.args[0] for c in h.pause.call_args_list))
+        h.computer.call.assert_called_once()
+        h.insert.assert_called_once()
+        h.tap.assert_not_called()
+        for pace, target, side in ((2.5, button, "left"), (1, button, "right"), (1, {"role": "button"}, "left")):
+            h.pace = pace
+            h.click(target, look, side)
+            self.assertGreater(h.pause.call_args.args[0], 0)
+        h.pace = 1
+        h.shell.send = lambda **_: h.desk.update(focus={"id": 9})
+        with self.assertRaisesRegex(Trouble, "window changed"):
+            h.click(button, look)
+        self.assertEqual(h.computer.call.call_count, 2)
+
     def test_refused_linux_input_cannot_fall_through_to_a_second_input(self):
         linux = _import_linux_module()
         h = linux.Controls.__new__(linux.Controls)

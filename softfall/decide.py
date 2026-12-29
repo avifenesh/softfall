@@ -71,6 +71,7 @@ class SpeechCheck:
 
 class Decider:
     LONGEST = 5.0  # seconds while a person waits. After that the planner is asked, so a slow answer never blocks them
+    ROTATE_AFTER = 12
 
     def __init__(self, brain):
         self.brain = brain
@@ -98,7 +99,7 @@ class Decider:
             self.connect()
 
     def connect(self):
-        """Have a fresh model ready before it is needed, backed by a 1-deep standby pool."""
+        """An agent that can reset its session needs no second process at startup."""
         if getattr(self.brain, "_shut_down", False) is True:
             self.close()
             return
@@ -123,6 +124,8 @@ class Decider:
             self.pool, self._pool_pick = pool, pick
         try:
             self.model = pool.acquire()
+            if not callable(getattr(self.model, "forget", None)):
+                pool.prepare_next()
         except Trouble as err:
             # The same program as the planner's. When that is needed, it says itself what is wrong.
             self.failed(err) if self.brain.conf["decider"]["use"] != "same" else self.brain.log("undecided", error=str(err))
@@ -147,6 +150,8 @@ class Decider:
                 raise Trouble("It took too long.")
 
         try:
+            if self.pool and self.asked + 1 == self.ROTATE_AFTER:
+                self.pool.prepare_next()
             answer = " ".join(self.model.ask(question(self.model, text), still, picture))
         except Stopped:
             if getattr(self.brain, "_shut_down", False) is not True:
@@ -168,7 +173,7 @@ class Decider:
         # Reuse the transport, never the last decision or its screen. Agents
         # without a reset operation have a clean standby in the pool.
         forget = getattr(self.model, "forget", None)
-        if forget and self.asked < 12:
+        if callable(forget) and self.asked < self.ROTATE_AFTER:
             forget()
         else:
             self.connect()

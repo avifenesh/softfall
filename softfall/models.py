@@ -1513,6 +1513,7 @@ class ModelPool:
 
     def __init__(self, factory, prewarm=True):
         self._factory = factory
+        self._prewarm = prewarm
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._standby = None
@@ -1524,7 +1525,7 @@ class ModelPool:
         with _live_pools_lock:
             _live_pools.add(self)
         if prewarm:
-            self._schedule_warm()
+            self.prepare_next()
 
     @staticmethod
     def _prepare(model):
@@ -1575,7 +1576,8 @@ class ModelPool:
             raise
         return model
 
-    def _schedule_warm(self):
+    def prepare_next(self):
+        """Warm a replacement once we know this session will be used."""
         with self._lock:
             if self._closed or self._warming or self._standby is not None:
                 return
@@ -1607,7 +1609,7 @@ class ModelPool:
             self._safe_close(extra)
 
     def acquire(self):
-        """Return a ready pre-warmed instance immediately and schedule replacement warming in background."""
+        """Use the standby if available. Demand-driven pools refill on prepare_next()."""
         stale = None
         with self._lock:
             if self._closed:
@@ -1633,7 +1635,8 @@ class ModelPool:
                 if self._closed:
                     self._safe_close(model)
                     raise Trouble("Model pool is closed.")
-        self._schedule_warm()
+        if self._prewarm:
+            self.prepare_next()
         return model
 
     def discard(self, model):

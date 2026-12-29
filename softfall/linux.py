@@ -110,12 +110,61 @@ class Controls(hands.Hands):
             return None
         return {"x": win["x"] + x, "y": win["y"] + y, "w": w, "h": h}
 
+    @staticmethod
+    def action(node):
+        return next((a for a in node.get("actions") or [] if a.lower() in ("click", "press", "activate", "jump", "toggle", "select", "open")), None)
+
+    def approach(self, node, look, button, times):
+        # AT-SPI targets the control itself. Let the app handle activation
+        # while the cursor animates. Keep the lead-in for physical clicks.
+        if (self.pace <= 1 and button == "left" and times == 1
+                and node.get("role") not in hands.EDITABLE and self.action(node)):
+            return self.glide(node, look, wait=0, tap=True)
+        return super().approach(node, look, button, times)
+
     def press(self, node, look):
-        good = next((a for a in node.get("actions") or [] if a.lower() in ("click", "press", "activate", "jump", "toggle", "select", "open")), None)
+        good = self.action(node)
         if good is None:
             return False
         reply = self.computer.call("perform_action", action=good, element_index=node["index"], snapshot_id=look.snapshot, window_id=look.wid)
         return hands.accepted(reply)
+
+    def wait_for_notice(self, node, before):
+        """Wait for the target app to change a label. Only a fresh tree can confirm the save."""
+        sender = ((node or {}).get("object_ref") or "").partition("/")[0]
+        if not re.fullmatch(r":\d+\.\d+", sender):
+            return False
+        db, context = self.a11y, GLib.MainContext.new()
+        registry = A11Y + "Registry"
+        event = "object:property-change:accessible-name"
+        changed = False
+
+        def notified(*_):
+            nonlocal changed
+            changed = True
+
+        context.push_thread_default()
+        try:
+            sub = db.signal_subscribe(sender, A11Y + "Event.Object", "PropertyChange", None, "accessible-name",
+                                      Gio.DBusSignalFlags.NONE, notified)
+        finally:
+            context.pop_thread_default()
+        try:
+            db.call_sync(registry, "/org/a11y/atspi/registry", registry, "RegisterEvent",
+                         GLib.Variant("(sass)", (event, [], sender)), None, 0, 700, None)
+            deadline = time.monotonic() + hands.COMES
+            while not changed and not self.look_now.replaced and self.desk["focus"] == before.win and time.monotonic() < deadline:
+                context.iteration(False)
+                if not changed:
+                    self.pause(0.016)
+            return True
+        except GLib.Error:
+            return False
+        finally:
+            db.signal_unsubscribe(sub)
+            with contextlib.suppress(GLib.Error):
+                db.call_sync(registry, "/org/a11y/atspi/registry", registry, "DeregisterEvent",
+                             GLib.Variant("(ss)", (event, sender)), None, 0, 700, None)
 
     def grab(self, node):
         try:
@@ -291,6 +340,42 @@ class Controls(hands.Hands):
         if grabbed:
             self.pause(0.04)
 
+    def character_count(self, node):
+        """Chrome can omit the text object entirely for an empty input."""
+        match = re.fullmatch(r"(:\d+\.\d+)(/.*)", node.get("object_ref") or "")
+        if match:
+            with contextlib.suppress(GLib.Error):
+                return self.a11y.call_sync(
+                    *match.groups(), "org.freedesktop.DBus.Properties", "Get",
+                    GLib.Variant("(ss)", (A11Y + "Text", "CharacterCount")), None, 0, 700, None,
+                ).unpack()[0]
+
+    def select_replacement(self, node, look):
+        if not node or not node.get("object_ref") or node.get("role") not in hands.EDITABLE:
+            return super().select_replacement(node, look)
+        text = node.get("text") or {}
+        count = text.get("character_count")
+        if type(count) is not int:
+            count = self.character_count(node)
+        if count is None:
+            return super().select_replacement(node, look)
+        self.check_target(look)
+        if count == 0:
+            return
+        self.key((hands.CMD, "a"))
+        for retry in (False, True):
+            if retry:
+                self.pause(0.05)
+            self.check_target(look)
+            try:
+                if self.ref(node, "Text", "GetNSelections")[0] == 1:
+                    span = self.ref(node, "Text", "GetSelection", GLib.Variant("(i)", (0,)))
+                    if sorted(span) == [0, count]:
+                        return
+            except (GLib.Error, AttributeError, KeyError):
+                break
+        raise Trouble("I couldn’t verify the selection. I didn’t replace the text.")
+
     def selected(self, node):
         """Is some of its text selected right now?"""
         try:
@@ -307,6 +392,24 @@ class Controls(hands.Hands):
         if look.wid is not None and callable(has_param) and has_param("type_text", "require_focused_window_id"):
             args["require_focused_window_id"] = look.wid
         return hands.accepted(self.computer.call("type_text", text=text, paste_fallback=False, **args))
+
+    def scroll(self, way, amount=0.5, over=None, look=None):
+        # A numerical endpoint needs no wheel gesture or pointer round trip.
+        # Keep gestures for relative distances, which may use different units.
+        view = look or self.look_now
+        if (over is None and way in ("to top", "to bottom") and self.pace <= 1
+                and view.win and view.snapshot and not view.stale and not view.replaced
+                and (bar := hands.vertical_bar(view)) and "sensitive" in bar["states"]
+                and self.computer.has_param("set_value", "snapshot_id")):
+            self.alive()
+            self.check_target(view)
+            target = bar["value"]["minimum" if way == "to top" else "maximum"]
+            if target == bar["value"]["current"]:
+                return
+            if hands.accepted(self.computer.call("set_value", window_id=view.wid, snapshot_id=view.snapshot,
+                                                element_index=bar["index"], value=str(target))):
+                return
+        super().scroll(way, amount, over, look)
 
     def url(self, address):
         if not Gio.AppInfo.launch_default_for_uri(hands.web(address), None):
@@ -471,7 +574,7 @@ class Hands(Controls):
         return True
 
     def click(self, node, look, button="left", times=1):
-        self.glide(node, look, tap=True)
+        self.approach(node, look, button, times)
         self.alive()
         plain = button == "left" and times == 1
         if plain and node.get("role") in hands.EDITABLE:

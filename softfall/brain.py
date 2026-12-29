@@ -26,7 +26,7 @@ import models
 import settings
 import speech
 import undo
-from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, TypingInterrupted, Unsure, another, kin, label, stays
+from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, TypingInterrupted, Unsure, another, kin, label, rematch, stays
 from intent import (
     BROWSER,
     CHAT,
@@ -59,7 +59,10 @@ from intent import (
     selects_nothing,
 )
 from models import Trouble
-from planner import Observation, Planner, Talk, already_set, assess, describe, is_window_chrome, keys_from, page_status, same as same_node, saving
+from planner import (
+    EditorDocument, Observation, Planner, Talk, already_set, assess, button_list, describe, editor_document, field_text,
+    form_request, is_window_chrome, keys_from, literal_edit, page_field, page_status, same as same_node, saving, single_editor,
+)
 
 try:
     import lexicon
@@ -652,7 +655,10 @@ class Brain:
                 job()
                 # An answer in words, or why it gave up, needs no tick.
                 if self.steps and self.steps[-1] is not before and not self.told and self.jobs.empty() and turn == self.turn and not self.heard:
-                    self.shell.send(t="tick")
+                    if talk.outcome and talk.outcome.status == "submitted":
+                        self.note("Input sent. I couldn’t verify the result.")
+                    elif not talk.outcome or talk.outcome.status == "ok":
+                        self.shell.send(t="tick")
             except Stopped:
                 log("stopped")
             except Trouble as err:
@@ -855,7 +861,7 @@ class Brain:
             talk.outcome = Observation(look, "ok", "already in the requested state")
             self.note(f"{what} is already set that way.")
             return talk.outcome
-        if talk.unchecked_edit and kind in ("click", "key") and (
+        if (talk.unchecked_edit or talk.pending_edit) and kind in ("click", "key") and (
                 need or saving(kind, what) or kind == "key" and is_activate_key(what.split("+"))):
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
             return talk.outcome
@@ -901,6 +907,10 @@ class Brain:
         self.hands.bound_window = look.win if kind == "type" and talk.destination and not from_undo else None
         check_result = not from_undo and kind in ("click", "menu", "key", "type", "scroll", "drag", "url")
         try:
+            # Never infer an empty original from missing content. Ask for the
+            # length of just the selected control, leaving the shared view intact.
+            if kind == "type" and (node := meta.get("node")) and node.get("text") is None and self.field_value(look, node) == "":
+                meta = {**meta, "node": {**node, "text": {"character_count": 0}}, "previous_text": ""}
             if guarded:
                 talk.dispatched.add(guarded)
             opened = step()
@@ -952,6 +962,8 @@ class Brain:
             if result.status == "ok" and (kind == "url" or meta.get("opened")):
                 talk.destination = result.look.win, what if kind == "url" else None
             if kind == "type":
+                if result.status == "ok":
+                    talk.pending_edit = False
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.
                 if result.status != "ok" and (meta.get("node") is not None or meta.get("planned")):
@@ -1013,7 +1025,12 @@ class Brain:
                 # Wait for the title change instead of scanning that page again.
                 self.hands.wait_for_focus(lambda win: (win.get("id"), win.get("title")) != (before.win.get("id"), before.win.get("title")))
             elif retry:
-                self.hands.pause(0.12)
+                wait = getattr(self.hands, "wait_for_notice", None)
+                waiting = self.hands.look_now
+                if not (kind == "click" and saving(kind, what) and wait and wait(meta.get("node"), before)):
+                    self.hands.pause(0.12)
+                if self.touched > before.at or waiting.replaced:
+                    return Observation(waiting, "unverified", "The window changed while I was checking. I stopped there.")
             elif not inline and kind in ("click", "menu", "scroll"):
                 self.hands.pause(0.06)
             if kind == "url" and not BROWSER.search((self.hands.desk["focus"] or {}).get("app") or ""):
@@ -1396,11 +1413,13 @@ class Brain:
         look = look or self.hands.look_now
         target = look.typing.get("target")
         editable = ""
+        has_editor = False
         if target is not None and not look.stale and not look.typing.get("secret"):
             node = next((n for n in look.nodes if n.get("index") == target and n.get("role") in EDITABLE), None)
             if node and "editable" in node.get("states", ()) and not SECRET.search(node.get("name") or ""):
+                has_editor = True
                 editable = node.get("name") or ""
-        return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "")
+        return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "", has_editor)
 
     def think(self, talk, left):
         self.shell.send(t="state", state="thinking")
@@ -1418,6 +1437,102 @@ class Brain:
             self.events.put({"t": "broke", "talk": talk, "turn": turn})
             raise
 
+    def field_value(self, look, node):
+        if node and node.get("text") is None and (measure := getattr(self.hands, "character_count", None)):
+            empty = {**node, "text": {"character_count": 0}}
+            if field_text(look, empty) == "" and type(count := measure(node)) is int and count == 0:
+                return ""
+        return field_text(look, node)
+
+    def edit_field(self, look, node, value, replace):
+        result = self.act("type", lambda: self.hands.type(value, look, node, replace), value,
+                          meta={"node": node, "replace": replace, "previous_text": field_text(look, node) if replace else None})
+        if not result or result.status != "ok":
+            raise Trouble(result.detail if result else "I couldn’t check the text.")
+
+    def form(self, talk, look, kind, fields):
+        """Resolve the full form first. Rematch each field after earlier inputs can change the page."""
+        first = fields[0][0]
+        if kind == "focus":
+            result = self.act("click", lambda: self.hands.click(first, look), first["name"],
+                              at=lambda: self.hands.place(first, look), meta={"node": first})
+            if result and result.problem:
+                raise Trouble(result.detail)
+            return True
+        originals = [self.field_value(look, n) for n, _ in fields]
+        if None in originals:
+            return False
+        if kind == "read":
+            if len(originals[0]) > 220 or SECRET.search(originals[0]):
+                return False
+            self.say(originals[0] or "The field is empty.")
+            self.engage()
+            return True
+        bar = next((n for n in look.nodes if n.get("index") == look.typing["address_bar"]), None)
+        address = field_text(look, bar)
+        if not address or "focused" in bar.get("states", ()):
+            return False
+        for (node, value), old in zip(fields, originals):
+            current = self.see(talk)
+            field = page_field(current, norm(node["name"]))
+            if (not field or not current.win or current.win.get("id") != look.win.get("id")
+                    or rematch(node, current) is not field or field_text(current, rematch(bar, current)) != address
+                    or self.field_value(current, field) != old):
+                raise Trouble("The page or field changed. I stopped there.")
+            if old != value:
+                self.edit_field(current, field, value, bool(old))
+        return True
+
+    def local(self, talk, text):
+        """Resolve a complete request against the current window without a planning turn."""
+        if not talk.final or not talk.own or talk.did or talk.outcome or talk.pending_edit or talk.unchecked_edit:
+            return False
+        h = self.hands
+        look = self.see(talk)
+        answer = button_list(text, look)
+        certain = talk.direct or not talk.doubt
+        form = form_request(text, look) if certain else None
+        edit = literal_edit(text, look, h.desk) if not answer and certain and not form else None
+        select = (norm(text) in ("select all", "select all text", "select all the text")
+                  and certain and single_editor(look)
+                  and not any("select all" in norm(n.get("name") or "") for n in look.nodes if n.get("role") in CLICKABLE))
+        if not answer and not edit and not select and not form:
+            return False
+        if not self.planner.needed(text, True, False, talk, []):
+            self.held(text)
+            return True
+        self.alive()
+        if not self.fresh.is_set() or h.look_now is not look or look.replaced or look.stale:
+            raise Trouble("The window changed. I left it alone.")
+        stays(look.win, h.desk)
+        if answer:
+            self.say(answer)
+            self.engage()
+            return True
+        if select:
+            self.perform(intent.Act("key", keys=(intent.CMD, "a")), look)
+            return True
+        if form:
+            return self.form(talk, look, *form)
+        node, value, replace, save = edit
+        self.edit_field(look, node, value, replace)
+        if save:
+            current = self.see(talk)
+            if isinstance(save, EditorDocument):
+                updated = editor_document(current)
+                if not updated or updated.identity != save.identity or updated.value != value:
+                    raise Trouble("The document changed. I stopped before saving.")
+                if updated.modified:
+                    self.perform(intent.Act("key", keys=(intent.CMD, "s")), current)
+                elif save.modified or value != save.value:
+                    raise Trouble("The editor didn’t mark the change. I couldn’t confirm a save.")
+                return True
+            if (current.win != look.win or rematch(save, current) is not current.find("Save")
+                    or field_text(current, rematch(node, current)) != value):
+                raise Trouble("The field or Save button changed. I stopped before saving.")
+            self.perform(intent.Act("click", save["name"]), current)
+        return True
+
     def finish(self, talk, intent):
         """The utterance is over: do what is left of it, then give the planner the rest."""
         self.typed = False
@@ -1433,7 +1548,12 @@ class Brain:
                 self.say("There is nothing recent to undo.")
                 return
         for _ in range(20):
-            acts, rest = intent.feed(text, True, self.world(self.see(talk)))
+            # Opening an installed app waits for a matching foreground event.
+            # Only a following clause needs the new window's controls.
+            world = World(self.hands.apps)
+            if not intent.launches(text, world):
+                world = self.world(self.see(talk))
+            acts, rest = intent.feed(text, True, world)
             for a in acts:
                 if a.kind in ("stop", "close"):
                     return
@@ -1450,6 +1570,8 @@ class Brain:
                     return
                 self.perform(a)
             if rest:
+                if not intent.done and self.local(talk, rest):
+                    return
                 head = HEAD.match(rest)
                 if head and not head[2].strip(" .,") or norm(rest) in ("open the", "click the", "go to the", "click on the"):
                     self.carry, self.whose, self.keep, self.short = rest.rstrip(" .,"), talk.who, time.monotonic() + 12, False
@@ -1468,7 +1590,7 @@ class Brain:
                             return
                 self.think(talk, lambda _, rest=rest: rest)
                 return
-            if not acts:
+            if not acts or not intent.left(text):
                 return
 
     def request(self, to, text):
@@ -1498,6 +1620,8 @@ class Brain:
                         end = result.detail
                     elif talk.unchecked_edit:
                         end = "Text sent. I couldn’t verify the field."
+                    elif talk.pending_edit:
+                        end = "I didn’t enter the text."
                     elif result and result.status == "submitted":
                         end = "Input sent. I couldn’t verify the result."
                     elif result and result.status == "changed":
@@ -1776,12 +1900,14 @@ class Brain:
             self.events.put(json.loads(line))
         self.events.put({"t": "bye"})
 
-    def whole(self, text):
+    def whole(self, text, *, ends_edit=False):
         """Is this all there is to a plain order, with nothing left for the planner?"""
         if undo.is_undo_intent(text) and self.undo.can_undo():
-            return True
+            return not ends_edit
         intent = Intent()
         acts, rest = intent.feed(text, True, self.world() if self.fresh.is_set() else World(self.hands.apps))
+        if ends_edit and not (len(acts) == 2 and acts[0].kind == "type" and acts[1].kind in ("click", "key", "scroll")):
+            return False
         return bool(acts) and not rest and not intent.left(text)
 
     def settle(self, wait, rest=None):
@@ -1824,9 +1950,20 @@ class Brain:
         short, mine = not hangs and not writes, max(self.talk.sure, gate.for_me(text, self.conf["voice"]["attention"], self.engaged()))
         if short and (self.conf["voice"]["write_pause"] <= 0 or not mine or self.whole(text)):
             return False
+        # A complete follow-up action closes the text. The input can already run
+        # at this point. Keeping it as dictation absorbs the next independent order.
+        if (writes and not hangs and mine and fast_final and pause_ms is not None and pause_ms >= 280
+                and over is not None and over >= 0.85 and self.whole(text, ends_edit=True)):
+            return False
         base_wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
         # Dual-mode EoT: short imperatives with high turn-end confidence fire in <300ms without cutting off dictation.
-        if short and mine and pause_ms is not None and over is not None and over >= 0.85 and (fast_final or len(text.split()) <= 5):
+        complete = short and mine and pause_ms is not None and over is not None and over >= 0.85
+        # A concrete edit ending in Save has a definite boundary, even when
+        # the last syllable is too level for a fast prosodic endpoint.
+        if complete and not fast_final and len(text.split()) > 5:
+            edit = self.fresh.is_set() and literal_edit(text, self.hands.look_now, self.hands.desk)
+            complete = bool(edit and edit[-1])
+        if complete:
             already = max(0.0, float(pause_ms) / 1000.0)
             # The turn detector already waited in silence. Longer imperatives still get the full
             # ordinary pause, counted from the end of speech. Dictation keeps its separate grace.
@@ -1937,6 +2074,7 @@ class Brain:
                     self.shell.send(t="say", text=message, ms=max(1, round(left * 1000)))
             return
         talk, engaged = self.talk, self.engaged()
+        prior = talk.text if talk.who == who else ""
         if talk.who != who:
             talk.early_check = None
         talk.typed, talk.who = typed, who
@@ -2005,7 +2143,11 @@ class Brain:
             and (talk.direct or gate.certain(text, self.conf["voice"]["attention"]))
             and _speculative_safe_prefix(text, self.world())
         )
-        if not acts and not dictation_gsr and sure == 2 and not talk.broke and can_early and self.conf["behavior"]["start_early"] and self.fresh.is_set() and now.beyond(text, self.world()):
+        # When the recognizer is rewriting earlier words, another partial
+        # can change the entire request. Let the new prefix settle first.
+        if (not acts and not dictation_gsr and sure == 2 and not talk.broke and can_early
+                and self.conf["behavior"]["start_early"] and self.fresh.is_set()
+                and (not prior or ended or norm(text).startswith(norm(prior))) and now.beyond(text, self.world())):
             talk.planned = True
             talk.speculative = bool(self.reader)
             talk.doubt = not talk.direct and not gate.certain(text, self.conf["voice"]["attention"])

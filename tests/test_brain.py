@@ -119,6 +119,27 @@ class Words(unittest.TestCase):
             self.b.take({"t": "final", "text": phrase, "who": None, "over": 0.98, "pause_ms": 700, "prosody": {"fast_final": fast}})
             self.assertAlmostEqual(self.b.settle.call_args.args[0], expected, places=4, msg=phrase)
 
+    def test_complete_edit_and_action_does_not_hold_the_next_turn_as_dictation(self):
+        b = self.b
+        b.conf["voice"]["write_pause"] = 1.5
+        b.settle = mock.Mock()
+        b.hands.look_now = Look(EDITOR, 1, "s", [{"index": 1, "name": "Save", "role": "button", "states": ["showing", "sensitive"]}])
+        b.fresh.set()
+        phrase = "Type hello world and click save."
+        for words, over, silence, expected in (
+            (phrase, 0.98, 704, False),
+            ("Type hello world and press enter.", 0.98, 720, False),
+            ("Type a line and press enter.", 0.98, 720, True),
+            (phrase, 0.4, 704, True),
+            (phrase, 0.98, None, True),
+            ("Type hello world and click", 0.98, 704, True),
+            ("Type hello and click Save then open the", 0.98, 704, True),
+            ("Type hello world and goodbye.", 0.98, 704, True),
+            ('Type "I said hello and click save."', 0.98, 704, True),
+        ):
+            with self.subTest(words=words, over=over, silence=silence):
+                self.assertEqual(b.unfinished(words, False, over, None, pause_ms=silence, fast_final=True), expected)
+
     def test_unclear_answer_keeps_the_question_and_explains_how_to_answer(self):
         sent = []
         self.b.shell.send = lambda **m: sent.append(m)
@@ -766,6 +787,21 @@ class Words(unittest.TestCase):
             self.until(lambda: "state" in sent)
             self.assertEqual("tick" in sent, not told)
 
+    def test_input_with_no_visible_effect_does_not_sound_like_success(self):
+        sent = []
+        self.b.shell.send = lambda **m: sent.append(m)
+        self.b.conf["orb"] = {**self.b.conf["orb"], "captions": True}
+        talk = brain.Talk()
+
+        def job():
+            self.b.steps.append((0.0, "Pressing Enter", ""))
+            talk.outcome = brain.Observation(self.b.hands.look_now, "submitted", "no visible change")
+
+        self.b.do(job, talk)
+        self.until(lambda: any(e["t"] == "state" for e in sent))
+        self.assertFalse(any(e["t"] == "tick" for e in sent))
+        self.assertTrue(any("couldn’t verify" in e.get("text", "") for e in sent))
+
     def test_the_light_goes_when_what_waited_is_dropped(self):
         sent = []
         self.b.shell.send = lambda **m: sent.append(m)
@@ -797,7 +833,10 @@ class Words(unittest.TestCase):
                 self.until(lambda: self.asked and not self.b.busy and self.b.jobs.empty())
                 self.assertEqual(len(self.b.hands.did), sent)
                 self.assertEqual(f"{'Cmd' if on_mac else 'Ctrl'}+A doesn’t select all in {app}." in said, not sent, said)
-                self.assertEqual("tick" in said, sent)
+                # This fixture never exposes a field or selection. Dispatch
+                # can be observed here, successful selection cannot.
+                self.assertNotIn("tick", said)
+                self.assertEqual("Input sent. I couldn’t verify the result." in said, sent)
 
     def test_thats_all_does_not_throw_a_request_away(self):
         closed = []

@@ -16,7 +16,6 @@ from pathlib import Path
 
 import numpy as np
 import onnx_asr
-import onnxruntime
 import sherpa_onnx as sherpa
 
 import settings
@@ -372,12 +371,7 @@ class OnnxAsrBackend(AsrBackend):
         return model, small
 
     def _load_one(self, model_dir, small, prov):
-        options = onnxruntime.SessionOptions()
-        options.intra_op_num_threads = self.threads
-        try:
-            options.log_severity_level = 3
-        except AttributeError:
-            pass
+        options = turn_mod.session_options(self.threads)
         if self.name == "moonshine-v2":
             # onnx-asr resolves custom/local config.json when model=None or explicit model name.
             try:

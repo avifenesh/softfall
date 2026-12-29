@@ -21,6 +21,7 @@ const GLOW = 18;  // how far the light around a window reaches
 const FIELD = 128, TRAVEL = 200;  // the pictures of the orb and of the cursor, with room for light and trail
 const RESTING = ['listening', 'watching', 'muted'];
 const WORKING = ['thinking', 'acting', 'hold', 'paused'];
+const STOPPABLE = ['thinking', 'acting', 'hold'];
 const BREATH_MS = 66;  // between two pictures of an orb at rest
 const ICE = [0.56, 0.85, 1.0];
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot_stage_to_content');
@@ -763,7 +764,7 @@ export default class Softfall extends Extension {
             this._shine(null);
             this._drawPlan([]);
         }
-        this._grabEscape(state === 'acting' || state === 'hold' || state === 'thinking');
+        this._grabEscape(STOPPABLE.includes(state));
     }
 
     // maybe: words that may still change, shown faintly.
@@ -1077,13 +1078,22 @@ export default class Softfall extends Extension {
     }
 
     _key(names) {
+        const syms = names.map(n => Clutter[`KEY_${n}`]);
+        if (!syms.length || syms.some(k => k === undefined))
+            return false;
         this._ownInput = now();
-        const syms = names.map(n => Clutter[`KEY_${n}`]).filter(k => k !== undefined);
+        // A requested Escape belongs to the app. Give Mutter a frame to
+        // deliver it before restoring the user's shortcut to stop Softfall.
+        if (this._escape && syms.length === 1 && syms[0] === Clutter.KEY_Escape) {
+            this._grabEscape(false);
+            this._later(16, () => this._grabEscape(STOPPABLE.includes(this._drop.state)));
+        }
         const t = GLib.get_monotonic_time();
         for (const k of syms)
             this._keys.notify_keyval(t, k, Clutter.KeyState.PRESSED);
         for (const k of syms.reverse())
             this._keys.notify_keyval(t, k, Clutter.KeyState.RELEASED);
+        return true;
     }
 
     _type(id, text) {
@@ -1300,7 +1310,7 @@ export default class Softfall extends Extension {
             return;
         case 'stop': this._cancelActions(); break;
         case 'orb': this._place(m.position); break;
-        case 'key': this._key(m.keys); break;
+        case 'key': ok = this._key(m.keys); break;
         case 'type': this._type(m.id, m.text); return;
         case 'click': this._click(m.x, m.y, m.times ?? 1, m.button); break;
         case 'drag': this._drag(m.x, m.y, m.x2, m.y2); break;

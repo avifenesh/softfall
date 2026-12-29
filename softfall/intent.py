@@ -813,6 +813,7 @@ class World:
     controls: list = field(default_factory=list)  # names in the focused window
     editable: str = ""  # label of the current text field, never its contents
     app: str = ""
+    has_editor: bool = False  # some toolkits expose an editable target without a label
 
 
 def core(text):
@@ -949,6 +950,14 @@ class Intent:
         self.stuck = False
         self.held = False  # dictation was heard, and waits for what follows it
 
+    def launches(self, text, world):
+        """A known app can be opened before reading any controls."""
+        if self.done or self.stuck or not world.apps:
+            return False
+        clauses = split(text)
+        first = self.match(clauses[0], True, world) if clauses else None
+        return first is not None and first.kind == "open"
+
     def feed(self, text, final, world, rests=False):
         """Return (actions, rest). rest is for the planner, and only when final. rests: the voice sounds as if this was all."""
         whole = norm(text)
@@ -1022,7 +1031,9 @@ class Intent:
             return False
         # A partial form command can still change both the destination and what to do
         # with the edit. Let the final words select the field before sending the view.
-        if world.editable and re.search(r"\b(?:put|type|write|insert|enter|fill|replace)\b.*\b(?:in|into|as|on)\b", norm(left)):
+        if (world.editable or world.has_editor) and re.search(
+                r"\b(?:put|type|write|insert|enter|fill|replace)\b.*\b(?:in|into|as|on)\b"
+                r"|\breplace\b.*\bwith\b|\bset\b.*\bto\b", norm(left)):
             return False
         return act is None and len(left.split()) >= 7
 

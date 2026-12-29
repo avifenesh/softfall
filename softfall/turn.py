@@ -23,6 +23,22 @@ IMPERATIVE_MAX_VOICED_MS = 2500
 IMPERATIVE_OVER_THRESHOLD = 0.72
 
 
+def session_options(threads):
+    """The recognizer and turn detector run different graphs in sequence."""
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = threads
+    if sys.platform.startswith("linux"):
+        # Each graph has its own pool. Idle workers otherwise compete with
+        # the next graph and the desktop, even between short audio frames.
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    try:
+        options.log_severity_level = 3
+    except AttributeError:
+        pass
+    return options
+
+
 def preferred_providers():
     """Prefer CoreML (Neural Engine) on macOS arm64 when available, with CPU fallback."""
     force = os.getenv("SOFTFALL_ORT_PROVIDER", "").strip().lower()
@@ -114,12 +130,7 @@ class Turn:
                 candidates.append(["CPUExecutionProvider"])
             for cand in candidates:
                 try:
-                    options = onnxruntime.SessionOptions()
-                    options.intra_op_num_threads = 2
-                    try:
-                        options.log_severity_level = 3
-                    except AttributeError:
-                        pass
+                    options = session_options(2)
                     self.model = onnxruntime.InferenceSession(str(MODEL), options, providers=cand)
                     warm = self.done(np.zeros(RATE, np.float32))
                     if warm is None or not math.isfinite(warm) or not (0.0 <= warm <= 1.0):

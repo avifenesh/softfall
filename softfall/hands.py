@@ -6,6 +6,7 @@ What differs between the desktops is in linux.py, gnome.py and mac.py.
 import base64
 import contextlib
 import io
+import math
 import re
 import threading
 import time
@@ -89,6 +90,19 @@ def rematch(node, look):
     matches = [n for n in look.nodes if n.get("role") == node.get("role")
                and n.get("name") == node.get("name") and same(node, n, False)]
     return matches[0] if len(matches) == 1 else None
+
+
+def vertical_bar(look):
+    """A unique vertical scroll position with a usable range, if the app exposes one."""
+    bars = [n for n in look.nodes if n.get("role") == "scroll bar" and "vertical" in (n.get("states") or ())]
+    if len(bars) != 1:
+        return None
+    bar = bars[0]
+    value = bar.get("value") or {}
+    low, high, current = (value.get(k) for k in ("minimum", "maximum", "current"))
+    if (all(type(x) in (int, float) and math.isfinite(x) for x in (low, high, current))
+            and low < high and low <= current <= high):
+        return bar
 
 
 def accepted(reply):
@@ -337,6 +351,7 @@ class Hands:
     clipboard_enabled = None  # override for tests; subclasses auto-detect when None
     observing = None  # the action in progress, when its reply can include an updated window
     after = None
+    pace = 1.0  # how long moves take
 
     def __init__(self, shell, alive):
         self.shell, self.alive = shell, alive  # alive() raises Stopped once the task is cancelled
@@ -345,7 +360,6 @@ class Hands:
         self.changed = threading.Condition()
         self.look_now = Look(None)
         self.apps = self.installed()
-        self.pace = 1.0  # how long moves take
         self.tick = lambda: None  # called while it waits, so what comes next can be shown
         self.words = False  # read a web page's text as well, for a planner that gets no picture
 
@@ -505,8 +519,11 @@ class Hands:
     def desk_app(self, win):
         return self.apps.get(norm(win.get("app") or ""))
 
+    def approach(self, node, look, button, times):
+        return self.glide(node, look, tap=True)
+
     def click(self, node, look, button="left", times=1):
-        at = self.glide(node, look, tap=True)
+        at = self.approach(node, look, button, times)
         self.alive()
         if button != "left" or times > 1:
             self.tap(*self.middle(node, at), times, button)
@@ -653,6 +670,10 @@ class Hands:
                 with contextlib.suppress(Exception):
                     self.clipboard_restore(saved)
 
+    def select_replacement(self, node, look):
+        self.key((CMD, "a"))
+        self.pause(0.05)
+
     def write(self, text, look, node, replace):
         at_caret = node is None
         node = node or look.field(text)
@@ -660,8 +681,9 @@ class Hands:
         if node and ("password" in (node.get("role") or "").lower() or SECRET.search(node.get("name") or "")):
             raise Trouble("I don’t type passwords.")
         if node:
-            at = self.glide(node, look, wait=0.05)
-            if "focused" not in node.get("states", []):
+            focused = "focused" in node.get("states", [])
+            at = self.glide(node, look, wait=0 if focused and self.pace <= 1 else 0.05)
+            if not focused:
                 self.focus(node, look, at)
                 if getattr(self, "look_now", None) is not None:
                     self.look_now.stale = True
@@ -682,8 +704,7 @@ class Hands:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         self.note(f"Typing {text}", short="Typing")
         if replace:
-            self.key((CMD, "a"))
-            self.pause(0.05)
+            self.select_replacement(node, look)
         elif node and self.insert(node, look, text):
             self.there = text
             return

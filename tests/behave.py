@@ -1,14 +1,19 @@
 """What must hold every time: closing needs a yes, risky steps wait, Escape and your own hands win, a stop stops."""
 
+import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from drive import app, events, softfall, js, root, say, shot, start, wait
 
 sys.path.insert(0, str(root / "softfall"))
 import settings
 from computer import Computer
+
+if os.getenv("SOFTFALL_TEST") != "1" or settings.path.resolve() != Path(os.environ["DESK"]).resolve() / "config/softfall/settings.toml":
+    raise RuntimeError("Run this test in tests/desk.sh with its private settings.")
 
 computer, bad = Computer("computer-use-linux", "mcp", COMPUTER_USE_LINUX_INDICATOR="0"), []
 
@@ -90,6 +95,11 @@ tap("Escape")
 time.sleep(3.2)
 check("and escape cancels it", sent() == 1)
 
+at = tell("press escape")
+check("an explicit Escape reaches the app", wait(lambda e: e["t"] == "done", 3, at)
+      and any(n.get("name") == "Escape received" for n in letter())
+      and not wait(lambda e: e["t"] in ("stop", "stopped"), 0.1, at))
+
 at = tell("type hunter two")
 refused = wait(lambda e: e["t"] == "say" and "passwords" in e["text"], 3, at)
 time.sleep(0.4)
@@ -119,9 +129,12 @@ time.sleep(end - began + 1.5)
 check("other talk is not a yes", letter_app.poll() is None and not wait(lambda e: e["t"] == "start", 0.1, began))
 check("silence means no", wait(lambda e: e["t"] == "say" and "No answer" in e["text"], 10, began) and letter_app.poll() is None)
 at = asked()["at"]
-say("no")  # this recording is heard as "Yeah."
-time.sleep(2.5)
-check("a mumbled no is not a yes", wait(lambda e: e["t"] == "unclear", 0.1, at) and not wait(lambda e: e["t"] == "yes", 0.1, at))
+say("no")
+check("no cancels the question", wait(lambda e: e["t"] == "stop", 3, at)
+      and wait(lambda e: e["t"] == "event" and e["event"]["t"] == "final"
+               and e["event"]["text"].lower().strip(" .!") == "no", 3, at)
+      and not wait(lambda e: e["t"] in ("yes", "start"), 0.1, at) and letter_app.poll() is None)
+at = asked()["at"]
 tap("Escape")
 check("escape cancels the question", wait(lambda e: e["t"] == "stop", 2, at))
 time.sleep(1)
@@ -130,6 +143,7 @@ nudge()
 check("so does the mouse", wait(lambda e: e["t"] == "say" and "Cancelled" in e["text"], 1, at))
 time.sleep(1.5)
 check("the window is still there", letter_app.poll() is None)
+original = settings.load()["behavior"]["safe_word"]
 settings.save("behavior.safe_word", "blue whale")
 time.sleep(1.5)
 at = asked("close-window")
@@ -139,7 +153,7 @@ time.sleep(2.5)
 check("nothing else will do", letter_app.poll() is None and not wait(lambda e: e["t"] == "yes", 0.1, at["at"]))
 say("safe")
 time.sleep(3)
-settings.path.unlink()
+settings.save("behavior.safe_word", original)
 check("the safe word closes it", letter_app.poll() is not None)
 
 softfall("f._ask()")

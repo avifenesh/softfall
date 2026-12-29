@@ -39,6 +39,17 @@ class MelFilterTests(unittest.TestCase):
 
 
 class TurnInferenceTests(unittest.TestCase):
+    def test_endpoint_worker_sleeps_between_polls_on_linux(self):
+        options = mock.Mock()
+        with mock.patch.object(turn.sys, "platform", "linux"), mock.patch.object(turn, "MODEL") as path, \
+             mock.patch.object(turn.onnxruntime, "SessionOptions", return_value=options), \
+             mock.patch.object(turn.onnxruntime, "InferenceSession"), mock.patch.object(turn.Turn, "done", return_value=0.5):
+            path.exists.return_value = True
+            t = turn.Turn(providers=["CPUExecutionProvider"])
+            self.assertIsNotNone(t.model)
+            self.assertEqual(options.intra_op_num_threads, 2)
+            options.add_session_config_entry.assert_any_call("session.intra_op.allow_spinning", "0")
+
     def test_turn_without_model_returns_none(self):
         fake_path = types.SimpleNamespace(exists=lambda: False)
         with mock.patch.object(turn, "MODEL", fake_path):

@@ -35,7 +35,7 @@ class Computer:
 
     LONGEST = 60  # seconds for one call
     STDERR_MAX = 4096  # bounded 4 KB ring buffer for helper diagnostics
-    ACTS = ("type_text", "press_key", "click", "drag", "scroll")
+    ACTS = ("type_text", "press_key", "click", "drag", "scroll", "set_value", "perform_action")
 
     def __init__(self, *command, **env):
         self.command, self.env = command, {**os.environ, **env}
