@@ -1616,7 +1616,7 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.b.unfinished(phrase[:-1] + " unless", False, 0.98, None, pause_ms=800))
 
     def test_browser_title_catches_up_between_verified_inputs_without_retrying_a_write(self):
-        for change in ("same", "sibling", "wrong frame", "page", "switch", "interrupted"):
+        for change in ("same", "sibling", "wrong frame", "page", "switch", "interrupted", "escape"):
             self.setUp()
             fields = [["City", ""], ["Country", ""]]
             self.browser_form(fields)
@@ -1626,7 +1626,7 @@ class Feedback(unittest.TestCase):
             def framed(win, words=False, read=read, fields=fields, change=change):
                 look = read(win)
                 look.other_frames = {"sibling"}
-                if fields[0][1] and change in ("sibling", "wrong frame") and win["title"] == "Travel":
+                if fields[0][1] and change in ("sibling", "wrong frame", "escape") and win["title"] == "Travel":
                     look.nodes[0]["object_ref"] = "other address"
                     look.nodes.append(node(21, "frame", "Travel", object_ref="sibling"))
                 else:
@@ -1635,6 +1635,8 @@ class Feedback(unittest.TestCase):
                 return look
 
             def arrive(matches, change=change):
+                if change == "escape":
+                    raise hands.Stopped()
                 win = dict(self.h.desk["focus"], title="Summary", id=12 if change == "switch" else 7)
                 if change == "page":
                     self.h.address = "example.test/elsewhere"
@@ -1646,9 +1648,17 @@ class Feedback(unittest.TestCase):
             self.h.read, self.h.wait_for_focus = framed, mock.Mock(side_effect=arrive)
             if change in ("same", "sibling"):
                 self.instruction("Set City to Rome and Country to Italy")
+            elif change == "escape":
+                with self.assertRaises(hands.Stopped):
+                    self.instruction("Set City to Rome and Country to Italy")
+                self.assertFalse(self.b.fresh.is_set())
+                self.assertEqual(self.h.look_now.nodes[-1]["object_ref"], "chrome")
             else:
                 with self.assertRaises(Trouble):
                     self.instruction("Set City to Rome and Country to Italy")
+                if change == "wrong frame":
+                    self.assertFalse(self.b.fresh.is_set())
+                    self.assertEqual(self.h.look_now.nodes[-1]["object_ref"], "chrome")
             self.h.wait_for_focus.assert_called_once()
             self.assertEqual(self.h.actions, [("City", "Rome", False)] + (
                 [("Country", "Italy", False)] if change in ("same", "sibling") else []))

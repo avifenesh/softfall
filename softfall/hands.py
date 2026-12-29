@@ -467,6 +467,23 @@ class Hands:
             if look:
                 break
             time.sleep(0.05)
+        previous = self.look_now
+        if (look and previous.other_frames and previous.win and win.get("id") == previous.win.get("id")
+                and any(n.get("role") == "frame" and n.get("object_ref") in previous.other_frames for n in look.nodes)):
+            # The browser has renamed our frame, but the shell's old title
+            # still selects its sibling. Never publish that tree, even if a
+            # cancellation interrupts the wait for the shell event.
+            problem = "I couldn’t verify the original browser window."
+            original = [n["object_ref"] for n in previous.nodes if n.get("role") == "frame" and n.get("object_ref")]
+            if len(original) != 1 or win != previous.win:
+                raise Trouble(problem)
+            focus = self.wait_for_focus(lambda w: w.get("id") != win["id"] or w.get("title") != win.get("title"))
+            if not focus or focus.get("id") != win["id"] or focus.get("app") != win.get("app"):
+                raise Trouble(problem)
+            look = self.read(focus)
+            if (not look or look.win != focus or not any(n.get("role") == "frame" and n.get("object_ref") == original[0]
+                                                         and n.get("name") == focus.get("title") for n in look.nodes)):
+                raise Trouble(problem)
         self.look_now = look or Look(win, win["id"])
         self.look_now.unavailable = look is None
         return self.look_now

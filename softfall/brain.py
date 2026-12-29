@@ -1068,25 +1068,16 @@ class Brain:
                 updated = [n.get("name") for n in after.nodes if n.get("role") == "frame"
                            and n.get("object_ref") == frames[0]["object_ref"]]
                 title = updated[0] if len(updated) == 1 else None
-                # When the edited title stops tying, the old title can
-                # briefly select only the other window. Never use its fields.
-                sibling = not updated and any(
-                    n.get("role") == "frame" and n.get("object_ref") in before.other_frames
-                    and n.get("name") == before.win["title"] for n in after.nodes)
-                if sibling or title and title != before.win["title"]:
+                if title and title != before.win["title"]:
                     # Wait on the existing window event, not another input or a polling loop.
                     revision = self.view_revision
                     focus = self.hands.wait_for_focus(
-                        lambda win: win.get("id") != before.win["id"] or (
-                            win.get("title") != before.win["title"] if sibling else win.get("title") == title))
+                        lambda win: win.get("id") != before.win["id"] or win.get("title") == title)
                     if (not focus or focus.get("id") != before.win["id"] or self.touched > before.at
                             or self.view_revision > revision + 1):
                         raise Trouble("The window changed while I checked the page.")
                     self.fresh.clear()
                     after = self.see(talk)
-                    if sibling and not any(n.get("role") == "frame" and n.get("object_ref") == frames[0]["object_ref"]
-                                           and n.get("name") == focus.get("title") for n in after.nodes):
-                        raise Trouble("I couldn’t verify the original browser window.")
                     if after.win != focus or self.touched > before.at or self.view_revision > revision + 1:
                         raise Trouble("The page changed again.")
         if self.touched > before.at:
