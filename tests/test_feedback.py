@@ -284,6 +284,31 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.actions, [])
         self.assertEqual(self.talk.did[0]["status"], "failed")
 
+    def test_a_new_tab_needs_a_new_editing_surface_before_dictation(self):
+        for cleared in (True, False):
+            with self.subTest(cleared=cleared), mock.patch.object(hands, "COMES", 0.15):
+                self.setUp()
+                self.h.value = "Previous draft"
+                self.h.key = lambda keys: hands.Hands.key(self.h, keys)
+
+                def launch(*_a, **_kw):
+                    if cleared:
+                        self.h.value = ""
+                    tab = dict(WIN, title="Untitled")
+                    self.h.set_desk({"focus": tab, "windows": [tab]})
+
+                self.h.send = launch
+                self.run_plan("Make a new draft", [{"do": "key", "keys": "cmd+n" if brain.MAC else "ctrl+n"},
+                                                   {"do": "type", "text": "zulu"}, {"do": "done"}])
+                self.assertEqual(self.h.actions, ["type"] if cleared else [])
+                self.assertEqual(self.talk.did[0]["status"], "ok" if cleared else "unverified")
+
+    def test_shift_n_does_not_require_another_window(self):
+        self.h.send = mock.Mock(return_value=True)
+        with mock.patch.object(self.h, "wait_for_focus", side_effect=AssertionError("not a new window")):
+            hands.Hands.key(self.h, (CMD, "Shift_L", "n"))
+        self.h.send.assert_called_once_with("key", keys=[CMD, "Shift_L", "n"])
+
     def browser(self, address, *, title="Inbox", focused=False):
         win = dict(WIN, id=19, app="Firefox", title=title)
         previous = dict(win, title="Old tab")

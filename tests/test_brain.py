@@ -1886,6 +1886,21 @@ class Opening(unittest.TestCase):
                 self.assertEqual((world.typed, len(asked)), ([], 1))
                 self.assertTrue(any("window" in message for message in world.said))
 
+    def test_long_dictation_cannot_return_to_the_old_editor_midway(self):
+        world = World(SECOND, 0.02, step="key")
+        write = world.text
+
+        def switch_back(text):
+            write(text)
+            if len(world.typed) == 1:
+                world.front = LETTER
+                world.tell()
+
+        world.text = switch_back
+        asked = self.run_in(OnGnome, world, [json.dumps({"do": "key", "keys": NEW}), self.type("one\ntwo\nthree"), '{"do":"done"}'])
+        self.assertEqual((world.got(LETTER), world.got(SECOND), len(asked)), ("", "one", 1))
+        self.assertTrue(any("stopped typing" in s for s in world.said))
+
     def test_a_text_goes_on_in_its_own_window_that_comes_in_the_middle(self):
         lines = "\n".join(f"line {i}" for i in range(8))
         for kind, text in ((OnMac, TEXT), (OnGnome, lines)):

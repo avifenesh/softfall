@@ -821,9 +821,11 @@ class Brain:
             if talk.destination and not meta.get("from_undo"):
                 # A partial command may already have opened a page or window.
                 # Recheck the current view before using the rest of the words.
-                wid, address = talk.destination
-                if (not self.fresh.is_set() or look.stale or look.replaced or focus.get("id") != wid
-                        or (look.win or {}).get("id") != wid or (address and page_status(look, self.hands.desk, address)[0] != "ok")):
+                window, address = talk.destination
+                if (not self.fresh.is_set() or look.stale or look.replaced
+                        or focus.get("id") != window["id"] or (look.win or {}).get("id") != window["id"]
+                        or (address and page_status(look, self.hands.desk, address)[0] != "ok")
+                        or (not address and focus.get("title") != window.get("title"))):
                     target = "page" if address else "window"
                     talk.outcome = Observation(look, "unverified", f"I couldn’t confirm the same {target} was still open.")
                     return talk.outcome
@@ -896,13 +898,14 @@ class Brain:
         self.mine.in_undo = from_undo
         self.hands.after = None
         self.hands.observing = None if from_undo else (kind, what, meta.get("canvas", False))
+        self.hands.bound_window = look.win if kind == "type" and talk.destination and not from_undo else None
         check_result = not from_undo and kind in ("click", "menu", "key", "type", "scroll", "drag", "url")
         try:
             if guarded:
                 talk.dispatched.add(guarded)
             opened = step()
             if kind == "key" and isinstance(opened, dict) and "id" in opened:
-                meta = {**meta, "opened": opened}
+                meta = {**meta, "opened": opened, "origin": focus.get("id")}
         except Elsewhere as err:
             # Whatever else was asked for was meant for the other window too.
             self.turn += 1
@@ -925,6 +928,7 @@ class Brain:
             raise
         finally:
             self.hands.observing = None
+            self.hands.bound_window = None
             self.mine.in_undo = prev_in_undo
         if kind not in ("type", "scroll", "point"):
             self.hands.led = time.monotonic()
@@ -946,7 +950,7 @@ class Brain:
                 result = Observation(self.hands.look_now, "unverified", f"I couldn’t check the result. {err}")
             talk.outcome = result
             if result.status == "ok" and (kind == "url" or meta.get("opened")):
-                talk.destination = result.look.win["id"], what if kind == "url" else None
+                talk.destination = result.look.win, what if kind == "url" else None
             if kind == "type":
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.

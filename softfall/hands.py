@@ -331,6 +331,7 @@ class Hands:
     led = 0.0  # when its last step ended that can bring a window to the front
     lead = None, None  # the window that step was taken in, and which app it may bring up besides: one of them, "any", "below" for what a closed window uncovers, or "search" for any while a launcher is open
     into = None  # the window that a text belongs to, while it is typed
+    bound_window = None  # a destination already verified for this request
     there = ""  # what of that text is typed already, as far as it is known
     begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
     clipboard_enabled = None  # override for tests; subclasses auto-detect when None
@@ -584,14 +585,22 @@ class Hands:
 
     def type(self, text, look, node=None, replace=False):
         # A field is in the window it was seen in. Without one the words go where the caret is.
-        self.into, self.there, self.begun = look.win if node else self.front or self.desk["focus"], "", False
+        self.into = self.bound_window or (look.win if node else self.front or self.desk["focus"])
+        self.there, self.begun = "", False
         try:
+            if self.bound_window:
+                self.stay()
             self.write(text, look, node, replace)
         finally:
             self.into = None
 
     def stay(self, *, after_error=False):
         """Before each piece of a text: it goes nowhere else than into its window, or on into one that the step before it opened late."""
+        if self.bound_window:
+            now = self.desk["focus"] or {}
+            if any(self.bound_window.get(k) != now.get(k) for k in ("id", "title")):
+                raise Trouble("The destination changed, so I stopped typing.")
+            return
         if not another(self.into, self.desk):
             return
         now, own = self.desk["focus"], self.front and not another(self.front, self.desk)
@@ -707,7 +716,7 @@ class Hands:
 
     def key(self, keys):
         was = self.desk["focus"] or {}
-        opening = CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or "")
+        opening = len(keys) == 2 and keys[0] == CMD and keys[1].lower() == "n" and not TERMINAL.search(was.get("app") or "")
         if opening:
             existing = {w.get("id") for w in self.desk.get("windows", ())}
         self.deliver("key", keys=list(keys))
@@ -716,8 +725,9 @@ class Hands:
             # The old editor may still accept every keystroke while the new
             # one opens. A timeout or an unrelated focus change is not success.
             self.after = None
-            opened = self.wait_for_focus(lambda win: win.get("id") != was.get("id"))
-            if not opened or opened.get("id") is None or opened["id"] in existing or not kin(was, opened):
+            opened = self.wait_for_focus(lambda win: any(win.get(k) != was.get(k) for k in ("id", "title")))
+            if (not opened or opened.get("id") is None or not kin(was, opened)
+                    or (opened["id"] != was.get("id") and opened["id"] in existing)):
                 raise Trouble("I couldn’t confirm a new window opened in that app.")
             self.pause(0.08)  # it takes keys a moment after it is drawn
             return opened

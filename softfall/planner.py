@@ -349,6 +349,15 @@ def page_status(look, desk, address):
     return "ok", "address bar shows the requested page"
 
 
+def editor_text(look):
+    """The focused editor's readable contents, including an empty new document."""
+    focused = look.typing.get("focused")
+    fields = [n for n in look.nodes if (focused is not None and n.get("index") == focused)
+              or "focused" in (n.get("states") or ())]
+    if len(fields) == 1 and fields[0].get("index") != look.typing.get("address_bar"):
+        return field_text(look, fields[0])
+
+
 def assess(before, after, desk, kind, what, meta, request):
     """Compare the intended control first. Other UI activity is not evidence about it."""
     old, new = before.win or {}, after.win or {}
@@ -358,9 +367,16 @@ def assess(before, after, desk, kind, what, meta, request):
     if kind == "url":
         return page_status(after, desk, what)
     if kind == "key" and (opened := meta.get("opened")):
-        if opened["id"] == new.get("id") == (desk.get("focus") or {}).get("id"):
+        focus = desk.get("focus") or {}
+        if opened["id"] != new.get("id") or any(new.get(k) != focus.get(k) for k in ("id", "title")):
+            return "unverified", "The new window is no longer in front."
+        if meta["origin"] != new["id"]:
             return "ok", "new window in front"
-        return "unverified", "The new window is no longer in front."
+        # Editors can create a tab instead. A title change alone isn't a new document.
+        if (old.get("id") == new["id"] and old.get("title") != new.get("title")
+                and editor_text(after) == "" and editor_text(before)):
+            return "ok", "new document in front"
+        return "unverified", "I couldn’t confirm a new document opened."
     here = old.get("id") is not None and old.get("id") == new.get("id")
     current = rematch(node, after) if node and here else None
     if kind in ("click", "key"):
