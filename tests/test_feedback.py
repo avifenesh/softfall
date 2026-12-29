@@ -1615,6 +1615,12 @@ class Feedback(unittest.TestCase):
         self.assertFalse(self.b.unfinished(phrase, False, 0.98, None, pause_ms=800))
         self.assertTrue(self.b.unfinished(phrase[:-1] + " unless", False, 0.98, None, pause_ms=800))
 
+    def test_a_tied_browser_losing_focus_returns_an_empty_view(self):
+        self.browser_form([["City", ""]])
+        self.h.look().other_frames = {"sibling"}
+        self.h.desk["focus"] = None
+        self.assertIsNone(self.h.look().win)
+
     def test_browser_title_catches_up_between_verified_inputs_without_retrying_a_write(self):
         for change in ("same", "sibling", "wrong frame", "page", "switch", "interrupted", "escape"):
             self.setUp()

@@ -468,7 +468,7 @@ class Hands:
                 break
             time.sleep(0.05)
         previous = self.look_now
-        if (look and previous.other_frames and previous.win and win.get("id") == previous.win.get("id")
+        if (win and look and previous.other_frames and previous.win and win.get("id") == previous.win.get("id")
                 and any(n.get("role") == "frame" and n.get("object_ref") in previous.other_frames for n in look.nodes)):
             # The browser has renamed our frame, but the shell's old title
             # still selects its sibling. Never publish that tree, even if a
