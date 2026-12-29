@@ -2,6 +2,7 @@
 
 import json
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -2411,6 +2412,20 @@ class Feedback(unittest.TestCase):
         self.b.think(self.talk, str)
         return " ".join(e["text"] for e in self.events if e["t"] == "say")
 
+    def test_no_field_hides_a_method(self):
+        with mock.patch("brain.Hands", Desk):
+            fresh = brain.Brain(SimpleNamespace(send=lambda **m: None))
+        self.assertEqual([name for name in vars(fresh) if callable(getattr(brain.Brain, name, None))], [])
+
+    def test_a_speech_model_is_made_ready_when_it_is_chosen(self):
+        ready = threading.Event()
+        reader = SimpleNamespace(lock=threading.RLock(), ready=ready.set)
+        conf = {**settings.DEFAULTS, "speech": {**settings.DEFAULTS["speech"], "use": "local"}}
+        with (mock.patch.object(settings, "load", return_value=conf), mock.patch.object(brain.speech, "Reader", return_value=reader),
+              mock.patch.object(self.b, "listen")):
+            self.b.configure()
+        self.assertTrue(ready.wait(5))
+
     def test_a_wait_for_the_service_is_shown_and_covers_nothing(self):
         why = "Codex is at its rate limit. Waiting to try again."
 
@@ -2436,6 +2451,10 @@ class Feedback(unittest.TestCase):
         self.assertEqual(run([]), [(why, 8000)])
         self.assertEqual([text for text, _ in run([json.dumps({"do": "say", "text": "It is on."})])], ["It is on."])
         self.assertNotIn((why, 8000), run([], lambda: self.b.stop()))
+        self.b.say("A long answer. " * 30)
+        self.b.stop()
+        self.b.waiting(why)  # the answer went away with the stop
+        self.assertEqual(self.events[-1]["text"], why)
 
     def test_a_title_that_follows_its_own_click_does_not_end_the_request(self):
         said = self.switches(lambda: self.retitled("On: Alpha"))

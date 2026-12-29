@@ -355,7 +355,7 @@ class Brain:
         self.steps = deque(maxlen=20)  # what was done lately: (when, what, in which window). Kept in memory only
         self.report = None  # what was done, while another agent waits for it
         self.marks = []  # what it drew on the screen
-        self.reading = 0.0  # until when the last answer stands there
+        self.said_until = 0.0  # when the last answer goes away
         self.light, self.shown, self.showing, self.hush = None, "", False, 0.0  # the window with light around it, your words so far, whether they stand beside the orb now, and until when other lines go first
         self.watches = []  # what it waits for: Watch
         self.watch_lock = threading.Lock()
@@ -1922,7 +1922,7 @@ class Brain:
 
     def waiting(self, why):
         """Why nothing happens yet. It goes by itself, never covers an answer, and is no result for another agent."""
-        if self.conf["orb"]["captions"] and not self.holding and time.monotonic() >= self.reading:
+        if self.conf["orb"]["captions"] and not self.holding and time.monotonic() >= self.said_until:
             log("waiting", text=why)
             self.hush, self.showing = time.monotonic() + 1, False
             self.shell.send(t="say", text=why, ms=8000)
@@ -1936,7 +1936,7 @@ class Brain:
         log("say", text=text)
         self.hush, self.showing, self.told = time.monotonic() + 1, False, True
         ms = max(2200, 60 * len(text))
-        self.reading = time.monotonic() + ms / 1000
+        self.said_until = time.monotonic() + ms / 1000
         self.shell.send(t="say", text=text, ms=ms)
 
     def stop(self):
@@ -1955,7 +1955,7 @@ class Brain:
         self.unread, self.later = None, []
         self.intent, self.heard, self.carry, self.talk, self.deaf = Intent(), "", "", Talk(), True
         log("stop")
-        self.light, self.shown, self.showing = None, "", False
+        self.light, self.shown, self.showing, self.said_until = None, "", False, 0.0
         with self._watch_lock():
             has_watches = bool(self.watches)
         self.shell.send(t="state", state="muted" if self.muted or not self.hears else "watching" if has_watches else "listening")
