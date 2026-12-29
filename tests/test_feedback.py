@@ -2459,20 +2459,24 @@ class Feedback(unittest.TestCase):
         self.assertEqual((self.h.actions, answers), (["Alpha"], []))
 
     def test_a_title_that_never_rests_ends_the_request(self):
-        def answer(prompt, *_):
-            self.asks.append(prompt)
-            if len(self.asks) == 1:
-                yield json.dumps({"do": "click", "n": 1})
-            self.retitled(f"Working {len(self.asks)}")
-            yield json.dumps({"do": "key", "keys": "Tab"})
+        for step in ({"do": "key", "keys": "Tab"}, {"do": "click", "n": 2}, {"do": "click", "n": 9}):
+            self.setUp()
 
-        self.h.page = lambda: [node(1, "check box", "Alpha", object_ref="a")]
-        self.h.click = lambda n, *_: self.h.actions.append(n["name"])
-        self.b.planner.model.ask = answer
-        with mock.patch.object(brain, "assess", return_value=("ok", "")):
-            self.talk.update("Turn on Alpha and press tab", True)
-            self.b.think(self.talk, str)
-        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+            def answer(prompt, *_, step=step):
+                self.asks.append(prompt)
+                if len(self.asks) == 1:
+                    yield json.dumps({"do": "click", "n": 1})
+                self.retitled(f"Working {len(self.asks)}")
+                yield json.dumps(step)
+
+            self.h.page = lambda: [node(1, "check box", "Alpha", object_ref="a"),
+                                   node(2, "button", f"Timer {len(self.asks)} {self.h.desk['focus']['title']}", object_ref="t")]
+            self.h.click = lambda n, *_: self.h.actions.append(n["name"])
+            self.b.planner.model.ask = answer
+            with mock.patch.object(brain, "assess", return_value=("ok", "")):
+                self.talk.update("Turn on Alpha and go on", True)
+                self.b.think(self.talk, str)
+            self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
 
     def test_after_its_own_click_the_same_control_is_found_again_or_asked_for(self):
         def moved():

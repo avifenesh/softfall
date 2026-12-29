@@ -1952,7 +1952,8 @@ class Planner:
                     look = brain.see(talk)
                     page = before_change.typing.get("address_bar") is not None or BROWSER.search((before_change.win or {}).get("app") or "")
                     # Only a named control goes on, and in a browser only at the same address.
-                    ask_again = (do not in ("click", "point") or "n" not in step or talk.outcome.status != "ok"
+                    named = next((n for n in source.nodes if n["index"] == step.get("n")), None)
+                    ask_again = (do not in ("click", "point") or not named or not rematch(named, look) or talk.outcome.status != "ok"
                                  or page and not same_address(before_change, look))
                     if (not look.win or brain.touched > before_change.at or another(before_change.win, hands.desk)
                             or another(look.win, hands.desk) or ask_again and reread == len(did)):
