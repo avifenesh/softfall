@@ -1416,35 +1416,41 @@ def apart(line):
         line = line[end:].lstrip(" ,")
 
 
-UM = {"um", "uh", "er", "erm", "hmm", "please"}
 FIELDS = {"field", "box", "entry", "input", "window"}
 PLACES = FIELDS | {"document", "note", "notes", "editor", "page", "body", "text", "form", "file", "line", "end", "top", "bottom",
                    "start", "beginning"}
+UM = {"um", "uh", "er", "erm", "hmm"}
+QUOTES, ENDS = "\"'“”„‘«»", ".,;:!?…。，！？।)]"
 
 
 def spoken(text):
-    """The words that count, without case, punctuation and filler."""
-    return [w for w in norm(text).split() if w not in UM]
+    """Each word as it was said, with its symbols but without case, filler or punctuation after it, and the quotes it opens or closes."""
+    out = []
+    for raw in text.lower().replace("’", "'").split():
+        word = raw.lstrip(QUOTES + "([")
+        core = word.rstrip(QUOTES + ENDS)
+        if core and core not in UM:
+            opened = sum(c in QUOTES for c in raw[:len(raw) - len(word)])
+            out.append((core, opened - sum(c in QUOTES for c in word[len(core):])))
+    return out
 
 
-def is_place(words, name, places):
-    """Does "in the notes" name where the text goes? Any other ending is part of the text itself."""
+def words_of(text):
+    return [word for word, _ in spoken(text)]
+
+
+def names_the_field(words, name):
+    """Only "in the NAME field" cannot be more of the text."""
+    words = words[1:] if words and words[0] in ("in", "into") else []
+    words = words[1:] if words and words[0] in ("the", "this", "my") else words
+    return bool(words) and words[-1] in FIELDS and words[:-1] in ([], ["text"], words_of(name))
+
+
+def is_place(words):
+    """Does "in the notes" or "at the end" name where a text goes?"""
     where = re.fullmatch(r"(?:in|into|on|at) (?:(?:the|this|my) )?(.+)", " ".join(words))
     where = where[1].split() if where else []
-    # "At noon in the box" has a time first, which belongs to the text.
-    return (0 < len(where) <= 4 and not {"in", "into", "on", "at"}.intersection(where)
-            and (where[-1] in places or where == spoken(name)))
-
-
-def part_of_quote(words, text):
-    return any(words != q and f" {' '.join(words)} " in f" {' '.join(q)} "
-               for q in map(spoken, re.findall(r'["“]([^"”]+)["”]', text)))
-
-
-def lost_symbol(text, clause):
-    """Was "C#" or "5%" said where the text only has the letter or the number?"""
-    mark, plain = r"[#%+*/@&$€£=°~^|\\<>_]", re.escape(text.strip(" .!?,"))
-    return bool(plain) and bool(re.search(rf"{mark}{plain}(?!\w)|(?<!\w){plain}{mark}", clause, re.I))
+    return 0 < len(where) <= 4 and not {"in", "into", "on", "at"}.intersection(where) and where[-1] in PLACES
 
 
 def cut_off(words, whole):
@@ -1463,19 +1469,20 @@ class DeferredEdit:
     request: str
 
     def expected(self, final):
-        """The words at the same position in the finished sentence. None when it has another structure.
+        """The spoken words at the same position in the finished sentence. None when it has another structure.
 
         An unrelated mention of the new words somewhere else cannot authorize a save.
         """
         clauses = split(final) if final else []
         if not clauses:
             return None
-        prior, value, head = spoken(self.request), spoken(self.value), spoken(clauses[0])
-        if prior in (head, spoken(final)):
-            return value
+        prior, value, head = words_of(self.request), words_of(self.value), spoken(clauses[0])
+        said = [word for word, _ in head]
+        if prior in (said, words_of(final)):
+            return [(word, 0) for word in value]
         prefix = prior[:-len(value)] if value and prior[-len(value):] == value else []
         updated = head[len(prefix):]
-        if prefix and head[:len(prefix)] == prefix and not {"then", "but", "unless", "instead", "except", "if"}.intersection(updated):
+        if prefix and said[:len(prefix)] == prefix and not {"then", "but", "unless", "instead", "except", "if"}.intersection(w for w, _ in updated):
             return updated or None
         return None  # a revised request must never inherit the old value by default
 
@@ -1483,23 +1490,24 @@ class DeferredEdit:
         """The finished sentence decides what is typed. It must not be the shorter text again, or another part of the request."""
         if not final or replace != self.replace and not blank:
             return False
-        clause = next(iter(split(final)), "")
-        same_words = clause.lower().rstrip(" .!?,") == self.request.lower().rstrip(" .!?,")
-        if not (same_words and text == self.value) and lost_symbol(text, clause):
-            return False
-        words, old, due = spoken(text), spoken(self.value), self.expected(final)
+        words, old, due = words_of(text), words_of(self.value), self.expected(final)
         if due is None:
-            return words != old and not cut_off(words, spoken(final))
-        if f" {' '.join(old)} " not in f" {' '.join(spoken(self.request))} ":
+            return words != old and not cut_off(words, words_of(final))
+        request = words_of(self.request)
+        if text == self.value and request in (words_of(split(final)[0]), words_of(final)):
+            return True  # nothing was added to it
+        if not any(request[i:i + len(old)] == old for i in range(len(request))):
             return True  # the same request, whose text the planner writes itself
-        if due == old and text == self.value:
+        rest = [word for word, _ in due[len(words):]]
+        if not words or words != [word for word, _ in due[:len(words)]]:
+            return False
+        if not rest:
             return True
-        if words == due:
-            return bool(words)
-        # The same short text again has to be all of it, so only a named field
-        # explains the rest. A new text was written for the finished sentence.
-        return (bool(words) and words == due[:len(words)] and not part_of_quote(words, final)
-                and is_place(due[len(words):], name, FIELDS if words == old else PLACES))
+        if sum(quote for _, quote in due[:len(words)]) > 0:
+            return False  # it stops inside a quoted text
+        # The same short text again needs a field by name to explain the rest.
+        # A new one was written for the finished sentence.
+        return names_the_field(rest, name) or words != old and (rest == ["please"] or is_place(rest))
 
 
 class Talk:
