@@ -25,6 +25,7 @@ from intent import norm
 from models import Trouble
 
 A11Y = "org.a11y.atspi."
+FOCUSED = 1 << 12  # Atspi.StateType.FOCUSED in the first word of Accessible.GetState
 OWN = 0.25  # seconds after our own input in which activity is not the user's
 CLIP_MAX = 8 * 1024 * 1024  # do not risk clobbering huge copied images/files (>8 MB)
 _CLIP_SKIP = frozenset({"TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "DELETE", "ATOM", "INTEGER"})
@@ -117,8 +118,8 @@ class Controls(hands.Hands):
     def approach(self, node, look, button, times):
         # AT-SPI targets the control itself. Let the app handle activation
         # while the cursor animates. Keep the lead-in for physical clicks.
-        if (self.pace <= 1 and button == "left" and times == 1
-                and node.get("role") not in hands.EDITABLE and self.action(node)):
+        direct = node.get("object_ref") if node.get("role") in hands.EDITABLE else self.action(node)
+        if self.pace <= 1 and button == "left" and times == 1 and direct:
             return self.glide(node, look, wait=0, tap=True)
         return super().approach(node, look, button, times)
 
@@ -333,7 +334,9 @@ class Controls(hands.Hands):
 
     def focus(self, node, look, at):
         grabbed = self.grab(node)
-        if not grabbed and at:
+        if not grabbed:
+            if not at:
+                raise Trouble("I couldn’t focus that field. I didn’t type anything.")
             self.tap(at["x"] + at["w"] / 2, at["y"] + at["h"] / 2)
         if getattr(self, "look_now", None) is not None:
             self.look_now.stale = True
@@ -350,15 +353,32 @@ class Controls(hands.Hands):
                     GLib.Variant("(ss)", (A11Y + "Text", "CharacterCount")), None, 0, 700, None,
                 ).unpack()[0]
 
+    def check_field(self, node, look):
+        """GrabFocus can report success while the caret is still in another field."""
+        super().check_field(node, look)
+        if not node or "editable" not in (node.get("states") or ()):
+            return
+        if not node.get("object_ref") and "focused" in node["states"]:
+            return
+        for retry in (False, True):
+            if retry:
+                self.pause(0.04)
+            self.check_target(look)
+            try:
+                if self.ref(node, "Accessible", "GetState")[0][0] & FOCUSED:
+                    return
+            except (GLib.Error, AttributeError, KeyError, IndexError, TypeError):
+                break
+        raise Trouble("I couldn’t confirm focus in that field. I didn’t type anything.")
+
     def select_replacement(self, node, look):
         if not node or not node.get("object_ref") or node.get("role") not in hands.EDITABLE:
             return super().select_replacement(node, look)
         text = node.get("text") or {}
-        count = text.get("character_count")
-        if type(count) is not int:
-            count = self.character_count(node)
-        if count is None:
-            return super().select_replacement(node, look)
+        expected = text.get("character_count")
+        count = self.character_count(node)
+        if type(count) is not int or count < 0 or (type(expected) is int and count != expected):
+            raise Trouble("I couldn’t confirm the field length. I didn’t replace the text.")
         self.check_target(look)
         if count == 0:
             return

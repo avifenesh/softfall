@@ -861,7 +861,7 @@ class Brain:
             talk.outcome = Observation(look, "ok", "already in the requested state")
             self.note(f"{what} is already set that way.")
             return talk.outcome
-        if (talk.unchecked_edit or talk.pending_edit) and kind in ("click", "key") and (
+        if (talk.unchecked_edit or talk.pending_edits) and kind in ("click", "key") and (
                 need or saving(kind, what) or kind == "key" and is_activate_key(what.split("+"))):
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
             return talk.outcome
@@ -909,8 +909,9 @@ class Brain:
         try:
             # Never infer an empty original from missing content. Ask for the
             # length of just the selected control, leaving the shared view intact.
-            if kind == "type" and (node := meta.get("node")) and node.get("text") is None and self.field_value(look, node) == "":
-                meta = {**meta, "node": {**node, "text": {"character_count": 0}}, "previous_text": ""}
+            if kind == "type" and (node := meta.get("node")) and self.field_value(look, node) == "":
+                empty = {**(node.get("text") or {}), "character_count": 0, "content": ""}
+                meta = {**meta, "node": {**node, "text": empty}, "previous_text": ""}
             if guarded:
                 talk.dispatched.add(guarded)
             opened = step()
@@ -963,7 +964,7 @@ class Brain:
                 talk.destination = result.look.win, what if kind == "url" else None
             if kind == "type":
                 if result.status == "ok":
-                    talk.pending_edit = False
+                    talk.verified_edit(look, result.look, meta.get("node"), what)
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.
                 if result.status != "ok" and (meta.get("node") is not None or meta.get("planned")):
@@ -1472,20 +1473,30 @@ class Brain:
         address = field_text(look, bar)
         if not address or "focused" in bar.get("states", ()):
             return False
+        def checked(current, node, expected):
+            field = page_field(current, norm(node["name"]))
+            location = rematch(bar, current)
+            if (not field or not current.win or current.win.get("id") != look.win.get("id")
+                    or not location or location.get("index") != current.typing.get("address_bar")
+                    or rematch(node, current) is not field or field_text(current, location) != address
+                    or self.field_value(current, field) != expected):
+                raise Trouble("The page or field changed. I stopped there.")
+            return field
+
         for (node, value), old in zip(fields, originals):
             current = self.see(talk)
-            field = page_field(current, norm(node["name"]))
-            if (not field or not current.win or current.win.get("id") != look.win.get("id")
-                    or rematch(node, current) is not field or field_text(current, rematch(bar, current)) != address
-                    or self.field_value(current, field) != old):
-                raise Trouble("The page or field changed. I stopped there.")
+            field = checked(current, node, old)
             if old != value:
                 self.edit_field(current, field, value, bool(old))
+        # Later inputs can reset an earlier field, or navigate away.
+        final = self.see(talk)
+        for node, value in fields:
+            checked(final, node, value)
         return True
 
     def local(self, talk, text):
         """Resolve a complete request against the current window without a planning turn."""
-        if not talk.final or not talk.own or talk.did or talk.outcome or talk.pending_edit or talk.unchecked_edit:
+        if not talk.final or not talk.own or talk.did or talk.outcome or talk.pending_edits or talk.unchecked_edit:
             return False
         h = self.hands
         look = self.see(talk)
@@ -1620,7 +1631,7 @@ class Brain:
                         end = result.detail
                     elif talk.unchecked_edit:
                         end = "Text sent. I couldn’t verify the field."
-                    elif talk.pending_edit:
+                    elif talk.pending_edits:
                         end = "I didn’t enter the text."
                     elif result and result.status == "submitted":
                         end = "Input sent. I couldn’t verify the result."
@@ -2213,7 +2224,9 @@ class Brain:
             # A new title in the same window is a new page or tab.
             if not e["focus"] or not was or any(was.get(k) != e["focus"].get(k) for k in ("id", "title", "x", "y", "w", "h")):
                 self.invalidate_view()
-                if e["focus"] and not self.busy and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])):
+                # Prime a newly focused window. A changing badge or title can
+                # otherwise queue full reads indefinitely while nobody speaks.
+                if e["focus"] and not self.busy and (not was or was["id"] != e["focus"]["id"]):
                     self.do(lambda talk=self.talk: self.see(talk))  # a busy worker refreshes before planning
         elif kind == "settings":
             self.configure()

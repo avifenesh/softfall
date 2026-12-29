@@ -861,6 +861,29 @@ class ClipboardPaste(unittest.TestCase):
 class LatencyAndCapabilities(unittest.TestCase):
     """Removed redundant sleeps, adaptive settles, and typing.secret capability detection."""
 
+    def test_linux_focus_failure_never_types_into_the_previous_field(self):
+        linux = _import_linux_module()
+        field = {"role": "entry", "index": 2, "name": "City", "object_ref": ":1.12/field",
+                 "states": ["editable", "sensitive"]}
+        win = {"id": 6, "title": "Travel", "app": "Chrome"}
+        for grabbed, focused in ((False, False), (True, False), (True, True)):
+            h = linux.Controls.__new__(linux.Controls)
+            h.front, h.desk = win, {"focus": win}
+            look = h.look_now = Look(win, 6, "now", [field])
+            h.alive = h.pause = h.note = mock.Mock()
+            h.glide = mock.Mock(return_value=None)
+            h.grab = mock.Mock(return_value=grabbed)
+            h.ref = mock.Mock(return_value=([1 << 12 if focused else 0, 0],))
+            h.send = h.can_paste = mock.Mock(return_value=False)
+            h.deliver = mock.Mock()
+            if focused:
+                h.type("Rome", look, field)
+                h.deliver.assert_called_once_with("type", text="Rome")
+            else:
+                with self.assertRaisesRegex(Trouble, "focus"):
+                    h.type("Rome", look, field)
+                h.deliver.assert_not_called()
+
     def test_linux_replacement_requires_the_original_field_selection(self):
         linux = _import_linux_module()
         win = {"id": 7, "app": "Editor", "title": "Example"}
@@ -872,7 +895,9 @@ class LatencyAndCapabilities(unittest.TestCase):
             h.alive = h.stay = h.note = h.pause = h.glide = h.key = mock.Mock()
             h.shell = SimpleNamespace(send=mock.Mock())
             h.send = h.can_paste = mock.Mock(return_value=False)
-            h.ref = mock.Mock(side_effect=lambda _, __, op, *args, offsets=offsets: (1,) if op == "GetNSelections" else offsets)
+            h.character_count = mock.Mock(return_value=4)
+            h.ref = mock.Mock(side_effect=lambda _, __, op, *args, offsets=offsets:
+                              ([1 << 12, 0],) if op == "GetState" else (1,) if op == "GetNSelections" else offsets)
             h.deliver = mock.Mock()
             if allowed:
                 h.write("Milan", h.look_now, field, True)
@@ -881,6 +906,20 @@ class LatencyAndCapabilities(unittest.TestCase):
                 with self.assertRaisesRegex(Trouble, "selection"):
                     h.write("Milan", h.look_now, field, True)
                 h.deliver.assert_not_called()
+
+    def test_linux_replacement_rechecks_a_previously_empty_field_before_input(self):
+        linux = _import_linux_module()
+        win = {"id": 7, "app": "Editor", "title": "Example"}
+        field = {"role": "entry", "index": 2, "object_ref": ":1.12/field", "states": ["focused", "editable"],
+                 "text": {"character_count": 0}}
+        for current in (None, 5):
+            h = linux.Controls.__new__(linux.Controls)
+            h.desk, h.look_now = {"focus": win}, Look(win, 7, "now", [field], {"target": 2})
+            h.character_count = mock.Mock(return_value=current)
+            h.key = mock.Mock()
+            with self.assertRaisesRegex(Trouble, "field"):
+                h.select_replacement(field, h.look_now)
+            h.key.assert_not_called()
 
     def test_linux_scroll_to_edge_targets_one_scrollbar_without_pointer_input(self):
         linux = _import_linux_module()
@@ -931,6 +970,10 @@ class LatencyAndCapabilities(unittest.TestCase):
         h.computer.call.assert_called_once()
         h.insert.assert_called_once()
         h.tap.assert_not_called()
+        h.grab = mock.Mock(return_value=True)
+        h.click({"role": "entry", "object_ref": ":1.12/input", "index": 3}, look)
+        h.grab.assert_called_once()
+        self.assertFalse(any(c.args[0] > 0.04 for c in h.pause.call_args_list))
         for pace, target, side in ((2.5, button, "left"), (1, button, "right"), (1, {"role": "button"}, "left")):
             h.pace = pace
             h.click(target, look, side)

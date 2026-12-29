@@ -176,6 +176,22 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.reads, 2)
         self.assertIn("current field contents", self.asks[0][0])
 
+    def test_background_title_updates_invalidate_without_queueing_a_scan_per_change(self):
+        prior = self.b.see()
+        self.b.last = WIN["id"]
+        for title in ("Inbox (1)", "Inbox (2)", "Draft"):
+            win = dict(WIN, title=title)
+            self.b.take({"t": "desk", "focus": win, "windows": [win]})
+        self.assertTrue(prior.replaced)
+        self.assertFalse(self.b.fresh.is_set())
+        self.assertTrue(self.b.jobs.empty())
+        self.b.take({"t": "speech"})
+        _, job, self.b.mine.talk = self.b.jobs.get_nowait()
+        job()
+        self.assertTrue(self.b.jobs.empty())
+        self.assertEqual(self.h.reads, 2)
+        self.assertTrue(self.b.fresh.is_set())
+
     def test_read_begun_during_this_request_is_not_repeated_after_speech(self):
         self.b.take({"t": "speech"})
         _, job, self.b.mine.talk = self.b.jobs.get_nowait()
@@ -288,7 +304,8 @@ class Feedback(unittest.TestCase):
             return True
 
         self.h.send = open_app
-        with mock.patch.object(time, "monotonic", side_effect=[0.0, 0.0, 10.0]), self.assertRaises(Trouble):
+        clock = SimpleNamespace(monotonic=mock.Mock(side_effect=[0.0, 0.0, 10.0]))
+        with mock.patch.object(hands, "time", clock), self.assertRaises(Trouble):
             self.h.open("music.app")
 
     def test_link_dispatch_does_not_let_dictation_land_in_the_old_editor(self):
@@ -740,6 +757,13 @@ class Feedback(unittest.TestCase):
             self.assertEqual(self.talk.did[0]["status"], "unverified")
             self.assertTrue(self.b.told)
 
+    def test_ignored_find_in_an_unreadable_editor_stops_following_text(self):
+        self.h.page = lambda: [node(2, "text box", "Body", "editable", "focused", object_ref="body")]
+        self.run_plan("Find orange", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"},
+                                     {"do": "type", "text": "orange"}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["key"])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+
     def test_select_all_in_one_editor_uses_and_checks_the_shortcut(self):
         self.h.value = "existing text"
         self.talk.update("Select All.", True)
@@ -787,7 +811,8 @@ class Feedback(unittest.TestCase):
 
         self.h.type = write
         self.h.click = lambda button, *_: receipt.append(node(5, "status", "Saved " + self.h.value))
-        self.h.page = lambda: [*self.h.form(), *receipt]
+        # GTK also reports the non-interactive label inside the Save button.
+        self.h.page = lambda: [*self.h.form(), node(6, "label", "Save"), *receipt]
         for text in ("Put the word lemon in the Draft window and save it.",
                      'Replace the text with "Red fox" and click Save.',
                      "Set the Note field to Lime."):
@@ -930,10 +955,36 @@ class Feedback(unittest.TestCase):
         self.assertIn("No steps", self.asks[-1])
 
     def test_a_discarded_edit_cannot_silently_finish(self):
-        self.talk.pending_edit = True
+        self.talk.defer_edit(self.b.see(), {"n": 2, "text": "lime", "replace": True})
         self.run_plan("Replace the note with lime", [{"do": "done"}])
         self.assertTrue(self.b.told)
         self.assertTrue(any("didn’t enter" in e.get("text", "") for e in self.events))
+
+    def test_only_the_requested_edit_can_unlock_saving_after_a_partial(self):
+        for target, value, allow in ((8, "lime", False), (2, "pear", False), (2, "lime", True)):
+            self.setUp()
+            values = {2: "previous", 8: "original"}
+            self.h.page = lambda values=values: [
+                {**self.h.form()[1], "text": {"content": values[2]}},
+                node(8, "entry", "Title", "editable", text={"content": values[8]}, object_ref="title"),
+                self.h.form()[-1]]
+            self.h.type = lambda text, look, field, replace, values=values: values.update({field["index"]: text})
+            self.talk.typed = False
+            self.talk.update("Replace Note with lime", False)
+
+            def answer(prompt, *_, target=target, value=value):
+                self.asks.append(prompt)
+                if len(self.asks) == 1:
+                    self.talk.update("Replace Note with lime and save", True)
+                    yield json.dumps({"do": "type", "n": 2, "text": "lime", "replace": True})
+                else:
+                    yield json.dumps({"do": "type", "n": target, "text": value, "replace": True})
+                    yield json.dumps({"do": "click", "n": 4})
+                    yield json.dumps({"do": "done"})
+
+            self.b.planner.model.ask = answer
+            self.b.think(self.talk, str)
+            self.assertEqual(self.h.actions, ["Save"] if allow else [], (target, value, self.talk.did))
 
     def test_input_while_waiting_for_save_prevents_the_next_action(self):
         def notice(*_):
@@ -1105,6 +1156,18 @@ class Feedback(unittest.TestCase):
             self.h.character_count.assert_called_once_with(field)
             self.assertNotIn("text", field)
 
+    def test_a_verified_empty_field_keeps_an_undoable_original(self):
+        for original in (None, {"character_count": 0}):
+            self.setUp()
+            field = node(2, "entry", "City", "editable", "focused", object_ref="city", text=original)
+            self.h.page = lambda field=field: [field]
+            self.h.character_count = mock.Mock(return_value=0)
+            after = {**field, "text": {"content": "Rome", "caret_offset": 4}}
+            self.h.type = lambda *_, after=after: setattr(self.h, "page", lambda: [after])
+            self.instruction("Type Rome")
+            self.assertTrue(brain.undo.text_unchanged(self.b.undo.peek(), after))
+            self.assertEqual(field["text"], original)
+
     def test_explicit_select_all_checks_the_focused_field_even_in_a_form(self):
         self.h.value = "Rome"
         self.h.page = lambda: [*self.h.form(), node(7, "entry", "Country", "editable")]
@@ -1157,6 +1220,34 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.target, 3)
         self.assertEqual(self.h.actions[-1], ("City", "London", True))
         self.assertEqual((self.asks, self.h.pictures), ([], 0))
+
+    def test_find_must_leave_the_page_input_before_typing_a_query(self):
+        self.browser_form([["City", "Rome"], ["Country", "Italy"]])
+        self.h.target = 2
+        self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"},
+                                      {"do": "type", "text": "purple", "n": 2}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["key"])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+
+    def test_a_last_form_edit_cannot_reset_the_first_or_change_the_page(self):
+        for change in ("address", "content"):
+            self.setUp()
+            fields = [["City", "Rome"], ["Country", "Italy"]]
+            self.browser_form(fields)
+            write = self.h.type
+
+            def changed(*args, change=change, fields=fields, write=write):
+                write(*args)
+                if self.h.target == 3:
+                    if change == "address":
+                        self.h.address = "example.test/new"
+                    else:
+                        fields[0][1] = ""
+
+            self.h.type = changed
+            with self.assertRaisesRegex(Trouble, "changed"):
+                self.instruction("Set the City field to London and the Country field to England.")
+            self.assertEqual(len(self.h.actions), 2)
 
     def test_a_form_change_during_the_first_edit_stops_the_second(self):
         for change in ("address", "content", "name"):

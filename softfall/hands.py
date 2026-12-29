@@ -674,6 +674,16 @@ class Hands:
         self.key((CMD, "a"))
         self.pause(0.05)
 
+    def check_field(self, node, look):
+        # The Mac password check may have just read the window again after
+        # requesting focus. Never type when that read puts the caret elsewhere.
+        current = getattr(self, "look_now", None)
+        if node and current and current is not look and not current.stale:
+            focused = current.typing.get("focused")
+            fields = [n for n in current.nodes if n.get("index") == focused or "focused" in (n.get("states") or ())]
+            if (focused is not None or fields) and rematch(node, current) not in fields:
+                raise Trouble("The cursor is in a different field. I didn’t type anything.")
+
     def write(self, text, look, node, replace):
         at_caret = node is None
         node = node or look.field(text)
@@ -691,14 +701,7 @@ class Hands:
         # GTK 4 calls a password field a plain text box, but it tells the input method what it is.
         if self.send("secret"):
             raise Trouble("I don’t type passwords.")
-        # The Mac password check may have just read the window again after
-        # requesting focus. Never type when that read puts the caret elsewhere.
-        current = getattr(self, "look_now", None)
-        if node and current and current is not look and not current.stale:
-            focused = current.typing.get("focused")
-            fields = [n for n in current.nodes if n.get("index") == focused or "focused" in (n.get("states") or ())]
-            if (focused is not None or fields) and rematch(node, current) not in fields:
-                raise Trouble("The cursor is in a different field. I didn’t type anything.")
+        self.check_field(node, look)
         self.alive()
         self.stay()
         text = text.replace("\r\n", "\n").replace("\r", "\n")

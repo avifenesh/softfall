@@ -487,7 +487,8 @@ def assess(before, after, desk, kind, what, meta, request):
         if here and kind == "key" and what == f"{CMD}+f" and not search_focus(before):
             if search_focus(after):
                 return "ok", "search field focused"
-            if (field := single_editor(before)) and "focused" in (rematch(field, after) or {}).get("states", ()):
+            if any("editable" in (n.get("states") or ()) and "focused" in n["states"]
+                   and "focused" in ((rematch(n, after) or {}).get("states") or ()) for n in before.nodes):
                 return "unverified", "The editor still has focus. I couldn’t confirm Find opened."
         if here and kind == "key" and what == "Escape" and search_focus(before):
             if not search_focus(after) and any(
@@ -786,7 +787,8 @@ def literal_edit(text, look, desk):
     if len(clauses) == 2:
         if norm(clauses[1]) not in ("save", "save it", "click save", "press save", "click the save button"):
             return None
-        buttons = [n for n in look.nodes if norm(n.get("name") or "") == "save"]
+        # GTK exposes the label inside a button as a second, inert node.
+        buttons = [n for n in look.nodes if n.get("role") in CLICKABLE and norm(n.get("name") or "") == "save"]
         if len(buttons) == 1 and buttons[0].get("role") in ("button", "push button") and look.clickable(buttons[0]):
             save = buttons[0]
         elif not buttons and norm(clauses[1]) in ("save", "save it"):
@@ -1287,7 +1289,7 @@ class Talk:
         self.outcome = None
         self.destination = None  # window and optional browser address opened during this request
         self.unchecked_edit = False
-        self.pending_edit = False  # a partial plan suggested typing but the step was discarded
+        self.pending_edits = []  # edits discarded while the spoken request was still changing
         self.reading = False  # getting the initial view is not an action that "stop" needs to interrupt
         self.dispatched = set()
         self.doubt = False  # it may not be for Softfall at all, so the deciding model confirms it
@@ -1298,6 +1300,31 @@ class Talk:
         self.final_due = 0.0  # latest time to wait for an imminent final transcript
         self.sure = 0  # how surely it is for Softfall, when another model has written the words since
         self.speculative = False  # started early while a secondary speech.Reader is still verifying the utterance
+
+    def defer_edit(self, look, step):
+        value = str(step.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
+        if "n" in step:
+            node = next((n for n in look.nodes if n.get("index") == step["n"]), None)
+        else:
+            node = Planner.field(None, look, value)
+        # Keep only identity, not the current contents of the field.
+        target = {k: node.get(k) for k in ("object_ref", "role", "name", "bounds")} if node else None
+        item = ((look.win or {}).get("id"), target, value, step.get("replace") is True)
+        if item not in self.pending_edits:
+            self.pending_edits.append(item)
+
+    def verified_edit(self, before, after, node, value):
+        """Only a verified write of the outstanding value in its own field can unlock Save."""
+        if not self.pending_edits or not node or not before.win:
+            return
+        original = rematch(node, before)
+        if not original:
+            return
+        self.pending_edits = [
+            (win, field, text, replace) for win, field, text, replace in self.pending_edits
+            if (win is None or win != before.win.get("id") or not field or rematch(field, before) is not original
+                or text != value or replace and field_text(after, rematch(node, after)) != text)
+        ]
 
     def update(self, text, final):
         if text and not self.first:
@@ -1590,7 +1617,7 @@ class Planner:
                         if do not in ("wait", "done"):
                             deferred = True
                             if do == "type":
-                                talk.pending_edit = True
+                                talk.defer_edit(source, step)
                         more = True
                         break
                 if observed and ("n" in step or "x" in step or "from" in step):
@@ -1638,7 +1665,7 @@ class Planner:
                         if do not in ("wait", "done"):
                             deferred = True
                             if do == "type":
-                                talk.pending_edit = True
+                                talk.defer_edit(look, step)
                         more = True
                         break
                     if do == "done" and not blind:
@@ -1646,7 +1673,7 @@ class Planner:
                             brain.say(talk.outcome.detail)
                         elif talk.unchecked_edit and not spoke:
                             brain.say("I sent the text but couldn’t verify the field.")
-                        elif talk.pending_edit and not spoke:
+                        elif talk.pending_edits and not spoke:
                             brain.say("I didn’t enter the text.")
                         return
                     if do == "done":
