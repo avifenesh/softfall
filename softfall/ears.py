@@ -224,25 +224,36 @@ class StreamingDecoder:
         # At end of turn the last frame supplies a local noise estimate. Keep the
         # threshold relative to the word for quiet microphones.
         noise = float(np.sqrt(np.mean(audio[-audio_in.FRAME:] ** 2)))
-        active = np.flatnonzero(magnitude > max(float(magnitude.max()) * 0.01, 5 * noise))
+        peak = float(magnitude.max())
+        active = np.flatnonzero(magnitude > max(peak * 0.01, 5 * noise))
         if not len(active) or active[-1] - active[0] >= LEAST:
             return text
         # VAD starts at a frame boundary. Give short replies the same context regardless of that alignment.
         margin = RATE // 50
         word = audio[max(0, active[0] - margin) : active[-1] + 1 + margin]
         # Parakeet can hear a brief "no" as "yeah", even with clean margins.
-        slow = getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:yes|now|note)[.!?]*", text, re.I)
+        speeds = (1.0,)
+        if getattr(self.asr, "name", "") == "nemo-conformer-tdt" and not re.fullmatch(r"(?:yes|note)[.!?]*", text, re.I):
+            now = bool(re.fullmatch(r"now[.!?]*", text, re.I))
+            if not now:
+                speeds = (0.95, 0.65)
+            if peak < 1 / 64:
+                # Normalize only the veto reading. Keep the original samples
+                # for transcription, speaker matching and any affirmative reply.
+                word = word / peak
+                if now:
+                    speeds = (1.0, 0.95)
         # A quiet correction still gets a full read. If the cropped word is identical
         # at pause and end of turn, the veto need not go through the decoder twice.
-        if self.last_reply is None or slow != self.last_reply[1] or not np.array_equal(word, self.last_reply[0]):
+        if self.last_reply is None or speeds != self.last_reply[1] or not np.array_equal(word, self.last_reply[0]):
             # A large stretch can turn a real yes into a no. Use it only if
             # a slight speed change still leaves the word unclear in noise.
-            for speed in ((0.95, 0.65) if slow else (1.0,)):
+            for speed in speeds:
                 sample = word if speed == 1 else np.interp(np.arange(0, len(word), speed), np.arange(len(word)), word).astype(np.float32)
                 again = self._recognize(np.concatenate([self.quiet, sample, self.quiet]))
                 if _YES_REPLY.fullmatch(again) or (again and not _SHORT_REPLY.fullmatch(again)):
                     break
-            self.last_reply = word, slow, bool(_NEGATIVE_REPLY.fullmatch(again))
+            self.last_reply = word, speeds, bool(_NEGATIVE_REPLY.fullmatch(again))
         return "No." if self.last_reply[2] else text
 
     def _commit_and_slide(self, tail_audio, tail_tokens, window_end):
@@ -714,7 +725,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                 identify()
                 if name and name != "?":
                     last_who, last_who_at = name, frame_at
-                if text and (poll or not _SHORT_REPLY.fullmatch(text)):
+                # "No" can still grow into "note" before the first pause.
+                if text and (poll or not (_SHORT_REPLY.fullmatch(text) or _NEGATIVE_REPLY.fullmatch(text))):
                     extra = {"pause_ms": pause_ms} if pause_ms else {}
                     if poll:
                         extra = _eval_turn(turn, turn_tail(speech), pause_ms)

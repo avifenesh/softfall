@@ -325,7 +325,7 @@ class Speech(unittest.TestCase):
                 final = "Put apricot in the note and save it."
                 rec = brain.Brain.__new__(brain.Brain)
                 rec.talk, rec.unread, rec.who = talk, None, None
-                rec.busy, rec.conf = True, {}
+                rec.busy, rec.holding, rec.conf = True, False, {}
 
                 def hear(text, final, who):
                     talk.who = who

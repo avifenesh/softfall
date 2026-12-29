@@ -25,9 +25,9 @@ class VadLevel:
 
     def gain(self, frame):
         # Release over about half a second, but react to a loud onset in
-        # this frame. Only lift peaks below -36 dBFS, by at most 18 dB.
+        # this frame. Only lift peaks below -30 dBFS, by at most 18 dB.
         self.peak = max(self.peak * 0.94, float(np.abs(frame).max()))
-        target = 1 / 64
+        target = 1 / 32
         return max(1.0, target / max(self.peak, target / 8))
 
 

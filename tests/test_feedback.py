@@ -209,6 +209,55 @@ class Feedback(unittest.TestCase):
         self.assertEqual((len(self.asks), self.asks[0][1]), (1, "pixels"))
         self.assertEqual((self.h.reads, self.h.pictures, self.h.pauses), (1, 1, []))
 
+    def test_close_waits_for_a_refusal_begun_during_its_countdown(self):
+        for mode in ("speech", "onset", "silence", "noise", "unfinished"):
+            self.setUp()
+            self.b.busy = True
+            self.b.stop = mock.Mock(side_effect=brain.Stopped)
+            tick = 0
+
+            def step(seconds, mode=mode):
+                nonlocal tick
+                tick += 1
+                self.assertLess(tick, 100)
+                if tick == 8:
+                    if mode in ("speech", "unfinished"):
+                        self.b.take({"t": "speech"})
+                    elif mode in ("onset", "noise"):
+                        self.b.take({"t": "level", "v": 0.6})
+                if tick == 12 and mode == "onset":
+                    self.b.take({"t": "speech"})
+                if tick == 19 and mode in ("speech", "onset"):
+                    self.b.take({"t": "final", "who": None, "text": "No."})
+
+            self.h.pause = step
+            with mock.patch.object(brain, "time", SimpleNamespace(monotonic=lambda: 100 + tick / 20)):
+                if mode in ("silence", "noise"):
+                    self.b.pause(0.5, "Close")
+                    if mode == "silence":
+                        self.assertEqual(tick, 10)
+                    else:
+                        self.assertLessEqual(tick, 17)
+                else:
+                    with self.assertRaises(brain.Stopped, msg=mode):
+                        self.b.pause(0.5, "Close")
+                    self.assertEqual(tick, 70 if mode == "unfinished" else 19)
+            self.assertFalse(self.b.holding)
+
+    def test_isolated_spoken_stopped_cancels_active_work_only_at_the_end(self):
+        for holding, busy, words, final, typed, cancels in (
+                (True, False, "Stopped.", True, False, True),
+                (False, True, "Stopped", True, False, True),
+                (True, False, "Stopped", False, False, False),
+                (False, True, "Stopped at the light", True, False, False),
+                (False, False, "Stopped", True, False, False),
+                (False, True, "Stopped", True, True, False)):
+            self.setUp()
+            self.b.holding, self.b.busy = holding, busy
+            self.b.stop = mock.Mock()
+            self.b.hear(words, final, typed=typed, settled=True)
+            self.assertEqual(self.b.stop.called, cancels, (words, final, holding, busy))
+
     def test_reading_a_stale_view_is_not_a_task_for_partial_stop_to_cancel(self):
         self.b.take({"t": "speech"})
         self.assertFalse(self.b.jobs.empty())

@@ -493,6 +493,41 @@ class PeopleTests(unittest.TestCase):
 
 
 class EarsListenTests(unittest.TestCase):
+    def test_low_onsets_reach_the_detector_with_bounded_gain(self):
+        level = people.VadLevel()
+        self.assertAlmostEqual(level.gain(np.full(sound.FRAME, 0.01, np.float32)) * 0.01, 1 / 32)
+        self.assertEqual(level.gain(np.full(sound.FRAME, 0.4, np.float32)), 1)
+        self.assertEqual(people.VadLevel().gain(np.zeros(sound.FRAME, np.float32)), 8)
+
+    def test_quiet_parakeet_veto_leaves_the_original_and_positive_reading_alone(self):
+        quiet = np.zeros(10 * sound.FRAME, np.float32)
+        word = np.full(8 * sound.FRAME, 0.01, np.float32)
+        backend = types.SimpleNamespace(name="nemo-conformer-tdt", recognize=mock.Mock())
+        decoder = ears.StreamingDecoder(backend)
+        for first in ("Yeah.", "Now."):
+            backend.recognize.side_effect = ["Now.", "No."]
+            self.assertEqual(decoder.check_reply([quiet, word, quiet], first), "No.")
+            self.assertAlmostEqual(float(np.abs(backend.recognize.call_args.args[0]).max()), 1)
+        self.assertEqual(backend.recognize.call_count, 4)
+        self.assertAlmostEqual(float(word[0]), 0.01)
+        backend.recognize.side_effect = ["Yes.", "Yes."]
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yes."), "Yes.")
+        self.assertAlmostEqual(float(np.abs(backend.recognize.call_args.args[0]).max()), 0.01)
+        self.assertEqual(decoder.check_reply([quiet, word, quiet], "Yeah."), "Yeah.")
+
+    def test_a_partial_syllable_in_note_does_not_veto_a_pending_action(self):
+        quiet, word = np.zeros(sound.FRAME, np.float32), np.full(sound.FRAME, 0.1, np.float32)
+        frames = [quiet] * 12 + [word] * 12 + [quiet] * 23
+        script = [(False, 0)] * 12 + [(True, 0)] * 34 + [(False, 1)]
+        everyone = types.SimpleNamespace(known={}, reload=lambda: None)
+
+        def recognize(audio):
+            return "No." if len(audio) < int(0.35 * sound.RATE) + 13 * sound.FRAME else "Note."
+
+        events = self._run_listen(frames, script, recognize, everyone)
+        self.assertEqual(events[-1]["text"], "Note.")
+        self.assertFalse(any(e.get("text") == "No." for e in events))
+
     def test_quiet_speech_reaches_detector_without_changing_asr_or_voice_print(self):
         quiet, loud = (np.full(sound.FRAME, v, np.float32) for v in (0.002, 0.7))
         seen, heard, scored = [], [], []

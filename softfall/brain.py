@@ -306,6 +306,7 @@ class Brain:
         self.came = None, 0.0  # the last window that came to the front without your hands, and when
         self.opened = time.monotonic()
         self.holding = False
+        self.replying, self.last_sound = False, 0.0
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
         self.close_target = ""
         self.busy, self.told = False, False  # doing something, and whether it said something in words meanwhile
@@ -1137,22 +1138,31 @@ class Brain:
     def pause(self, seconds, line, over=lambda: False, spot=None):
         """Show a line while time runs out around the control, or on the orb. Esc, "no" and your own hands end the whole request."""
         with self.board:
+            self.replying, self.last_sound = False, 0.0
             self.holding, self.showing, self.late = True, False, ""  # from here on no other line takes its place
         self.shell.send(t="hold", ms=int(seconds * 1000), **(spot or {}))
         self.shell.send(t="say", text=line, ms=int(seconds * 1000))
         log("hold", what=line)
-        began, extended = time.monotonic(), False
+        began = time.monotonic()
+        deadline = extended = began + seconds
         try:
             # Somebody who is in the middle of answering may finish.
             while not over():
-                elapsed = time.monotonic() - began
-                if elapsed >= seconds:
-                    if not (self.asked and self.heard and elapsed < seconds + 3):
+                now = time.monotonic()
+                if now >= deadline:
+                    answering = self.replying or self.asked and self.heard
+                    # A level frame arrives before speech detection. Allow the
+                    # recognizer's pre-roll for a last-moment onset. Continuous
+                    # noise cannot keep moving the end of the countdown.
+                    until = deadline + 3 if answering else min(self.last_sound, deadline) + 0.35
+                    if now >= until:
+                        if self.replying and not self.asked:
+                            self.late = "I stopped because you were still speaking."
+                            raise Stopped
                         break
-                    if not extended:
-                        extended = True
-                        left_ms = max(1, int((seconds + 3 - elapsed) * 1000))
-                        self.shell.send(t="hold_extend", ms=left_ms)
+                    if until > extended:
+                        extended = until
+                        self.shell.send(t="hold_extend", ms=max(1, round((until - now) * 1000)))
                 self.hands.pause(0.05)
                 if self.touched > began:
                     self.late = "Cancelled."
@@ -1160,6 +1170,7 @@ class Brain:
             self.shell.send(t="say", text="")
         finally:
             self.holding = False
+            self.replying, self.last_sound = False, 0.0
             if self.late:
                 self.say(self.late)
 
@@ -2094,7 +2105,14 @@ class Brain:
             and hasattr(self, "undo")
             and self.undo.can_undo()
         )
-        if final and not is_idle_undo and (bare(raw) in NOW or self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry)):
+        # A short spoken "stop" can acquire a past-tense ending. Only act on
+        # the whole isolated word during work, never on a fragment of speech.
+        stopped = not typed and not self.carry and (working or self.holding) and norm(raw) == "stopped"
+        if self.holding and refuses(raw, final):
+            self.stop()
+            return
+        if final and not is_idle_undo and (stopped or bare(raw) in NOW or (
+                self.carry and not self.asked and bare(raw) in STOP and not WRITE.search(self.carry))):
             if bare(raw) == "stop watching":
                 with self._watch_lock():
                     self.watches.clear()
@@ -2112,7 +2130,7 @@ class Brain:
         self.heard = "" if final else text
         working = not self.talk.reading and (self.busy and not self.glancing or not self.jobs.empty())
         # Before the sentence is over, "stop" may still become "stop the timer". While something runs it cannot wait for that.
-        if (working or self.holding) and bare(raw) in NOW or (self.holding and (refuses(raw, ended) or refuses(text))) or (
+        if (working or self.holding) and bare(raw) in NOW or self.holding and refuses(text) or (
             working and re.search(r"[.,;!?]\s+(?:no,?\s+)?(?:stop|cancel|never ?mind)[.!]?$", text, re.IGNORECASE)
         ):
             self.stop()
@@ -2254,6 +2272,20 @@ class Brain:
             self.draw()
 
     def take(self, e):
+        if self.holding:
+            if e["t"] == "speech":
+                self.replying = True
+            elif e["t"] == "level" and e["v"] > 0:
+                self.last_sound = e.get("at", time.monotonic())
+            elif e["t"] == "final":
+                # Process a refusal before releasing the worker to act.
+                try:
+                    return self.handle(e)
+                finally:
+                    self.replying, self.last_sound = False, 0.0
+        return self.handle(e)
+
+    def handle(self, e):
         kind, sound = e["t"], e.pop("sound", None)
         if kind not in ("level", "desk", "broke", "read"):
             log("event", event=e)
