@@ -955,10 +955,10 @@ class Planner:
             # Recognition continues while the decider and the desktop reply. Send the latest
             # words on this turn so a correction does not cost a second planner round.
             if not final:
-                # A new poll of the same pause can shorten the wait. Resumed
-                # speech clears the deadline and a later poll cannot extend it.
+                # The recognizer's first end signal bounds this wait. A new
+                # utterance or resumed speech clears the deadline.
                 due = talk.final_due
-                while due and not talk.final and (remaining := min(due, talk.final_due) - time.monotonic()) > 0:
+                while due and not talk.final and talk.final_due == due and (remaining := due - time.monotonic()) > 0:
                     hands.pause(min(0.02, remaining))
                 final, text = talk.final, left(talk.text)
                 while not text and not final:

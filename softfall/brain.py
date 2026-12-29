@@ -1922,15 +1922,19 @@ class Brain:
         elif kind == "partial":
             talk, text, over = self.talk, e["text"], e.get("over")
             self.who = e.get("who", self.who)
-            talk.final_due = e.get("final_due", 0.0) if self.who != "" else 0.0
             stable = talk.text == text and talk.who == self.who
-            # Before the first turn poll, use only a stable transcript or a complete question.
-            ending = e.get("quiet") and (stable or text.endswith(("?", "؟", "？"))) if over is None else over >= 0.85
-            check = self.who != "" and e.get("pause_ms") and ending
-            if not check:
+            quiet = e.get("quiet") or ("over" in e and e.get("pause_ms"))
+            # Keep the first deadline for one pause. Buffered frames can
+            # shorten later estimates or change the score without new speech.
+            if not stable or not quiet or self.who == "":
+                talk.final_due = 0.0
                 talk.early_check = None
+            if not talk.final_due and self.who != "":
+                talk.final_due = e.get("final_due", 0.0)
+            # Before the first turn poll, use only a stable transcript or a complete question.
+            ending = (stable or text.endswith(("?", "؟", "？"))) if over is None else over >= 0.85
             self.hear(text, False, self.who)
-            if check:
+            if self.who != "" and quiet and ending:
                 self.check_during_pause(talk, text)
         elif kind == "again":
             self.hear(self.heard.removeprefix(self.carry).strip(), False, self.who)

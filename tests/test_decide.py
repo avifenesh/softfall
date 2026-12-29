@@ -271,29 +271,41 @@ class Speech(unittest.TestCase):
         self.assertNotIn("nose", planned[0])
 
     def test_a_guard_decision_just_before_the_end_uses_the_final_transcript(self):
-        for cue, expect_final in (("ending", True), ("updated", True), ("expired", False), ("resumed", False), ("none", False)):
+        for cue, expect_final in (("ending", True), ("updated", True), ("lower", True), ("shorter", True), ("expired", False), ("resumed", False), ("none", False)):
             with self.subTest(cue=cue):
                 talk, asked, waits = Talk(), [], []
                 talk.update("Put apricot in the nose", False)
                 final = "Put apricot in the note and save it."
                 rec = brain.Brain.__new__(brain.Brain)
                 rec.talk, rec.unread, rec.who = talk, None, None
-                rec.hear = lambda text, final, who: talk.update(text, final)
+                rec.busy, rec.conf = True, {}
+
+                def hear(text, final, who):
+                    talk.who = who
+                    talk.update(text, final)
+
+                rec.hear = hear
 
                 def decide(*_):
-                    latest = {"t": "partial", "text": final, "who": "known"}
+                    latest = {"t": "partial", "text": final, "who": "known", "quiet": True, "pause_ms": 256, "over": 0.93}
                     if cue != "none":
                         latest["final_due"] = time.monotonic() + (-1 if cue == "expired" else 0.12)
                     rec.take(latest)
+                    if cue == "shorter":
+                        # Buffered frames can be processed faster than real time.
+                        rec.take({**latest, "pause_ms": 512, "final_due": time.monotonic() - 0.01})
                     if cue == "resumed":
                         rec.take({"t": "partial", "text": final + " Then", "who": "known"})
                     return True
 
                 def pause(seconds):
                     waits.append(seconds)
-                    if cue == "updated" and len(waits) == 1:
-                        # Another poll of the same pause arrives before the recognizer finishes.
-                        rec.take({"t": "partial", "text": final, "who": "known", "final_due": time.monotonic() + 0.09})
+                    if cue in ("updated", "lower") and len(waits) == 1:
+                        # A lower score may remove the fast end signal without new speech.
+                        poll = {"t": "partial", "text": final, "who": "known", "quiet": True, "pause_ms": 384, "over": 0.68}
+                        if cue == "updated":
+                            poll.update(over=0.91, final_due=time.monotonic() + 0.09)
+                        rec.take(poll)
                         return
                     talk.update(final, True)
 
