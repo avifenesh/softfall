@@ -2459,7 +2459,10 @@ class Feedback(unittest.TestCase):
         def touched():
             self.b.take({"t": "user"})
 
-        for came in (touched, lambda: self.retitled("Chat", id=8, app="Chat")):
+        def gone():
+            self.b.take({"t": "desk", "focus": None, "windows": []})
+
+        for came in (touched, gone, lambda: self.retitled("Chat", id=8, app="Chat")):
             for step in ({"do": "click", "n": 2}, {"do": "type", "text": "hello"}):
                 self.setUp()
                 self.came, read = None, self.h.read

@@ -1948,7 +1948,7 @@ class Planner:
                     before_change = look
                     brain.fresh.clear()
                     look = brain.see(talk)
-                    if brain.touched > before_change.at or another(before_change.win, hands.desk) or another(look.win, hands.desk):
+                    if not look.win or brain.touched > before_change.at or another(before_change.win, hands.desk) or another(look.win, hands.desk):
                         # The person, or another window, came in during the reading.
                         talk.outcome = Observation(look, "unverified", "The window changed while I was waiting. I left it alone.")
                         brain.say(talk.outcome.detail)
@@ -1957,7 +1957,7 @@ class Planner:
                     page = before_change.typing.get("address_bar") is not None or BROWSER.search((look.win or {}).get("app") or "")
                     if (do not in ("click", "point") or "n" not in step or talk.outcome.status != "ok"
                             or page and not same_address(before_change, look)):
-                        more = True  # only a named control on the same page is sure to be the one it meant
+                        more = True  # only a named control goes on, and in a browser only at the same address
                         break
                 if observed and ("n" in step or "x" in step or "from" in step):
                     # The stream still refers to the view sent with the prompt. Never
@@ -2021,7 +2021,7 @@ class Planner:
                         more = True  # it clicked by eye, so it checks once
                         break
                     if do == "wait":
-                        more, waited = not final, bool(final and did)
+                        more, waited = not final, bool(final and did) and not (talk.outcome and talk.outcome.problem)
                         break
                     final = end != "ready"
                 stale = look.replaced or look is getattr(hands, "look_now", None) and not brain.fresh.is_set()
