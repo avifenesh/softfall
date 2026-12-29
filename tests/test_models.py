@@ -1,6 +1,7 @@
 """Settings, keys, both API shapes and what may run before the sentence ends, against stand-ins."""
 
 import gc
+import io
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import urllib.error
 import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -601,6 +603,20 @@ class Here(Base):
     def test_nothing_runs(self):
         with self.assertRaisesRegex(models.Trouble, "No model server runs"):
             list(models.connect(self.local(), "").ask("hello", lambda: None))
+
+    def test_model_discovery_closes_error_responses(self):
+        url = "http://127.0.0.1:11434/v1"
+        for status in (401, 404):
+            body = io.BytesIO()
+            error = urllib.error.HTTPError(url, status, "Unavailable", {}, body)
+            self.addCleanup(error.close)
+            # A second request checks which model is already loaded.
+            catalog = io.BytesIO(b'{"data":[{"id":"small","owned_by":"library"}]}')
+            replies = [error] if status == 401 else [catalog, error]
+            with unittest.mock.patch.object(models.near, "open", side_effect=replies):
+                found = models.look(url)
+            self.assertEqual(found["locked"], status == 401)
+            self.assertTrue(body.closed)
 
     def test_found_with_the_model_that_is_loaded(self):
         self.serve("vllm", [], status=401)

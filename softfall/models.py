@@ -1285,8 +1285,14 @@ def look(url, secret=""):
     out = {"name": PORTS.get(urllib.parse.urlsplit(url).port, "A server"), "url": url, "models": [], "model": "", "locked": False, "hears": []}
 
     def get(at):
-        with near.open(urllib.request.Request(at, headers={"Authorization": "Bearer " + secret} if secret else {}), timeout=1.5) as res:
-            return json.loads(res.read(8_000_000))
+        request = urllib.request.Request(at, headers={"Authorization": "Bearer " + secret} if secret else {})
+        try:
+            with near.open(request, timeout=1.5) as res:
+                return json.loads(res.read(8_000_000))
+        except urllib.error.HTTPError as err:
+            # A rejected request raises before entering the response context.
+            err.close()
+            raise
 
     try:
         raw_models = get(url + "/models")
