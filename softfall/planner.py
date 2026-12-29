@@ -1784,6 +1784,13 @@ class Planner:
                 if getattr(self.brain, "_shut_down", False) is not True:
                     self.connect()
 
+    def moved_on(self, look, talk):
+        """The same window changed after a step of its own that went well, and the person left it alone."""
+        brain, focus = self.brain, self.hands.desk["focus"] or {}
+        return (not brain.fresh.is_set() and look is getattr(self.hands, "look_now", None) and look.win and focus.get("id") == look.win["id"]
+                and brain.touched <= look.at and talk.outcome and not talk.outcome.problem
+                and not talk.unchecked_edit and not talk.pending_edits)
+
     def _early_ok(self, step, look, text, paused=False, speculative=False):
         if speculative and step.get("do") not in ("open", "scroll"):
             return False
@@ -1878,7 +1885,8 @@ class Planner:
             shows = now, seen and seen.data, som_used
             # What it has seen already costs time and money again and tells it nothing.
             ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
-            ask += f"The whole request: {words}. Continue, or done." if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
+            further = "Continue if it asks for more now. If it is finished, or they want you to stop here or wait for them, done." if did else "Continue, or done."
+            ask += f"The whole request: {words}. {further}" if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
             if seen and shows != sent:
                 ask += f"\nThe picture is {seen.w} by {seen.h}."
                 if som_used:
@@ -1932,6 +1940,16 @@ class Planner:
                             deferred = True
                             if do == "type":
                                 talk.defer_edit(source, step, base)
+                        more = True
+                        break
+                if final and observed and do in ("click", "type", "drag", "key", "scroll", "point") and self.moved_on(look, talk):
+                    # Its own click changed the title a moment after it was checked.
+                    before_change = look
+                    brain.fresh.clear()
+                    look = brain.see()
+                    state_hash = ui_state_hash(look)
+                    if ("n" not in step or not look.win or look.win["id"] != before_change.win["id"]
+                            or before_change.typing.get("address_bar") is not None and not same_address(before_change, look)):
                         more = True
                         break
                 if observed and ("n" in step or "x" in step or "from" in step):

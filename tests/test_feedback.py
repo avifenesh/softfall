@@ -2389,6 +2389,89 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.talk.did[-1]["status"], "failed")
         self.assertTrue(self.b.told)
 
+    def switches(self, late, *steps, text="Turn on Alpha and Beta"):
+        """Two switches. late happens after the first step was checked, while the rest of the answer is still on its way."""
+        on = set()
+        self.names = ["Alpha", "Beta"]
+        self.h.page = lambda: [node(i, "check box", n, *(["checked"] if n in on else []), object_ref=n)
+                               for i, n in enumerate(self.names, 1)]
+        self.h.click = lambda n, *_: (self.h.actions.append(n["name"]), on.add(n["name"]))
+
+        def answer(prompt, *_):
+            self.asks.append(prompt)
+            if len(self.asks) > 1:
+                yield json.dumps({"do": "done"})
+                return
+            yield json.dumps({"do": "click", "n": 1})
+            late()
+            yield from map(json.dumps, steps or ({"do": "click", "n": 2}, {"do": "done"}))
+
+        self.b.planner.model.ask = answer
+        self.talk.update(text, True)
+        self.b.think(self.talk, str)
+        return " ".join(e["text"] for e in self.events if e["t"] == "say")
+
+    def test_a_title_that_follows_its_own_click_does_not_end_the_request(self):
+        said = self.switches(lambda: self.retitled("On: Alpha"))
+        self.assertEqual(self.h.actions, ["Alpha", "Beta"])
+        self.assertEqual(len(self.asks), 1)
+        self.assertNotIn("changed", said)
+
+    def test_after_its_own_click_the_same_control_is_found_again_or_asked_for(self):
+        def moved():
+            self.names[:] = ["Gamma", "Alpha", "Beta"]
+            self.retitled("On: Alpha")
+
+        self.switches(moved)
+        self.assertEqual(self.h.actions, ["Alpha", "Beta"])
+        self.setUp()
+
+        def gone():
+            self.names[:] = ["Alpha", "Gamma"]
+            self.retitled("On: Alpha")
+
+        self.switches(gone)
+        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+        self.setUp()
+        self.switches(lambda: self.retitled("On: Alpha"), {"do": "key", "keys": "Tab"})
+        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))  # it names no control, so it looks first
+
+    def test_after_its_own_click_another_page_is_looked_at_first(self):
+        for address, asked in (("example.com/a", 1), ("example.com/b", 2)):
+            self.setUp()
+            self.address, read = "example.com/a", self.h.read
+
+            def page(win, words=False, read=read):
+                look = read(win, words)
+                look.nodes.append(node(9, "entry", "Address", "editable", object_ref="bar", text={"content": self.address}))
+                look.typing["address_bar"] = 9
+                return look
+
+            def late(address=address):
+                self.address = address
+                self.retitled("On: Alpha")
+
+            self.h.read = page
+            self.switches(late)
+            self.assertEqual((self.h.actions, len(self.asks)), (["Alpha", "Beta"][:3 - asked], asked))
+
+    def test_a_change_that_is_not_its_own_still_ends_the_request(self):
+        def touched():
+            self.retitled("On: Alpha")
+            self.b.touched = time.monotonic()
+
+        for late in (touched, lambda: self.retitled("Another", id=8)):
+            self.setUp()
+            self.switches(late)
+            self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 1))
+
+    def test_after_a_step_it_is_asked_whether_the_person_wants_it_to_wait(self):
+        # "wait" can also come in the middle of a plain request, so it does not end one by itself.
+        self.switches(lambda: None, {"do": "wait"}, text="Turn these on one at a time, then wait for me")
+        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+        self.assertNotIn("wait for them", self.asks[0])
+        self.assertIn("wait for them, done", self.asks[1])
+
     def test_tab_change_while_waiting_for_end_of_speech_stops_the_action(self):
         def settle(*_args, **_kwargs):
             self.b.busy = True
