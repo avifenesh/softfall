@@ -1514,7 +1514,8 @@ class DeferredEdit:
         rest = [word for word, _ in due[at:]]
         if words == old:
             # The same short text again. Only a field by name can explain more words, and in a quote nothing can.
-            return not rest or names_the_field(rest, name) and not re.search(r"[\"“”„‘«»]|(?:^|\s)'", split(final)[0])
+            return at == len(words) and (not rest or names_the_field(rest, name)
+                                         and not re.search(r"[\"“”„‘«»(\[]|(?:^|\s)'", split(final)[0]))
         # A new one was written for the finished sentence.
         rest = [word for word in rest if word not in UM]
         return not rest or sum(quote for _, quote in due[:at]) <= 0 and (rest == ["please"] or names_the_field(rest, name) or is_place(rest))
