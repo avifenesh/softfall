@@ -198,7 +198,7 @@ The orb is a drop of light. It ripples with your voice, and your words appear ne
 
 ### Who it listens to
 
-- **Who is speaking.** Read a few lines aloud under Listening to filter out other voices. Short replies and background noise can fool the filter. Keep a safe word for sensitive actions. The voice print is one small file in `~/.local/share/softfall/people`. Until you add one, anybody may speak.
+- **Who is speaking.** Read a few lines aloud under Listening to filter out other voices. If you lower the match threshold, Softfall checks borderline matches again using the loudest 0.8 seconds of speech. Short replies and background noise can still fool the filter. Keep a safe word for sensitive actions. The voice print is one small file in `~/.local/share/softfall/people`. Until you add one, anybody may speak.
 - **Is it for Softfall.** Clear requests start at once, unclear ones wait for the end of the sentence. You can also make it answer only to "Softfall ...", or to every word.
 
 On meeting recordings of 12 people with a distant microphone, 2 to 7% of strangers passed as the speaker and 86 to 96% of the speaker's own sentences were recognized, better with longer ones.

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx as sherpa
 
+import settings
 from sound import RATE, frames
 
 LEAST = int(0.8 * RATE)  # less speech than this says too little about a voice
@@ -58,8 +59,22 @@ class People:
             return None
         if len(audio) < LEAST:
             return "?"
-        v = self.print(audio[-6 * RATE :])
-        name, score = max(((n, float(v @ k)) for n, k in self.known.items()), key=lambda x: x[1])
+
+        def closest(clip):
+            v = self.print(clip)
+            return max(((n, float(v @ k)) for n, k in self.known.items()), key=lambda x: x[1])
+
+        audio = audio[-6 * RATE :]
+        name, score = closest(audio)
+        if self.match < score < settings.DEFAULTS["voice"]["match"] and len(audio) > LEAST:
+            # At lenient settings, silence around a short reply can tip a borderline
+            # match. Check the loudest speech window too, without fishing for a pass.
+            energy = np.concatenate(([0.0], np.cumsum(audio * audio, dtype=np.float64)))
+            start = int(np.argmax(energy[LEAST:] - energy[:-LEAST]))
+            other, second = closest(audio[start : start + LEAST])
+            if other != name:
+                return ""
+            score = (score + second) / 2
         return name if score > self.match else ""
 
 

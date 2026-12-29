@@ -411,6 +411,30 @@ class SoundQueueAndTimestampsTests(unittest.TestCase):
 
 
 class PeopleTests(unittest.TestCase):
+    @unittest.skipIf(getattr(np, "_softfall_shim", False), "needs NumPy signal processing")
+    def test_lenient_filter_requires_the_same_voice_on_a_marginal_match(self):
+        p = people.People("speaker.onnx", "", match=0.11)
+        p.known = {"Dana": np.array([1.0, 0.0]), "Sam": np.array([0.0, 1.0])}
+        quiet = np.zeros(people.LEAST // 2, np.float32)
+        word = np.full(people.LEAST, 0.2, np.float32)
+        audio = np.concatenate([quiet, word, quiet])
+        marginal = np.array([0.16, 0.0])
+        other = np.array([0.14, 0.85])
+        p.print = mock.Mock(side_effect=[marginal, other])
+        self.assertEqual(p.who(audio), "")
+        np.testing.assert_array_equal(p.print.call_args.args[0], word)
+        p.print = mock.Mock(side_effect=[marginal, np.array([0.04, 0.0])])
+        self.assertEqual(p.who(audio), "")
+        p.print = mock.Mock(side_effect=[marginal, np.array([0.10, 0.0])])
+        self.assertEqual(p.who(audio), "Dana")
+        for vector, expected in ((other, "Sam"), (np.array([0.09, 0.0]), "")):
+            p.print = mock.Mock(return_value=vector)
+            self.assertEqual(p.who(audio), expected)
+            p.print.assert_called_once()
+        p.print = mock.Mock(return_value=marginal)
+        self.assertEqual(p.who(word), "Dana")
+        p.print.assert_called_once()
+
     def test_who_distinguishes_too_short_stranger_and_enrolled(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = people.People("speaker.onnx", tmp, match=0.5)
