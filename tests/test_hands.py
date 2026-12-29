@@ -535,7 +535,9 @@ class Memory(unittest.TestCase):
                               ("my password's swordfish, log in", "Clicking Log in"), ("change my password from swordfish to hunter2", "Clicking Save"),
                               ("unlock it with hunter2, that's my password", "Clicking Unlock"), ("use swordfish as the password", "Clicking Log in"),
                               ("התחבר עם הסיסמה swordfish", "Clicking Log in"), ("type my password correct horse swordfish", "Typing correct horse swordfish"),
-                              ("the pin 1234 opens it", "Clicking Open"), ("הסיסמה שלי היא hunter2", "Clicking Log in")):
+                              ("type swordfish in the password field and log in", "Clicking Log in"), ("in the password field type swordfish", "Clicking Log in"),
+                              ("enter hunter2 in the password box and log in", "Clicking Log in"), ("the password field, put swordfish there", "Clicking Log in"),
+                              ("type swordfish into the password", "Clicking Log in"), ("the pin 1234 opens it", "Clicking Open"), ("הסיסמה שלי היא hunter2", "Clicking Log in")):
             self.say(words, *steps)
             told = self.say("scroll the news page")
             self.assertIn("They asked", told)

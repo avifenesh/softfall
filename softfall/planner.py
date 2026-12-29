@@ -1173,9 +1173,9 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
 
 # "Pin these tabs" and "the password settings" name no password that could have been said.
 PASSWORD = re.compile(
-    r"(?!\bpin\b)(?:" + SECRET.pattern + r")\w*(?!\W+(?:settings?|managers?|fields?|box|page|dialog|app)\b)"
-    r"|\b(?:my|the|a|your|our|his|her|their|this|sim|card|bank)\s+pin\b(?!\W+(?:settings?|fields?|box|page|dialog|board)\b)|\bpin\b(?=\W*(?:code|number|is\b|\d{3}))", re.IGNORECASE)
-SAID_BEFORE = re.compile(r"(?=\S{3})\S*\d\S*|(?:\b(?:is|as|for|be)|['’]s)(?:\s+\w+)?\s*$", re.IGNORECASE)
+    r"(?!\bpin\b)(?:" + SECRET.pattern + r")\w*(?!\W+(?:settings?|managers?|page|dialog|app)\b)"
+    r"|\b(?:my|the|a|your|our|his|her|their|this|sim|card|bank)\s+pin\b(?!\W+(?:settings?|page|dialog|board)\b)|\bpin\b(?=\W*(?:code|number|is\b|\d{3}))", re.IGNORECASE)
+SAID_BEFORE = re.compile(r"(?=\S{3})\S*\d\S*|\b(?:type|enter|put|write|paste|fill|use)\b|(?:\b(?:is|as|for|be|in|into|to)|['’]s)(?:\s+\w+)?\s*$", re.IGNORECASE)
 
 
 def unspoken(text):
