@@ -751,6 +751,7 @@ class Talk:
         self.first = 0.0  # when somebody began to say it
         self.did, self.began = [], None  # structured journal entries taken for it, which a second try must not repeat
         self.doubt = False  # it may not be for Softfall at all, so the deciding model confirms it
+        self.early_check = None  # only for this speaker's exact words in this utterance
         self.direct = False  # said to Softfall by name, or soon after a request, so nobody needs to confirm it
         self.paused = False  # silent for a moment, but not known to be finished
         self.final_due = 0.0  # latest time to wait for an imminent final transcript
@@ -762,6 +763,7 @@ class Talk:
             self.first = time.monotonic()
         if text and text != self.text:
             self.text, self.changed = text, time.monotonic()
+            self.early_check = None
         self.final = self.final or final
 
 
@@ -953,10 +955,10 @@ class Planner:
             # Recognition continues while the decider and the desktop reply. Send the latest
             # words on this turn so a correction does not cost a second planner round.
             if not final:
-                # A guard can finish just before the recognizer. Wait at
-                # most one poll, without extending it on a new partial.
+                # A new poll of the same pause can shorten the wait. Resumed
+                # speech clears the deadline and a later poll cannot extend it.
                 due = talk.final_due
-                while due and not talk.final and talk.final_due == due and (remaining := due - time.monotonic()) > 0:
+                while due and not talk.final and (remaining := min(due, talk.final_due) - time.monotonic()) > 0:
                     hands.pause(min(0.02, remaining))
                 final, text = talk.final, left(talk.text)
                 while not text and not final:
@@ -1221,11 +1223,16 @@ class Planner:
             if not final and talk.final and talk.who != "" and talk.text and gate.certain(talk.text, self.brain.conf["voice"]["attention"]):
                 raise _ClearFinal()
 
-        try:
-            passes = self.brain.decider.ask(f"{'SPEECH THAT ENDED' if final else 'SPEECH SO FAR'}: {text}{done}", alive)
-        except _ClearFinal:
-            self.brain.log("clear_final")
-            passes = True
+        checked = talk.early_check
+        passes = None
+        if final and not did and checked and checked.matches(text, talk.who, self.brain.conf):
+            passes = checked.result(self.brain.decider)
+        if passes is None:
+            try:
+                passes = self.brain.decider.ask(f"{'SPEECH THAT ENDED' if final else 'SPEECH SO FAR'}: {text}{done}", alive)
+            except _ClearFinal:
+                self.brain.log("clear_final")
+                passes = True
         if passes:
             self.brain.accepted()
         return passes

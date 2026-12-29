@@ -50,6 +50,25 @@ def chosen(conf):
     return name, out
 
 
+class SpeechCheck:
+    """One possible end of one utterance, never a decision for a later request."""
+
+    def __init__(self, text, who, conf):
+        self.text, self.who, self.conf = text, who, conf
+        self.passed = self.error = None
+
+    def matches(self, text, who, conf):
+        return self.text == text and self.who == who and self.conf is conf
+
+    def result(self, decider):
+        if self.error is not None:
+            decider.failed(self.error)
+            return True  # the same fallback as a final check
+        if self.passed is not None:
+            decider.brain.log("guard_reused")
+        return self.passed
+
+
 class Decider:
     LONGEST = 5.0  # seconds while a person waits. After that the planner is asked, so a slow answer never blocks them
 
@@ -114,12 +133,12 @@ class Decider:
             self.told = True
             self.brain.say(f"The deciding model has a problem, so everything goes to the planner. {err}")
 
-    def ask(self, text, alive, picture=None, longest=LONGEST):
-        """True for pass, False for hold. Without an answer it is a pass, so nothing the person wants gets lost."""
+    def ask(self, text, alive, picture=None, longest=LONGEST, *, preview=False):
+        """Only explicit decisions count in a preview. The normal fallback belongs to the final request."""
         if self.model and not self.model.up():
             self.connect()
         if not self.model:
-            return True
+            return None if preview else True
         began = time.monotonic()
 
         def still():
@@ -128,17 +147,23 @@ class Decider:
                 raise Trouble("It took too long.")
 
         try:
-            word = re.search(r"\b(pass|hold)\b", " ".join(self.model.ask(question(self.model, text), still, picture)), re.IGNORECASE)
+            answer = " ".join(self.model.ask(question(self.model, text), still, picture))
         except Stopped:
             if getattr(self.brain, "_shut_down", False) is not True:
                 self.connect()
             raise
         except Trouble as err:
+            if preview:
+                self.connect()
+                raise
             self.failed(err)
             self.connect()
             return True
-        word = word[0].lower() if word else "pass"
-        self.brain.log("decided", word=word, ms=round(1000 * (time.monotonic() - began)))
+        pattern = r"^\s*(pass|hold)[.!]?\s*$" if preview else r"\b(pass|hold)\b"
+        match = re.search(pattern, answer, re.IGNORECASE)
+        word = match[1].lower() if match else None if preview else "pass"
+        if word:
+            self.brain.log("decided", word=word, ms=round(1000 * (time.monotonic() - began)))
         self.told, self.asked = False, self.asked + 1
         # Reuse the transport, never the last decision or its screen. Agents
         # without a reset operation have a clean standby in the pool.
@@ -147,7 +172,7 @@ class Decider:
             forget()
         else:
             self.connect()
-        return word == "pass"
+        return word == "pass" if word else None
 
 
 def attempt(conf):

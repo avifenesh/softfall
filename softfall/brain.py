@@ -1454,6 +1454,42 @@ class Brain:
         level = max(int(engaged), gate.for_me(whole, self.conf["voice"]["attention"], engaged), 1 if self.carry and not self.stray or gate.NAME.match(whole.removeprefix(self.carry).strip()) else 0)
         return level, engaged or bool(gate.NAME.search(whole))
 
+    def check_during_pause(self, talk, text):
+        """Use the recognizer's trailing silence for a text-only OpenCode decision."""
+        conf = self.conf
+        if (talk is not self.talk or talk.text != text or talk.who != self.who
+                or self.busy or not self.jobs.empty() or not conf["behavior"]["start_early"]
+                or self.reader or self.carry or self.intent.done or self.intent.held or talk.planned or talk.direct
+                or talk.early_check or getattr(self.decider.model, "kind", None) != "opencode"):
+            return
+        if (HANGING.search(text) or dangles(text) or WRITE.search(text)
+                or gate.certain(text, conf["voice"]["attention"]) or not self.matters(text, talk.who)):
+            return
+        check = talk.early_check = decide.SpeechCheck(text, talk.who, conf)
+
+        def current():
+            self.alive()
+            if (talk.early_check is not check or not check.matches(talk.text, talk.who, self.conf)
+                    or talk.direct or talk.planned or self.asked or self.holding):
+                raise Stopped
+
+        def run():
+            current()
+            if talk.final:
+                return  # the ordinary final request is already queued
+            try:
+                passed = self.decider.ask(f"SPEECH THAT ENDED: {text}", current, preview=True)
+            except Trouble as err:
+                current()
+                if talk.final:
+                    # The real request waited for this check. Don't spend its timeout twice.
+                    check.error = str(err)
+                return
+            current()
+            check.passed = passed
+
+        self.do(run, talk)
+
     def reread(self, e, sound):
         # What was decided here stands, however the other model spells the name.
         spec_talk = self.talk if self.talk.speculative and self.talk.planned else None
@@ -1708,6 +1744,8 @@ class Brain:
                     self.shell.send(t="say", text=f"{hint} Say {reply} or “no”.", ms=max(1, round(left * 1000)))
             return
         talk, engaged = self.talk, self.engaged()
+        if talk.who != who:
+            talk.early_check = None
         talk.typed, talk.who = typed, who
         talk.direct = talk.direct or typed or engaged or bool(gate.NAME.search(text))
         talk.update(text, final)
@@ -1838,9 +1876,10 @@ class Brain:
             if self.busy and self.light:
                 self.lit(e["focus"])
             # A new title in the same window is a new page or tab.
-            if e["focus"] and (not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"])) and not self.busy:
+            if not e["focus"] or not was or (was["id"], was["title"]) != (e["focus"]["id"], e["focus"]["title"]):
                 self.fresh.clear()
-                self.do(lambda talk=self.talk: self.see(talk))  # these words, also when the sentence is over by then
+                if e["focus"] and not self.busy:
+                    self.do(lambda talk=self.talk: self.see(talk))  # a busy worker refreshes before planning
         elif kind == "settings":
             self.configure()
         elif kind == "mute":
@@ -1870,6 +1909,7 @@ class Brain:
             self.show_hint() if self.tour else None
         elif kind == "speech":
             self.talk.paused = False
+            self.talk.early_check = None
             self.talk.final_due = 0.0
             self.deaf, self.spoke, self.rest = False, e.get("at", time.monotonic()), self.rest + 1  # when it was said, which may be a while ago
             self.talk.first = self.talk.first if self.talk.text else self.spoke
@@ -1880,9 +1920,18 @@ class Brain:
             elif self.fresh.is_set():
                 self.harvest_hints(self.hands.look_now)
         elif kind == "partial":
+            talk, text, over = self.talk, e["text"], e.get("over")
             self.who = e.get("who", self.who)
-            self.talk.final_due = e.get("final_due", 0.0) if self.who != "" else 0.0
-            self.hear(e["text"], False, self.who)
+            talk.final_due = e.get("final_due", 0.0) if self.who != "" else 0.0
+            stable = talk.text == text and talk.who == self.who
+            # Before the first turn poll, use only a stable transcript or a complete question.
+            ending = e.get("quiet") and (stable or text.endswith(("?", "؟", "？"))) if over is None else over >= 0.85
+            check = self.who != "" and e.get("pause_ms") and ending
+            if not check:
+                talk.early_check = None
+            self.hear(text, False, self.who)
+            if check:
+                self.check_during_pause(talk, text)
         elif kind == "again":
             self.hear(self.heard.removeprefix(self.carry).strip(), False, self.who)
         elif kind == "settle":
@@ -1891,6 +1940,11 @@ class Brain:
             elif e["rest"] == self.rest and self.carry:
                 self.hear("", True, self.whose, settled=True)
         elif kind == "final":
+            if not e["text"].strip() and not self.carry and not self.talk.planned and not self.intent.done:
+                # Talk.update normally retains the last partial for an empty
+                # update. Here the recognizer has withdrawn those words.
+                self.talk.early_check = None
+                self.talk.text = ""
             if e["text"] and e.get("who") != "":
                 self.who = e.get("who")
             self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"),

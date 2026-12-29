@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import queue
 import sys
 import threading
@@ -169,6 +170,183 @@ class Words(unittest.TestCase):
         while not true() and time.monotonic() < end:
             time.sleep(0.01)
         self.assertTrue(true())
+
+    def guard_on_pause(self, answer, text="What color is the circle?", who="Owner", over=0.96):
+        """Run the worker and the speech loop with a real decider and a stand-in transport."""
+        b = self.b
+        b.decider = brain.decide.Decider(b)
+        b.decider.model = SimpleNamespace(kind="opencode", up=lambda: True, forget=lambda: None, ask=answer)
+        b.decider.connect = lambda: None
+        b.take({"t": "speech"})
+        self.until(lambda: b.fresh.is_set() and not b.busy and b.jobs.empty())
+        b.take({"t": "partial", "text": text, "who": who, "pause_ms": 256, "over": over})
+
+    def test_guard_starts_during_silence_but_only_final_words_can_reach_the_planner(self):
+        text = "What color is the circle?"
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass"], text)
+        self.until(lambda: self.gated and not self.b.busy)
+        self.assertIn("SPEECH THAT ENDED: " + text, self.gated[0])
+        self.assertEqual((self.asked, self.b.hands.did), ([], []))
+        self.b.take({"t": "partial", "text": text, "who": "Owner", "pause_ms": 384, "over": 0.92})
+        self.b.take({"t": "final", "text": text, "who": "Owner", "over": 0.96})
+        self.until(lambda: self.asked and not self.b.busy)
+        self.assertEqual((len(self.gated), len(self.asked)), (1, 1))
+        self.assertIn("The whole request", self.asked[0])
+
+    def test_changed_words_discard_an_early_pass_and_ask_about_the_final_speech(self):
+        def answer(prompt, *_):
+            self.gated.append(prompt)
+            return ["pass" if len(self.gated) == 1 else "hold"]
+
+        self.guard_on_pause(answer)
+        self.until(lambda: self.gated and not self.b.busy)
+        self.b.take({"t": "final", "text": "Can you bring me a towel?", "who": "Owner", "over": 0.96})
+        self.until(lambda: len(self.gated) == 2 and not self.b.busy)
+        self.assertIn("bring me a towel", self.gated[-1])
+        self.assertEqual((self.asked, self.b.hands.did), ([], []))
+
+    def test_a_guard_already_running_during_silence_can_hold_the_same_final_speech(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(prompt, alive, _):
+            self.gated.append(prompt)
+            release.wait(3)
+            alive()
+            return ["hold"]
+
+        text = "Can you bring me a towel?"
+        self.guard_on_pause(answer, text)
+        self.until(lambda: self.gated)
+        self.b.take({"t": "final", "text": text, "who": "Owner", "over": 0.96})
+        release.set()
+        self.until(lambda: not self.b.busy and self.b.jobs.empty() and self.b.lost[0])
+        self.assertEqual((len(self.gated), self.asked, self.b.hands.did), (1, [], []))
+
+    def test_resumed_speech_or_a_speaker_change_invalidates_the_earlier_decision(self):
+        text = "What color is the circle?"
+        for interruption in ({"t": "partial", "text": text, "who": ""}, {"t": "speech"}):
+            with self.subTest(interruption=interruption):
+                self.gated.clear()
+                self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["hold" if len(self.gated) == 1 else "pass"])
+                self.until(lambda: self.gated and not self.b.busy)
+                self.b.take(interruption)
+                self.b.take({"t": "final", "text": text, "who": "Owner", "over": 0.96})
+                self.until(lambda: self.b.jobs.empty() and not self.b.busy)
+                self.assertEqual((len(self.gated), len(self.asked)), (2, 1))
+                self.asked.clear()
+                self.b.acted = self.b.took = -math.inf
+
+    def test_unfinished_speech_and_local_or_unrecognized_requests_never_start_a_check(self):
+        b = self.b
+        text = "What color is the circle?"
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["hold"], text, over=0.1)
+        b.take({"t": "partial", "text": text, "who": "Owner", "pause_ms": 384, "over": 0.2})
+        self.until(lambda: b.jobs.empty() and not b.busy)
+        self.assertEqual(self.gated, [])
+        for words, who in ((text, ""), ("Close the window.", "Owner"), ("Can you bring the", "Owner")):
+            self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["hold"], words, who)
+            self.until(lambda: b.jobs.empty() and not b.busy)
+            self.assertEqual(self.gated, [], words)
+        b.conf["behavior"]["start_early"] = False
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["hold"])
+        self.until(lambda: b.jobs.empty() and not b.busy)
+        self.assertEqual(self.gated, [])
+
+    def test_stop_during_an_early_decision_cancels_the_turn(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(prompt, alive, _):
+            self.gated.append(prompt)
+            release.wait(3)
+            alive()
+            return ["pass"]
+
+        self.guard_on_pause(answer)
+        self.until(lambda: self.gated)
+        self.b.stop()
+        release.set()
+        self.until(lambda: not self.b.busy)
+        self.assertEqual((self.asked, self.b.hands.did), ([], []))
+
+    def test_an_unclear_preview_is_rechecked_on_the_actual_final(self):
+        def answer(prompt, *_):
+            self.gated.append(prompt)
+            return ["pass or hold" if len(self.gated) == 1 else "hold"]
+
+        self.guard_on_pause(answer)
+        self.until(lambda: self.gated and not self.b.busy)
+        self.b.take({"t": "final", "text": "What color is the circle?", "who": "Owner", "over": 0.96})
+        self.until(lambda: self.b.jobs.empty() and not self.b.busy)
+        self.assertEqual((len(self.gated), self.asked), (2, []))
+
+    def test_a_guard_timeout_after_final_uses_the_normal_fallback_once(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(prompt, *_):
+            self.gated.append(prompt)
+            release.wait(3)
+            raise Trouble("It took too long.")
+
+        self.guard_on_pause(answer)
+        self.until(lambda: self.gated)
+        self.b.decider.failed = mock.Mock()
+        self.b.take({"t": "final", "text": "What color is the circle?", "who": "Owner", "over": 0.96})
+        release.set()
+        self.until(lambda: self.asked and not self.b.busy)
+        self.assertEqual((len(self.gated), len(self.asked)), (1, 1))
+        self.b.decider.failed.assert_called_once()
+
+    def test_a_change_of_settings_discards_an_earlier_check(self):
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass" if len(self.gated) == 1 else "hold"])
+        self.until(lambda: self.gated and not self.b.busy)
+        self.b.conf = {**self.b.conf}
+        self.b.take({"t": "final", "text": "What color is the circle?", "who": "Owner", "over": 0.96})
+        self.until(lambda: self.b.jobs.empty() and not self.b.busy)
+        self.assertEqual((len(self.gated), self.asked), (2, []))
+
+    def test_a_single_quiet_frame_is_not_a_pause(self):
+        text = "What color is the circle?"
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass"], over=0.1)
+        self.b.take({"t": "partial", "text": text, "who": "Owner", "pause_ms": 32})
+        self.until(lambda: self.b.jobs.empty() and not self.b.busy)
+        self.assertEqual(self.gated, [])
+        self.b.take({"t": "partial", "text": text, "who": "Owner", "pause_ms": 224, "quiet": True})
+        self.until(lambda: self.gated and not self.b.busy)
+        self.assertEqual(len(self.gated), 1)
+
+    def test_an_empty_final_cannot_use_a_preliminary_pass(self):
+        self.guard_on_pause(lambda prompt, *_: self.gated.append(prompt) or ["pass"])
+        self.until(lambda: self.gated and not self.b.busy)
+        self.b.take({"t": "partial", "text": "What color is the circle?", "who": "Owner", "pause_ms": 384, "over": 0.71})
+        self.b.take({"t": "final", "text": "", "who": "Owner", "over": 0.96})
+        self.until(lambda: self.b.jobs.empty() and not self.b.busy)
+        self.assertEqual((len(self.gated), self.asked, self.b.hands.did), (1, [], []))
+
+    def test_a_tab_change_during_a_check_refreshes_the_window_for_the_planner(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(prompt, alive, _):
+            self.gated.append(prompt)
+            release.wait(3)
+            alive()
+            return ["pass"]
+
+        self.guard_on_pause(answer)
+        self.until(lambda: self.gated)
+        b = self.b
+        b.last = EDITOR["id"]
+        b.hands.set_desk = lambda desk: setattr(b.hands, "desk", desk)
+        other = {**EDITOR, "title": "Another document"}
+        b.take({"t": "desk", "focus": other, "windows": [other]})
+        b.take({"t": "final", "text": "What color is the circle?", "who": "Owner", "over": 0.96})
+        release.set()
+        self.until(lambda: self.asked and not b.busy)
+        self.assertIn("Focused window: Another document", self.asked[0])
+        self.assertEqual((len(self.gated), b.hands.did), (1, []))
 
     def test_a_sentence_may_begin_with_stop(self):
         self.b.watches = [brain.Watch("x", "", 1, time.monotonic() + 60)]

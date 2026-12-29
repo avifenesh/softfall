@@ -1151,7 +1151,8 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertEqual(eot_partials[0]["prosody"]["mode"], "imperative")
         self.assertTrue(eot_partials[0]["prosody"]["falling"])
         self.assertTrue(eot_partials[0]["prosody"]["fast_final"])
-        self.assertNotIn("final_due", eot_partials[0])
+        # A fast guard can return at the very first end signal.
+        self.assertIn("final_due", eot_partials[0])
         self.assertIn("final_due", eot_partials[-1])
         self.assertGreaterEqual(eot_partials[-1]["pause_ms"], 550)
 
@@ -1160,6 +1161,14 @@ class DualModeEoTTests(unittest.TestCase):
         self.assertAlmostEqual(finals[0]["over"], 0.91, places=4)
         self.assertGreaterEqual(finals[0]["pause_ms"], 500)
         self.assertEqual(finals[0]["prosody"]["mode"], "imperative")
+
+        # With no turn score, successive polls are still the same pause.
+        events.clear()
+        ears.listen(stream, FakeVad(script), asr, p, types.SimpleNamespace(done=lambda _: None), pause=0.55,
+                    emit=lambda kind, at=None, **more: events.append({"t": kind, **more}))
+        unscored = [e for e in events if e["t"] == "partial" and "over" in e]
+        self.assertGreaterEqual(len(unscored), 2)
+        self.assertTrue(all(e["over"] is None and e.get("quiet") for e in unscored))
 
     def test_dictation_utterance_reports_dictation_mode_and_holds_smoothly(self):
         # 110 frames (~3.52s) of sustained dictation speech + 12 frames (~384ms) trailing silence + pop.

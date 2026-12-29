@@ -122,6 +122,8 @@ model = "some/model"
 
 The small model answers with one word, pass or hold. It judges one thing at a time. While you speak, it checks whether there is a complete step to take. Once you finish, it checks whether you meant to ask the computer. When watching a window, it checks for the change you requested. A clear final request can go ahead while a check of the first few words is still running. If the check fails or times out, the planner is asked.
 
+With `start_early` on, OpenCode can start checking a possible request during the pause at the end of speech. It gets text only. Softfall waits for the final transcript and uses that decision only if the words, speaker and settings still match. Speaking again cancels it. This check cannot confirm an action.
+
 Each check starts without earlier decisions. OpenCode keeps the connection open and starts a fresh session with the chosen model and effort. With OpenCode 2.6 and newer, Softfall removes MCP servers and skills from its own process and omits coding instructions, the date and workspace paths from its requests. Provider settings stay in OpenCode.
 
 With Codex 0.179 and newer, Softfall asks for an isolated thread without inherited instructions, skills or tools. It checks that Codex confirmed isolation before sending a request. With older versions it switches off the skill list, project instructions and MCP servers individually. Your usual coding sessions keep their settings.

@@ -725,10 +725,13 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                     if poll:
                         extra = _eval_turn(turn, turn_tail(speech), pause_ms)
                         last_eot_ms = pause_ms
-                        if pause_ms >= pause * 1000 and (extra.get("prosody") or {}).get("fast_final"):
-                            # The requested silence has elapsed. The VAD can
-                            # still be a poll behind, rounded to a whole frame.
-                            extra["final_due"] = time.monotonic() + EOT_POLL_MS / 1000 + len(frame) / RATE
+                        remaining = max(0, pause - pause_ms / 1000)
+                        if remaining <= settings.DEFAULTS["voice"]["pause"] and (extra.get("prosody") or {}).get("fast_final"):
+                            # Include the remaining silence and one VAD poll.
+                            # A quick guard can finish before the last poll.
+                            extra["final_due"] = time.monotonic() + remaining + EOT_POLL_MS / 1000 + len(frame) / RATE
+                    if silence_samples >= STEP * RATE:
+                        extra["quiet"] = True  # a full reading interval, even without a turn score
                     emit("partial", at=frame_at, text=text, who="" if name == "?" else name, **extra)
 
         before = np.concatenate([before, frame])[-int(0.35 * RATE) :]

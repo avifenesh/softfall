@@ -271,7 +271,7 @@ class Speech(unittest.TestCase):
         self.assertNotIn("nose", planned[0])
 
     def test_a_guard_decision_just_before_the_end_uses_the_final_transcript(self):
-        for cue, expect_final in (("ending", True), ("expired", False), ("resumed", False), ("none", False)):
+        for cue, expect_final in (("ending", True), ("updated", True), ("expired", False), ("resumed", False), ("none", False)):
             with self.subTest(cue=cue):
                 talk, asked, waits = Talk(), [], []
                 talk.update("Put apricot in the nose", False)
@@ -291,6 +291,10 @@ class Speech(unittest.TestCase):
 
                 def pause(seconds):
                     waits.append(seconds)
+                    if cue == "updated" and len(waits) == 1:
+                        # Another poll of the same pause arrives before the recognizer finishes.
+                        rec.take({"t": "partial", "text": final, "who": "known", "final_due": time.monotonic() + 0.09})
+                        return
                     talk.update(final, True)
 
                 def respond(prompt, *_):
