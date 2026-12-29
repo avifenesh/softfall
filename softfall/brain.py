@@ -26,7 +26,7 @@ import models
 import settings
 import speech
 import undo
-from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, Unsure, another, kin, label, stays
+from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, TypingInterrupted, Unsure, another, kin, label, stays
 from intent import (
     BROWSER,
     CHAT,
@@ -849,9 +849,11 @@ class Brain:
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
             return talk.outcome
         guarded = (focus.get("id"), kind, norm(what)) if need and talk.text else None
+        submit = (focus.get("id"), "submit")
         if talk.text and (kind == "click" and intent.RISKY.search(what)
-                          or kind == "key" and not TERMINAL.search(app) and intent.sends(what.split("+"), app)):
-            guarded = (focus.get("id"), "submit")  # a button can be renamed or reached by Enter
+                          or kind == "key" and not TERMINAL.search(app) and (
+                              intent.sends(what.split("+"), app) or submit in talk.dispatched and is_activate_key(what.split("+")))):
+            guarded = submit  # a button can be renamed or reached by Enter
         if guarded and guarded in talk.dispatched:
             talk.outcome = Observation(look, "unverified", "I already tried that action once. I didn’t repeat it.")
             return talk.outcome
@@ -900,9 +902,9 @@ class Brain:
             self.fresh.clear()
             talk.outcome = Observation(self.hands.look_now, "failed", str(err))
             if not from_undo and kind in ("click", "key", "scroll", "drag", "menu", "type"):
-                # A timeout can mean the input already landed. Only a known
-                # prefix allows the planner to continue with the rest.
-                if kind == "type" and self.hands.there:
+                # A timeout may come after more input landed. Resume only
+                # when we stopped between two pieces before sending the next.
+                if kind == "type" and self.hands.there and isinstance(err, TypingInterrupted):
                     talk.unchecked_edit = True
                     raise
                 self.typed = False
@@ -1313,6 +1315,7 @@ class Brain:
             self.fresh.clear()
 
     def invalidate_view(self):
+        self.hands.look_now.replaced = True
         self.view_revision += 1
         self.fresh.clear()
 

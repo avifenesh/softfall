@@ -443,6 +443,50 @@ class Feedback(unittest.TestCase):
         self.run_plan("Send this once", [{"do": "click", "n": 3}], [{"do": "click", "n": 3}])
         self.assertEqual(self.h.actions, ["Send"])
 
+    def test_enter_in_browser_cannot_resubmit_after_send(self):
+        win = dict(WIN, app="Google Chrome")
+        self.h.desk, self.h.front = {"focus": win, "windows": [win]}, win
+
+        def send(n, *_):
+            self.h.actions.append(n["name"])
+            self.h.page = lambda: [*self.h.form(), node(9, "label", "Sent")]
+
+        self.h.click = send
+        self.run_plan("Send once", [{"do": "click", "n": 3}], [{"do": "key", "keys": "enter"}])
+        self.assertEqual(self.h.actions, ["Send"])
+
+    def test_partial_acknowledgement_cannot_resume_after_timeout(self):
+        def timeout(*_):
+            self.h.actions.append("type")
+            self.h.there = "first part"
+            raise Trouble("Next chunk timed out")
+
+        self.h.type = timeout
+        self.run_plan("Type first part and end", [{"do": "type", "n": 2, "text": "first part and end"}],
+                      [{"do": "type", "n": 2, "text": "and end"}])
+        self.assertEqual(self.h.actions, ["type"])
+        self.assertTrue(self.b.told)
+
+    def test_tab_change_during_glide_cancels_click_or_drag(self):
+        for step in ({"do": "click", "x": 12, "y": 11, "what": "green circle"},
+                     {"do": "drag", "from": [10, 10], "to": [30, 40], "what": "green circle"}):
+            with self.subTest(kind=step["do"]):
+                self.setUp()
+                self.b.conf["behavior"]["see"] = True
+                self.h.page = lambda: []
+
+                def change(_):
+                    self.b.busy = True
+                    other = dict(WIN, title="Another tab")
+                    self.b.take({"t": "desk", "focus": other, "windows": [other]})
+
+                self.h.pause = change
+                self.h.send = lambda kind, **kw: self.h.actions.append(kind) or True
+                self.h.settle_after = lambda *args, **kwargs: None
+                self.run_plan(step["do"] + " the green circle", [step])
+                self.assertTrue(any(e["t"] == "glide" for e in self.events))
+                self.assertEqual(self.h.actions, [])
+
     def test_changed_window_alone_is_not_proof_of_completion_for_requester(self):
         self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(9, "label", "News")])
         self.b.request(37, "click Send")

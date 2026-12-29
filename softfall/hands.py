@@ -37,6 +37,10 @@ class Unsure(Trouble):
     """Several places could be meant."""
 
 
+class TypingInterrupted(Trouble):
+    """The target changed between pieces, before the next one was sent."""
+
+
 class Elsewhere(Trouble):
     """Another window came to the front in the middle of a text."""
 
@@ -414,12 +418,19 @@ class Hands:
 
     # ---- moving
 
+    def check_target(self, look):
+        """The target can change during the pointer animation."""
+        now = self.desk["focus"] or {}
+        if look.replaced or (look.win and any(look.win.get(k) != now.get(k) for k in ("id", "title", "x", "y", "w", "h"))):
+            raise Trouble("The window changed while I was moving. I left it alone.")
+
     def glide(self, node, look, wait=0.13, tap=False):
         """The cursor leaves for the target. The action lands as it arrives, without waiting for the fade."""
         at = self.place(node, look)
         if at:
             self.shell.send(t="glide", ms=round(190 * self.pace), **at, **({"tap": True} if tap else {}))
             self.pause(wait * self.pace)
+        self.check_target(look)
         return at
 
     def pause(self, seconds):
@@ -519,6 +530,7 @@ class Hands:
         x, y = self.on_screen(look, x, y)
         self.shell.send(t="glide", ms=round(190 * self.pace), x=x, y=y, w=0, h=0, tap=True)
         self.pause(0.16 * self.pace)
+        self.check_target(look)
         return x, y
 
     def on_screen(self, look, x, y):
@@ -543,6 +555,7 @@ class Hands:
         (x, y), (x2, y2) = spots
         self.shell.send(t="glide", ms=round(190 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.2 * self.pace)
+        self.check_target(look)
         self.shell.send(t="glide", ms=450, x=x2, y=y2, w=0, h=0)
         self.deliver("drag", x=x, y=y, x2=x2, y2=y2)
         self.pause(0.6)
@@ -571,7 +584,7 @@ class Hands:
         finally:
             self.into = None
 
-    def stay(self):
+    def stay(self, *, after_error=False):
         """Before each piece of a text: it goes nowhere else than into its window, or on into one that the step before it opened late."""
         if not another(self.into, self.desk):
             return
@@ -581,7 +594,8 @@ class Hands:
         elif not self.begun and not self.there:
             stays(self.into, self.desk)
         elif own:
-            raise Trouble(f"“{now.get('title') or now.get('app')}” came to the front, so I stopped typing into “{self.into.get('title') or self.into.get('app')}”.")
+            error = Trouble if after_error else TypingInterrupted
+            raise error(f"“{now.get('title') or now.get('app')}” came to the front, so I stopped typing into “{self.into.get('title') or self.into.get('app')}”.")
         else:
             raise Elsewhere
 
@@ -717,4 +731,5 @@ class Hands:
         reach = 200000 if way.startswith("to ") else win["h"] * amount
         self.shell.send(t="glide", ms=round(160 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.05)
+        self.check_target(look or self.look_now)
         self.deliver("scroll", x=x, y=y, dy=reach if way in ("down", "to bottom") else -reach)

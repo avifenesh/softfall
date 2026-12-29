@@ -617,7 +617,7 @@ class Hands(hands.Hands):
             desk = self.listed(self.computer)
             self._last_polled = desk
             self.set_desk(desk)
-            self.stay()
+            self.stay(after_error=True)
             if time.monotonic() > end:
                 raise Trouble(f"{self.into.get('app') or 'The app'} does not answer, so I stopped typing.")
             self.pause(0.1)

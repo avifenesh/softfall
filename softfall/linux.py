@@ -459,7 +459,7 @@ class Hands(Controls):
         except Refused as err:
             if self.into:  # the helper may have seen another window first, and the list of windows follows in a moment
                 self._wait_focus_change(0.3)
-                self.stay()
+                self.stay(after_error=True)
             why = err.why
             with contextlib.suppress(ValueError, TypeError, KeyError):
                 why = str(json.loads(why)["message"] or "")  # the rest of its answer is for programs

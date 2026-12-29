@@ -62,7 +62,7 @@ class Hands(linux.Controls):
                 ok = self._ask(timeout=max(4.0, len(part) * 0.04 + 2.0), t="type", text=part)
                 if not ok:
                     self.alive()
-                    self.stay()
+                    self.stay(after_error=True)
                     return False
                 self.there += part
             return True
