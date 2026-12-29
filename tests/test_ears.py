@@ -980,6 +980,7 @@ class IncrementalStreamingDecoderTests(unittest.TestCase):
                     short, long = [len(c.args[0]) for c in recognize.call_args_list]
                     self.assertLess(short, long)
 
+    @mock.patch.object(ears, "time", types.SimpleNamespace(monotonic=lambda: 0.0))  # a busy machine decodes less often
     def test_synthetic_25s_o1_partial_window_and_boundary_preservation(self):
         # 25.0s continuous utterance (~782 frames of 512 samples) encoding 71 distinct words (one per 0.35s).
         # Each sample encodes its global sample index in its value so the fake time-aligned ASR returns
@@ -1006,13 +1007,11 @@ class IncrementalStreamingDecoderTests(unittest.TestCase):
         def time_aligned_asr(audio):
             decode_lengths.append(len(audio))
             # Recover global sample range from encoded voiced samples.
-            indices = []
-            for v in audio:
-                if v >= 0.099:
-                    indices.append(int(round((v - 0.1) * 1e7)))
-            if not indices:
+            voiced = np.asarray(audio)
+            voiced = voiced[voiced >= 0.099]
+            if not len(voiced):
                 return ""
-            lo, hi = min(indices), max(indices)
+            lo, hi = (int(round((v - 0.1) * 1e7)) for v in (voiced.min(), voiced.max()))
             first_w = lo // word_span
             last_w = hi // word_span
             return " ".join(f"w{w:02d}" for w in range(first_w, last_w + 1))
