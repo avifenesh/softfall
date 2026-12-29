@@ -18,6 +18,7 @@ import numpy as np
 import onnx_asr
 import sherpa_onnx as sherpa
 
+import intent
 import settings
 import sound as audio_in
 import speech as reader
@@ -630,6 +631,23 @@ def _eval_turn(turn, audio, pause_ms):
     }
 
 
+def _command_pause(text):
+    """Only a complete instruction can use the turn score to end a VAD segment."""
+    words = intent.bare(text)
+    if (intent.HANGING.search(text) or intent.dangles(text) or intent.WHERE_ONLY.fullmatch(words)
+            or text.rstrip().endswith("?")):
+        return False
+    # Open dictation, confirmations and arbitrary button names keep the full
+    # detector tail. Restrict the shortcut to instructions with a definite end.
+    if intent.close_target(text) or re.fullmatch(
+            r"select all|(?:press |hit )?(?:esc(?:ape)?|(?:ctrl|control|command) [af])|"
+            r"scroll (?:up|down|to (?:the )?(?:top|bottom))|type [\w-]+|save(?: it)?", words):
+        return True
+    clauses = intent.split(text)
+    return bool(len(clauses) == 2 and intent.norm(clauses[-1]) in ("save", "save it", "click save")
+                and re.fullmatch(r"(?:type|replace .+ with|set .+ to) .+", intent.bare(clauses[0])))
+
+
 def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=emit, grace=None):
     grace_window = (float(follow) if follow and follow > 0 else 15.0) if grace is None else float(grace)
     last_who, last_who_at = "", 0.0
@@ -665,6 +683,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
     silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
     trailing, scored_until, unread_sound = 0, 0, False
     decoded, heard_yes = "", False
+    quiet_samples, endpoint = 0, ""
     for n, item in enumerate(sound):
         if isinstance(item, tuple):
             frame, frame_at = item
@@ -679,6 +698,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             loud = 20 * np.log10(max(rms, 1e-5))
             emit("level", at=frame_at, v=round(max(0.0, min(1.0, (loud + 52) / 34)), 2), audible=active)
         audible = active
+        quiet_samples = 0 if active else quiet_samples + len(frame)
+        flushed = False
         vad.accept_waveform(frame * gain)
         rms *= gain  # pause detection must hear the same quiet syllables as the VAD
         if vad.is_speech_detected():
@@ -736,6 +757,17 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                     extra = {"pause_ms": pause_ms} if pause_ms else {}
                     if poll:
                         extra = _eval_turn(turn, turn_tail(speech), pause_ms)
+                        # The detector can keep a finished command open well past
+                        # the configured pause and swallow the next request. Two
+                        # confident polls must agree within the same quiet stretch.
+                        agreed = last_eot_ms and endpoint == text
+                        endpoint = text if (extra.get("over") or 0) >= 0.85 else ""
+                        if (agreed and endpoint and decoded and name not in ("", "?")
+                                and pause_ms + (EOT_POLL_MS / 2 if pause <= settings.DEFAULTS["voice"]["pause"] else 0) >= pause * 1000
+                                and quiet_samples >= settings.SPEECH_PRE_ROLL * RATE
+                                and hasattr(vad, "flush") and hasattr(vad, "reset") and _command_pause(text)):
+                            vad.flush()
+                            flushed = True
                         last_eot_ms = pause_ms
                         remaining = max(0, pause - pause_ms / 1000)
                         if remaining <= settings.DEFAULTS["voice"]["pause"] and (extra.get("prosody") or {}).get("fast_final"):
@@ -750,6 +782,10 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
         before = np.concatenate([before, frame])[-int(settings.SPEECH_PRE_ROLL * RATE) :]
         while not vad.empty():
             vad.pop()
+            if flushed:
+                # Flush enqueues the segment. Reset also releases the detector's
+                # recurrent state so the next silent frame cannot start a copy.
+                vad.reset()
             speech_len = sum(len(s) for s in speech[1:])
             forced = bool(vad.is_speech_detected()) or speech_len >= (MAX_SPEECH - 0.5) * RATE
             if forced or not last_eot_ms or unread_sound or not decoded:
@@ -782,6 +818,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             else:
                 over, prosody_meta = None, None
             more = {"sound": reader.sound(np.concatenate(speech))} if keep and speech and text and who != "" else {}  # a stranger's stays here
+            if flushed and text == endpoint and (over or 0) >= 0.85:
+                more["command_end"] = True
             final_text = text
             talking, speech, heard, text = False, [], 0, ""
             silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0

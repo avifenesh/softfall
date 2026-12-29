@@ -2029,7 +2029,7 @@ class Brain:
         follow = self.conf["voice"]["follow"]
         return not self.asked and (time.monotonic() - self.acted < follow or follow > 0 and self.spoke - self.took < SOON)
 
-    def unfinished(self, text, settled, over, who, pause_ms=None, fast_final=False):
+    def unfinished(self, text, settled, over, who, pause_ms=None, fast_final=False, command_end=False):
         """Was that only a pause? The voice says so when it stays up, and so does a sentence that hangs.
 
         Dictation gets a moment in any case: what is clear may be typed meanwhile, but nothing is sent.
@@ -2045,7 +2045,7 @@ class Brain:
             return False
         # A complete follow-up action closes the text. The input can already run
         # at this point. Keeping it as dictation absorbs the next independent order.
-        if (writes and not hangs and mine and fast_final and pause_ms is not None and pause_ms >= 280
+        if (writes and not hangs and mine and (fast_final or command_end) and pause_ms is not None and pause_ms >= 280
                 and over is not None and over >= 0.85 and self.whole(text, ends_edit=True)):
             return False
         base_wait = max(0.0, self.conf["voice"]["write_pause"] * (2 if hangs else 1 if writes else 0.5) - self.ago)
@@ -2053,10 +2053,14 @@ class Brain:
         complete = short and mine and pause_ms is not None and over is not None and over >= 0.85
         # A concrete edit ending in Save has a definite boundary, even when
         # the last syllable is too level for a fast prosodic endpoint.
-        if complete and not fast_final and len(text.split()) > 5:
+        if complete and (not fast_final or command_end) and len(text.split()) > 5:
             look = self.hands.look_now
             edit = self.fresh.is_set() and literal_edit(text, look, self.hands.desk)
             complete = bool(edit and (edit.save or edit.scroll) or self.fresh.is_set() and form_request(text, look))
+            # The listener confirmed the boundary twice and the entire edit
+            # resolves here. A second timer can absorb the next instruction.
+            if complete and command_end:
+                return False
         if complete:
             already = max(0.0, float(pause_ms) / 1000.0)
             # The turn detector already waited in silence. Longer imperatives still get the full
@@ -2083,7 +2087,7 @@ class Brain:
         self.settle(wait)
         return True
 
-    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None, fast_final=False):
+    def hear(self, text, final, who=None, typed=False, settled=False, over=None, pause_ms=None, fast_final=False, command_end=False):
         """who is None when anybody may speak, "" for a stranger, or the name of a person it knows."""
         (sure, direct), self.vouched = self.vouched, (0, False)
         if self.deaf:
@@ -2138,7 +2142,8 @@ class Brain:
             if not gate.clear(text) and gate.for_me(both, self.conf["voice"]["attention"], False) and not self.whole(text):
                 text = both
         ended = final  # what was said has an end, even when more of the request may follow
-        if final and not typed and not self.asked and self.unfinished(text, settled, over, who, pause_ms=pause_ms, fast_final=fast_final):
+        if final and not typed and not self.asked and self.unfinished(
+                text, settled, over, who, pause_ms=pause_ms, fast_final=fast_final, command_end=command_end):
             final = False
         self.heard = "" if final else text
         working = not self.talk.reading and (self.busy and not self.glancing or not self.jobs.empty())
@@ -2408,7 +2413,7 @@ class Brain:
             if e["text"] and e.get("who") != "":
                 self.who = e.get("who")
             self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"),
-                      fast_final=bool((e.get("prosody") or {}).get("fast_final")))
+                      fast_final=bool((e.get("prosody") or {}).get("fast_final")), command_end=e.get("command_end", False))
         elif kind == "text":
             self.yielded = True
             self.typed = False

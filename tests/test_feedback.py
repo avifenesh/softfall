@@ -1235,6 +1235,18 @@ class Feedback(unittest.TestCase):
             self.assertAlmostEqual(self.b.settle.call_args.args[0], expected, places=3)
         self.assertFalse(self.b.unfinished("Replace the text with plum and save it.", False, 0.98, None, pause_ms=800))
 
+    def test_confirmed_command_boundary_cannot_absorb_the_next_order(self):
+        self.b.conf["voice"] = {**self.b.conf["voice"], "write_pause": 1.5}
+        self.b.talk.sure = 2
+        self.b.settle = mock.Mock()
+        self.b.see()
+        text = "Replace the text with plum and save it."
+        self.assertFalse(self.b.unfinished(text, False, 0.98, None, pause_ms=512, command_end=True))
+        self.b.settle.assert_not_called()
+        for words, score in ((text, 0.6), (text[:-1] + " tomorrow.", 0.98),
+                             ("Replace the text with plum and", 0.98), ("Type the notes for tomorrow", 0.99)):
+            self.assertTrue(self.b.unfinished(words, False, score, None, pause_ms=512, command_end=True))
+
     def test_click_send_on_a_changed_screen_cannot_send_again(self):
         def send(n, *_):
             self.h.actions.append(n["name"])

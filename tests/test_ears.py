@@ -1209,6 +1209,56 @@ class PluggableBackendAndCoreMLTests(unittest.TestCase):
 
 
 class DualModeEoTTests(unittest.TestCase):
+    def test_a_clear_command_can_end_at_the_pause_while_vad_is_still_holding_it(self):
+        class DelayedVad(FakeVad):
+            def flush(self):
+                self.queued += 1
+                self.speaking = False
+
+            def reset(self):
+                self.speaking = False
+                self.queued = 0
+                self.script.clear()
+
+        loud = np.full(sound.FRAME, 0.14, np.float32)
+        quiet = np.zeros(sound.FRAME, np.float32)
+        low = np.full(sound.FRAME, 0.006, np.float32)
+        for words, score, tail, due in (
+                ("Select all.", 0.97, quiet, True),
+                ("Press Ctrl F", 0.94, quiet, True),
+                ("Replace the text with plum and save it.", 0.92, quiet, True),
+                ("Type maple and save it.", 0.93, quiet, True),
+                ("Close this window.", 0.93, quiet, True),
+                ("Type maple", 0.94, quiet, True),
+                ("Type the notes for the meeting", 0.99, quiet, False),
+                ("Send the message", 0.99, quiet, False),
+                ("Approve this payment.", 0.99, quiet, False),
+                ("Enter the meeting notes", 0.99, quiet, False),
+                ("Click send", 0.99, quiet, False),
+                ("Select all and delete", 0.99, quiet, False),
+                ("Press Ctrl F if", 0.99, quiet, False),
+                ("Press Ctrl F and", 0.94, quiet, False),
+                ("Close this window.", 0.52, quiet, False),
+                ("Close this window.", 0.98, low, False),
+                ("Yes.", 0.99, quiet, False),
+                ("I like this one.", 0.99, quiet, False)):
+            with self.subTest(words=words, score=score, expected=due):
+                frames = [loud] * 19 + [tail] * 17
+                events = []
+                vad = DelayedVad([(True, 0)] * len(frames))
+                asr = types.SimpleNamespace(recognize=lambda _, words=words: words)
+                people = types.SimpleNamespace(known={}, reload=lambda: None)
+                turn = types.SimpleNamespace(done=lambda _, score=score: score)
+                ears.listen(frames, vad, asr, people, turn, 0.55, emit=lambda k, **r: events.append((k, r)))
+                self.assertEqual([r["text"] for k, r in events if k == "final"], [words] if due else [])
+                if due:
+                    self.assertGreaterEqual(events[-1][1]["pause_ms"], 500)
+                    self.assertTrue(events[-1][1]["command_end"])
+                    events.clear()
+                    vad = DelayedVad([(True, 0)] * len(frames))
+                    ears.listen(frames, vad, asr, people, turn, 1.0, emit=lambda k, **r: events.append((k, r)))
+                    self.assertFalse([r for k, r in events if k == "final"])
+
     @mock.patch.object(ears, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
     def test_trailing_silence_emits_over_and_pause_ms_at_250ms_before_vad_pop(self):
         # 25 frames (~0.8s) of short imperative speech with falling tail energy,
