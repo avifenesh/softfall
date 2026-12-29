@@ -61,7 +61,8 @@ from intent import (
 from models import Trouble
 from planner import (
     EditorDocument, Observation, Planner, Talk, already_set, assess, button_list, describe, editor_document, field_text,
-    form_request, is_window_chrome, keys_from, literal_edit, page_field, page_status, same as same_node, saving, single_editor,
+    form_request, is_window_chrome, keys_from, literal_edit, page_field, page_labels, page_status, same as same_node, saving, search_focus,
+    selection_target,
 )
 
 try:
@@ -861,6 +862,19 @@ class Brain:
             talk.outcome = Observation(look, "ok", "already in the requested state")
             self.note(f"{what} is already set that way.")
             return talk.outcome
+        if kind == "type":
+            node = meta.get("node")
+            if talk.search:
+                win, field = talk.search
+                target = search_focus(look)
+                if (not target or not node or (look.win or {}).get("id") != win
+                        or rematch(field, look) is not target or rematch(node, look) is not target):
+                    talk.outcome = Observation(look, "unverified", "The search field changed. I didn’t type the query.")
+                    return talk.outcome
+            pending = talk.pending_for(look, node)
+            if any(p.replace != bool(meta.get("replace")) or p.expected(talk.text if talk.final else "") != what for p in pending):
+                talk.outcome = Observation(look, "unverified", "The edit changed while you spoke. I stopped before typing.")
+                return talk.outcome
         if (talk.unchecked_edit or talk.pending_edits) and kind in ("click", "key") and (
                 need or saving(kind, what) or kind == "key" and is_activate_key(what.split("+"))):
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
@@ -962,9 +976,15 @@ class Brain:
             talk.outcome = result
             if result.status == "ok" and (kind == "url" or meta.get("opened")):
                 talk.destination = result.look.win, what if kind == "url" else None
+            if kind == "key" and result.status == "ok":
+                if what == f"{intent.CMD}+f" and (field := search_focus(result.look)):
+                    talk.search = (result.look.win["id"], field)
+                elif what == "Escape":
+                    talk.search = None
             if kind == "type":
                 if result.status == "ok":
-                    talk.verified_edit(look, result.look, meta.get("node"), what)
+                    talk.search = None
+                    talk.pending_edits = [p for p in talk.pending_edits if p not in pending]
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.
                 if result.status != "ok" and (meta.get("node") is not None or meta.get("planned")):
@@ -1012,6 +1032,35 @@ class Brain:
         log("done", kind=kind, what="" if from_undo or kind == "type" else what)
         return result
 
+    def after_page_input(self, before, after, talk):
+        """AT-SPI may already show the new title while the shell still has the old one."""
+        if before.win and after.win == before.win:
+            frames = [n for n in before.nodes if n.get("role") == "frame" and n.get("object_ref")
+                      and n.get("name") == before.win.get("title")]
+            if len(frames) == 1:
+                updated = [n.get("name") for n in after.nodes if n.get("role") == "frame"
+                           and n.get("object_ref") == frames[0]["object_ref"]]
+                if len(updated) == 1 and updated[0] and updated[0] != before.win["title"]:
+                    # Wait on the existing window event, not another input or a polling loop.
+                    revision = self.view_revision
+                    focus = self.hands.wait_for_focus(
+                        lambda win: win.get("id") != before.win["id"] or win.get("title") == updated[0])
+                    if (not focus or focus.get("id") != before.win["id"] or self.touched > before.at
+                            or self.view_revision > revision + 1):
+                        raise Trouble("The window changed while I checked the page.")
+                    self.fresh.clear()
+                    after = self.see(talk)
+                    if after.win != focus or self.touched > before.at or self.view_revision > revision + 1:
+                        raise Trouble("The page changed again.")
+        address = before.typing.get("address_bar")
+        if address is not None:
+            old = next((n for n in before.nodes if n.get("index") == address), None)
+            new = rematch(old, after) if old else None
+            if (not new or new.get("index") != after.typing.get("address_bar")
+                    or field_text(before, old) != field_text(after, new)):
+                raise Trouble("The page changed after typing.")
+        return after
+
     def observe(self, before, kind, what, meta, talk, risky):
         """Read back once. Give a slow app a second chance to update, without repeating the input."""
         inline, self.hands.after = self.hands.after, None
@@ -1038,6 +1087,8 @@ class Brain:
                 return Observation(before, "unverified", "The browser is no longer in front.")
             self.fresh.clear()
             after = self.see(talk, inline=None if retry else inline)
+            if kind == "type" and (meta.get("node") or {}).get("index") in (before.typing.get("page_fields") or ()):
+                after = self.after_page_input(before, after, talk)
             status, detail = assess(before, after, self.hands.desk, kind, what, meta, talk.text)
             if (meta.get("canvas") and status in ("unverified", "submitted")
                     and before.picture and after.win == before.win and not saving(kind, what)):
@@ -1414,13 +1465,15 @@ class Brain:
         look = look or self.hands.look_now
         target = look.typing.get("target")
         editable = ""
-        has_editor = False
+        # A form can have several destinations and no caret until the
+        # first click. A partial request still has to wait for their names.
+        has_editor = bool(look.typing.get("page_fields") and not look.stale and not look.typing.get("secret"))
         if target is not None and not look.stale and not look.typing.get("secret"):
             node = next((n for n in look.nodes if n.get("index") == target and n.get("role") in EDITABLE), None)
             if node and "editable" in node.get("states", ()) and not SECRET.search(node.get("name") or ""):
                 has_editor = True
                 editable = node.get("name") or ""
-        return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "", has_editor)
+        return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "", has_editor, page_labels(look))
 
     def think(self, talk, left):
         self.shell.send(t="state", state="thinking")
@@ -1505,7 +1558,7 @@ class Brain:
         form = form_request(text, look) if certain else None
         edit = literal_edit(text, look, h.desk) if not answer and certain and not form else None
         select = (norm(text) in ("select all", "select all text", "select all the text")
-                  and certain and single_editor(look)
+                  and certain and selection_target(look)
                   and not any("select all" in norm(n.get("name") or "") for n in look.nodes if n.get("role") in CLICKABLE))
         if not answer and not edit and not select and not form:
             return False
@@ -1972,8 +2025,9 @@ class Brain:
         # A concrete edit ending in Save has a definite boundary, even when
         # the last syllable is too level for a fast prosodic endpoint.
         if complete and not fast_final and len(text.split()) > 5:
-            edit = self.fresh.is_set() and literal_edit(text, self.hands.look_now, self.hands.desk)
-            complete = bool(edit and edit[-1])
+            look = self.hands.look_now
+            edit = self.fresh.is_set() and literal_edit(text, look, self.hands.desk)
+            complete = bool(edit and edit[-1] or self.fresh.is_set() and form_request(text, look))
         if complete:
             already = max(0.0, float(pause_ms) / 1000.0)
             # The turn detector already waited in silence. Longer imperatives still get the full

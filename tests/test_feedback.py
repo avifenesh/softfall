@@ -960,6 +960,30 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.b.told)
         self.assertTrue(any("didn’t enter" in e.get("text", "") for e in self.events))
 
+    def test_a_discarded_insert_cannot_be_replaced_but_a_final_correction_can_be_saved(self):
+        for replace, final, allowed in ((True, "lime", False), (False, "lime green", True),
+                                        (False, "plum", True), (False, "lime", True)):
+            with self.subTest(replace=replace, final=final):
+                self.setUp()
+                self.talk.typed = False
+                self.h.value = "oak"
+                self.h.type = lambda text, look, field, replace: setattr(
+                    self.h, "value", text if replace else self.h.value + text)
+                self.talk.update("Insert lime", False)
+                self.talk.defer_edit(self.b.see(), {"n": 2, "text": "lime"})
+                self.run_plan(f"Insert {final} and save", [{"do": "type", "n": 2, "text": final, "replace": replace},
+                                                           {"do": "click", "n": 4}, {"do": "done"}])
+                self.assertEqual(self.h.actions, ["Save"] if allowed else [])
+                self.assertEqual(self.h.value, "oak" + final if allowed else "oak")
+
+    def test_a_revision_cannot_unlock_save_with_the_earlier_truncated_value(self):
+        self.talk.update("Replace Note with lime", False)
+        self.talk.defer_edit(self.b.see(), {"n": 2, "text": "lime", "replace": True})
+        self.h.type = lambda text, *_: setattr(self.h, "value", text)
+        self.run_plan("Replace Note with lime green and save", [
+            {"do": "type", "n": 2, "text": "lime", "replace": True}, {"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [])
+
     def test_only_the_requested_edit_can_unlock_saving_after_a_partial(self):
         for target, value, allow in ((8, "lime", False), (2, "pear", False), (2, "lime", True)):
             self.setUp()
@@ -1220,6 +1244,122 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.target, 3)
         self.assertEqual(self.h.actions[-1], ("City", "London", True))
         self.assertEqual((self.asks, self.h.pictures), ([], 0))
+
+    def test_spoken_form_waits_for_both_fields_without_an_initial_caret(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.b.see()
+        self.b.talk.direct = True
+        for phrase in ("Set the city field to roam and", "Set the city field to Rome and the country field to"):
+            self.b.hear(phrase, False)
+            self.assertTrue(self.b.jobs.empty())
+        self.b.hear("Set the city field to Rome and the country field to Italy.", True, settled=True)
+        _, job, self.b.mine.talk = self.b.jobs.get_nowait()
+        job()
+        self.assertEqual(self.h.actions, [("City", "Rome", False), ("Country", "Italy", False)])
+        self.assertFalse(self.asks)
+
+    def test_an_unclear_verb_keeps_the_planner_but_waits_for_all_named_fields(self):
+        self.browser_form([["City", "Madrid"], ["Country", "Spain"]])
+        self.b.conf["behavior"]["see"] = True
+        world = self.b.world(self.b.see())
+        for partial in ("Said city to Rome and country to", "Or place the city filled with Milan"):
+            self.assertFalse(Intent().beyond(partial, world))
+        self.instruction("Said city to Rome and country to Italy.")
+        self.assertEqual(len(self.asks), 1)
+        self.assertIn("Said city", self.asks[0][0])
+        self.assertIn("Country", self.asks[0][0])
+        self.assertIsNone(self.asks[0][1])
+        self.assertFalse(self.h.actions)
+        self.instruction("What is the picture next to City?")
+        self.assertEqual(self.asks[-1][1], "pixels")
+
+    def test_a_second_plan_cannot_send_a_search_term_to_a_different_field(self):
+        fields = [["City", "Rome"], ["Country", "Italy"]]
+        self.browser_form(fields)
+        self.h.target = 2
+        self.h.key = lambda *_: (fields.append(["Search", ""]), setattr(self.h, "target", 4))
+        wrong = {"do": "type", "text": "purple", "n": 2}
+        self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"}, wrong],
+                      [wrong, {"do": "done"}])
+        self.assertEqual(fields, [["City", "Rome"], ["Country", "Italy"], ["Search", ""]])
+        self.assertEqual(self.talk.outcome.status, "unverified")
+
+    def test_complete_form_credits_the_silence_the_recognizer_already_waited(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.b.conf["voice"] = {**self.b.conf["voice"], "write_pause": 1.5}
+        self.b.talk.sure = 2
+        self.b.settle = mock.Mock()
+        self.b.see()
+        phrase = "Set the City field to Rome and the Country field to Italy."
+        self.assertTrue(self.b.unfinished(phrase, False, 0.98, None, pause_ms=704))
+        self.assertAlmostEqual(self.b.settle.call_args.args[0], 0.046, places=3)
+        self.assertFalse(self.b.unfinished(phrase, False, 0.98, None, pause_ms=800))
+        self.assertTrue(self.b.unfinished(phrase[:-1] + " unless", False, 0.98, None, pause_ms=800))
+
+    def test_browser_title_catches_up_between_verified_inputs_without_retrying_a_write(self):
+        for change in ("same", "page", "switch", "interrupted"):
+            self.setUp()
+            fields = [["City", ""], ["Country", ""]]
+            self.browser_form(fields)
+            self.b.busy = True
+            read = self.h.read
+
+            def framed(win, words=False, read=read, fields=fields):
+                look = read(win)
+                look.nodes.append(node(11, "frame", "Summary" if fields[0][1] else "Travel", object_ref="chrome"))
+                return look
+
+            def arrive(matches, change=change):
+                win = dict(self.h.desk["focus"], title="Summary", id=12 if change == "switch" else 7)
+                if change == "page":
+                    self.h.address = "example.test/elsewhere"
+                if change == "interrupted":
+                    self.b.take({"t": "user"})
+                self.b.take({"t": "desk", "focus": win, "windows": [win]})
+                return win if matches(win) else None
+
+            self.h.read, self.h.wait_for_focus = framed, mock.Mock(side_effect=arrive)
+            if change == "same":
+                self.instruction("Set City to Rome and Country to Italy")
+            else:
+                with self.assertRaises(Trouble):
+                    self.instruction("Set City to Rome and Country to Italy")
+            self.h.wait_for_focus.assert_called_once()
+            self.assertEqual(self.h.actions, [("City", "Rome", False)] + (
+                [("Country", "Italy", False)] if change == "same" else []))
+
+    def test_short_named_form_requests_still_require_every_destination(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.instruction("Set city to Rome and country to Italy.")
+        self.instruction("Put London in the City field and England in the Country field.")
+        self.assertEqual(self.h.actions, [("City", "Rome", False), ("Country", "Italy", False),
+                                         ("City", "London", True), ("Country", "England", True)])
+        self.assertFalse(self.asks)
+        self.b.think = mock.Mock()
+        for words in ("Set City to Rome and missing to nowhere", "Put Boston in City and submit",
+                      "Put Boston in the field", "Set City to London and City to Rome", "Set City to Rome and",
+                      "Set City to that", "Set City to London if empty", "Put more in the City field if ready"):
+            self.instruction(words)
+            self.b.think.assert_called_once()
+            self.b.think.reset_mock()
+        self.assertEqual(len(self.h.actions), 4)
+
+    def test_find_discards_a_stale_number_and_types_only_into_verified_search(self):
+        fields = [["City", "Rome"], ["Country", "Italy"]]
+        self.browser_form(fields)
+        self.h.target = 2
+
+        def opened(keys):
+            self.h.actions.append("key")
+            fields.append(["Search", ""])
+            self.h.target = 4
+
+        self.h.key = opened
+        self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"},
+                                      {"do": "type", "text": "purple", "n": 2}, {"do": "done"}],
+                      [{"do": "type", "text": "purple", "n": 4}, {"do": "done"}])
+        self.assertEqual(fields, [["City", "Rome"], ["Country", "Italy"], ["Search", "purple"]])
+        self.assertEqual(len(self.asks), 2)
 
     def test_find_must_leave_the_page_input_before_typing_a_query(self):
         self.browser_form([["City", "Rome"], ["Country", "Italy"]])

@@ -814,6 +814,14 @@ class World:
     editable: str = ""  # label of the current text field, never its contents
     app: str = ""
     has_editor: bool = False  # some toolkits expose an editable target without a label
+    page_fields: tuple = ()  # normalized labels, never the contents
+
+
+def names_field(text, fields):
+    """A named field can be clear even when the opening verb is not."""
+    words = f" {norm(text)} "
+    return bool(fields and re.search(r"\b(?:in|into|to|with|as)\b", words)
+                and any(f" {field} " in words for field in fields))
 
 
 def core(text):
@@ -1031,6 +1039,8 @@ class Intent:
             return False
         # A partial form command can still change both the destination and what to do
         # with the edit. Let the final words select the field before sending the view.
+        if names_field(left, world.page_fields):
+            return False
         if (world.editable or world.has_editor) and re.search(
                 r"\b(?:put|type|write|insert|enter|fill|replace)\b.*\b(?:in|into|as|on)\b"
                 r"|\breplace\b.*\bwith\b|\bset\b.*\bto\b", norm(left)):
