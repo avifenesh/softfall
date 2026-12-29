@@ -83,6 +83,7 @@ class Target(unittest.TestCase):
                     current.typing["secret"] = True
                 if change == "same":
                     current.scope_browser(old)
+                    self.assertEqual(current.other_frames, {"wrong"})
                     self.assertEqual([n["index"] for n in current.nodes], [6, 7, 8, 9])
                     self.assertEqual(current.typing, dict(address_bar=7, page_fields=[9], target=9, focused=9))
                     self.assertEqual(current.field("hello")["object_ref"], "right/city")

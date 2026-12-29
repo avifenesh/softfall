@@ -1616,16 +1616,22 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.b.unfinished(phrase[:-1] + " unless", False, 0.98, None, pause_ms=800))
 
     def test_browser_title_catches_up_between_verified_inputs_without_retrying_a_write(self):
-        for change in ("same", "page", "switch", "interrupted"):
+        for change in ("same", "sibling", "wrong frame", "page", "switch", "interrupted"):
             self.setUp()
             fields = [["City", ""], ["Country", ""]]
             self.browser_form(fields)
             self.b.busy = True
             read = self.h.read
 
-            def framed(win, words=False, read=read, fields=fields):
+            def framed(win, words=False, read=read, fields=fields, change=change):
                 look = read(win)
-                look.nodes.append(node(11, "frame", "Summary" if fields[0][1] else "Travel", object_ref="chrome"))
+                look.other_frames = {"sibling"}
+                if fields[0][1] and change in ("sibling", "wrong frame") and win["title"] == "Travel":
+                    look.nodes[0]["object_ref"] = "other address"
+                    look.nodes.append(node(21, "frame", "Travel", object_ref="sibling"))
+                else:
+                    ref = "sibling" if fields[0][1] and change == "wrong frame" else "chrome"
+                    look.nodes.append(node(11, "frame", "Summary" if fields[0][1] else "Travel", object_ref=ref))
                 return look
 
             def arrive(matches, change=change):
@@ -1638,14 +1644,14 @@ class Feedback(unittest.TestCase):
                 return win if matches(win) else None
 
             self.h.read, self.h.wait_for_focus = framed, mock.Mock(side_effect=arrive)
-            if change == "same":
+            if change in ("same", "sibling"):
                 self.instruction("Set City to Rome and Country to Italy")
             else:
                 with self.assertRaises(Trouble):
                     self.instruction("Set City to Rome and Country to Italy")
             self.h.wait_for_focus.assert_called_once()
             self.assertEqual(self.h.actions, [("City", "Rome", False)] + (
-                [("Country", "Italy", False)] if change == "same" else []))
+                [("Country", "Italy", False)] if change in ("same", "sibling") else []))
 
     def test_short_named_form_requests_still_require_every_destination(self):
         self.browser_form([["City", None], ["Country", None]])

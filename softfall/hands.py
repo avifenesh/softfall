@@ -176,6 +176,7 @@ class Look:
         self.stale, self.at = False, time.monotonic()  # stale: something was done since
         self.replaced = False  # a later one was taken in the middle of an answer, so its numbers no longer count
         self.typing = typing or {}  # which field takes text, as Computer Use sees it
+        self.other_frames = set()
         self.nodes = [n for n in nodes if "showing" in n.get("states", ["showing"])]
 
     def names(self):
@@ -228,6 +229,8 @@ class Look:
                 or original["index"] not in (previous.typing.get("page_fields") or ())):
             raise Trouble(problem)
         self.nodes = nodes
+        self.other_frames = {n["object_ref"] for n in frames if n.get("object_ref")
+                             and n["index"] not in keep and n["name"] == matches[0]["name"]}
         self.typing = dict(address_bar=address["index"], page_fields=fields,
                            focused=focused[0]["index"], target=focused[0]["index"])
 
