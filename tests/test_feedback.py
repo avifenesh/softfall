@@ -1365,7 +1365,12 @@ class Feedback(unittest.TestCase):
 
         def read(win, words=False):
             self.h.reads += 1
-            rows = [node(1, "entry", "Address", "editable", text={"content": self.h.address}, object_ref="url")]
+            states = ["editable"]
+            address = {"content": self.h.address}
+            if self.h.target == 1:
+                states.append("focused")
+                address["selections"] = [{"start_offset": 0, "end_offset": len(self.h.address)}]
+            rows = [node(1, "entry", "Address", *states, text=address, object_ref="url")]
             for i, (name, value) in enumerate(fields, 2):
                 states = ["editable"] + (["focused"] if i == self.h.target else [])
                 rows.append(node(i, "entry", name, *states, text={"content": value} if value is not None else None,
@@ -1414,6 +1419,51 @@ class Feedback(unittest.TestCase):
         job()
         self.assertEqual(self.h.actions, [("City", "Rome", False), ("Country", "Italy", False)])
         self.assertFalse(self.asks)
+
+    def test_chrome_hides_only_the_file_scheme_after_leaving_a_selected_address(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.h.target, self.h.address = 1, "file:///docs/form.html#one"
+        write = self.h.type
+
+        def changed(*args):
+            write(*args)
+            self.h.address = "/docs/form.html#one"
+
+        self.h.type = changed
+        self.instruction("Set City to Rome and Country to Italy")
+        self.assertEqual(self.h.actions, [("City", "Rome", False), ("Country", "Italy", False)])
+        self.assertEqual(self.talk.outcome.status, "ok")
+        self.assertFalse(self.asks)
+
+    def test_unverified_address_changes_still_stop_after_one_input(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.h.target, self.h.address = 1, "file:///docs/form.html#one"
+        before = self.b.see()
+        self.h.target = 2
+        for location in ("/docs/form.html", "/docs/form.html#two", "/docs/other.html#one",
+                         "https://docs/form.html#one", "", None):
+            self.h.address = location
+            with self.assertRaises(Trouble):
+                self.b.after_page_input(before, self.h.read(before.win), self.talk)
+        self.h.address = "/docs/form.html#one"
+        for change in ("bar", "field", "window", "selection", "focus"):
+            self.h.target = 1
+            self.h.address = "file:///docs/form.html#one"
+            first = self.h.read(before.win)
+            self.h.target, self.h.address = 2, "/docs/form.html#one"
+            after = self.h.read(before.win)
+            if change == "bar":
+                after.nodes[0]["object_ref"] = "new bar"
+            elif change == "field":
+                after.nodes[1]["object_ref"] = "new field"
+            elif change == "window":
+                after.win = {**before.win, "id": 90}
+            elif change == "selection":
+                first.nodes[0]["text"].pop("selections")
+            else:
+                first.typing.pop("focused")
+            with self.assertRaises(Trouble):
+                self.b.after_page_input(first, after, self.talk)
 
     def test_an_unclear_verb_keeps_the_planner_but_waits_for_all_named_fields(self):
         self.browser_form([["City", "Madrid"], ["Country", "Spain"]])

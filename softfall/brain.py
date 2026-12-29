@@ -62,7 +62,7 @@ from models import Trouble
 from planner import (
     EditorDocument, Observation, Planner, Talk, already_set, assess, button_list, describe, editor_document, field_text,
     form_request, is_window_chrome, keys_from, literal_edit, page_field, page_labels, page_status, same as same_node, saving, search_focus,
-    selection_target,
+    same_address, selected_file, selection_target,
 )
 
 try:
@@ -1058,13 +1058,8 @@ class Brain:
                         raise Trouble("The page changed again.")
         if self.touched > before.at:
             raise Trouble("You took over, so I stopped editing the page.")
-        address = before.typing.get("address_bar")
-        if address is not None:
-            old = next((n for n in before.nodes if n.get("index") == address), None)
-            new = rematch(old, after) if old else None
-            if (not new or new.get("index") != after.typing.get("address_bar")
-                    or field_text(before, old) != field_text(after, new)):
-                raise Trouble("The page changed after typing.")
+        if before.typing.get("address_bar") is not None and not same_address(before, after):
+            raise Trouble("The page changed after typing.")
         return after
 
     def observe(self, before, kind, what, meta, talk, risky):
@@ -1540,17 +1535,14 @@ class Brain:
             return True
         bar = next((n for n in look.nodes if n.get("index") == look.typing["address_bar"]), None)
         address = field_text(look, bar)
-        if not address or "focused" in bar.get("states", ()):
+        if not address or ("focused" in bar.get("states", ()) and not selected_file(look, bar, address)):
             return False
 
         def checked(current, node, expected):
             if self.touched > look.at:
                 raise Trouble("You took over, so I stopped editing the page.")
             field = page_field(current, norm(node["name"]))
-            location = rematch(bar, current)
-            if (not field or not current.win or current.win.get("id") != look.win.get("id")
-                    or not location or location.get("index") != current.typing.get("address_bar")
-                    or rematch(node, current) is not field or field_text(current, location) != address
+            if (not field or rematch(node, current) is not field or not same_address(look, current)
                     or self.field_value(current, field) != expected):
                 raise Trouble("The page or field changed. I stopped there.")
             return field

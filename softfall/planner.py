@@ -390,6 +390,38 @@ PAGE_ERROR = re.compile(
 )
 
 
+def selected_file(look, bar, value):
+    """Chrome shows the file scheme while the complete address is selected."""
+    return bool(value and value.startswith("file:///") and not value.startswith("file:////")
+                and "chrome" in ((look.win or {}).get("app") or "").lower()
+                and bar.get("object_ref") and "focused" in (bar.get("states") or ())
+                and look.typing.get("focused") == bar["index"] and selection(bar, value) == (0, len(value)))
+
+
+def same_address(before, after):
+    """Only accept a display change when focus moved into the same page field."""
+    address = before.typing.get("address_bar")
+    old = next((n for n in before.nodes if n.get("index") == address), None)
+    new = rematch(old, after) if old else None
+    if (not before.win or not after.win or before.win.get("id") != after.win.get("id")
+            or before.win.get("app") != after.win.get("app")
+            or not new or new.get("index") != after.typing.get("address_bar")):
+        return False
+    original, current = field_text(before, old), field_text(after, new)
+    if not original or not current:
+        return False
+    if original == current:
+        return True
+    if (not selected_file(before, old, original) or current != original.removeprefix("file://")
+            or "focused" in (new.get("states") or ())):
+        return False
+    focus = after.typing.get("focused")
+    field = next((n for n in after.nodes if n.get("index") == focus), None)
+    match = rematch(field, before) if field and field.get("object_ref") else None
+    return bool(match and focus in (after.typing.get("page_fields") or ())
+                and match.get("index") in (before.typing.get("page_fields") or ()))
+
+
 def at_address(look, requested):
     """Only compare the browser's own address bar. Page text can name any destination."""
     bar = look.typing.get("address_bar")
