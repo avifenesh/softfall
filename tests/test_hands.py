@@ -383,7 +383,7 @@ class Memory(unittest.TestCase):
             if end and len(left) == 1:
                 raise end
             if own:
-                self.planner.task.step(left.pop(0), "Settings", words)
+                self.planner.task.step(left.pop(0), "Settings", talk)
         self.planner.step = step
         self.answers.insert(0, ['{"do":"scroll","way":"down","n":%d}' % i for i in range(len(steps))] + ['{"do":"done"}'])
         try:
@@ -436,6 +436,20 @@ class Memory(unittest.TestCase):
             self.now += 100
             self.planner.task.step("Scrolling down")
         self.assertIn("mark the blurred ones", self.say("next one"))
+
+    def test_a_command_that_needs_no_planner_is_a_request_too(self):
+        self.say("Turn off the camera", "Clicking Camera")
+        self.now += 5
+        talk = Talk()
+        talk.update("scroll", False)
+        self.planner.task.step("Scrolling down", "Settings", talk)
+        self.now += 1
+        talk.update("scroll down twice", True)
+        self.planner.task.step("Scrolling down", "Settings", talk)
+        told = self.say("Do that again.")
+        order = [told.index(part) for part in ("Turn off the camera", "Clicking Camera", "They asked: scroll down twice", "Scrolling down")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(told.count("They asked"), 2)
 
     def test_a_question_in_between_counts_as_activity(self):
         self.say("Fill in the tax form", "Clicking Name")

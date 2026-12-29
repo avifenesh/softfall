@@ -1166,7 +1166,7 @@ class Brain:
         """A step was taken. What a watch or another agent wanted is no part of the person's task."""
         self.steps.append((time.monotonic(), what, where))
         if self.mine.talk.own:
-            self.planner.task.step(what, where, self.mine.talk.text)
+            self.planner.task.step(what, where, self.mine.talk)
 
     def engage(self):
         """It just did or answered something, so the next words of this person are likely for it too."""
