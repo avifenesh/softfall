@@ -1789,7 +1789,7 @@ class Planner:
         brain, hands = self.brain, self.hands
         if not talk.outcome or talk.outcome.problem or talk.unchecked_edit or talk.pending_edits:
             return False
-        return (not brain.fresh.is_set() and look is hands.look_now and look.win and brain.touched <= look.at
+        return (not brain.fresh.is_set() and look is hands.look_now and look.win and brain.touched <= min(look.at, brain.sent)
                 and (hands.desk["focus"] or {}).get("id") == look.win["id"])
 
     def _early_ok(self, step, look, text, paused=False, speculative=False):
@@ -1807,6 +1807,7 @@ class Planner:
         self.tail, self.part = (self.tail, self.part) if did else ("", None)
         again = {}  # how often a step was taken in a structurally identical UI state
         blocked, expand, waited = None, False, False
+        reread = 0  # how many steps were done when it last asked again because the window had changed
         passed, sent, prior_click_missed, deferred = False, None, False, False
         while rounds < 40:
             final, text = talk.final, left(talk.text)
@@ -1949,16 +1950,19 @@ class Planner:
                     before_change = look
                     brain.fresh.clear()
                     look = brain.see(talk)
-                    if not look.win or brain.touched > before_change.at or another(before_change.win, hands.desk) or another(look.win, hands.desk):
-                        # The person, or another window, came in during the reading.
+                    page = before_change.typing.get("address_bar") is not None or BROWSER.search((before_change.win or {}).get("app") or "")
+                    # Only a named control goes on, and in a browser only at the same address.
+                    ask_again = (do not in ("click", "point") or "n" not in step or talk.outcome.status != "ok"
+                                 or page and not same_address(before_change, look))
+                    if (not look.win or brain.touched > before_change.at or another(before_change.win, hands.desk)
+                            or another(look.win, hands.desk) or ask_again and reread == len(did)):
+                        # The person or another window came in during the reading, or the title never comes to rest.
                         talk.outcome = Observation(look, "unverified", "The window changed while I was waiting. I left it alone.")
                         brain.say(talk.outcome.detail)
                         return
                     state_hash = ui_state_hash(look)
-                    page = before_change.typing.get("address_bar") is not None or BROWSER.search((look.win or {}).get("app") or "")
-                    if (do not in ("click", "point") or "n" not in step or talk.outcome.status != "ok"
-                            or page and not same_address(before_change, look)):
-                        more = True  # only a named control goes on, and in a browser only at the same address
+                    if ask_again:
+                        more, reread = True, len(did)
                         break
                     observed = True  # the numbers in the answer are from the view before this one
                 if observed and ("n" in step or "x" in step or "from" in step):

@@ -2438,6 +2438,42 @@ class Feedback(unittest.TestCase):
                 self.b.think(self.talk, str)
             self.assertEqual(self.h.actions, clicked)
 
+    def test_a_click_of_the_person_between_two_steps_is_not_taken_for_its_own(self):
+        answers = [[{"do": "click", "n": 1}, {"do": "look"}], [{"do": "click", "n": 2}, {"do": "done"}]]
+
+        def answer(prompt, *_):
+            if len(answers) == 1:
+                self.retitled("What the person opened")  # later than the reading that came after their click
+            yield from map(json.dumps, answers.pop(0))
+
+        def checked(*_):
+            self.b.take({"t": "user"})
+            return "ok", ""
+
+        self.h.page = lambda: [node(1, "check box", "Alpha", object_ref="a"), node(2, "check box", "Beta", object_ref="b")]
+        self.h.click = lambda n, *_: self.h.actions.append(n["name"])
+        self.b.planner.model.ask = answer
+        with mock.patch.object(brain, "assess", side_effect=checked):
+            self.talk.update("Turn on Alpha and Beta", True)
+            self.b.think(self.talk, str)
+        self.assertEqual((self.h.actions, answers), (["Alpha"], []))
+
+    def test_a_title_that_never_rests_ends_the_request(self):
+        def answer(prompt, *_):
+            self.asks.append(prompt)
+            if len(self.asks) == 1:
+                yield json.dumps({"do": "click", "n": 1})
+            self.retitled(f"Working {len(self.asks)}")
+            yield json.dumps({"do": "key", "keys": "Tab"})
+
+        self.h.page = lambda: [node(1, "check box", "Alpha", object_ref="a")]
+        self.h.click = lambda n, *_: self.h.actions.append(n["name"])
+        self.b.planner.model.ask = answer
+        with mock.patch.object(brain, "assess", return_value=("ok", "")):
+            self.talk.update("Turn on Alpha and press tab", True)
+            self.b.think(self.talk, str)
+        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+
     def test_after_its_own_click_the_same_control_is_found_again_or_asked_for(self):
         def moved():
             self.names[:] = ["Gamma", "Alpha", "Beta"]

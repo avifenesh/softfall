@@ -324,6 +324,7 @@ class Brain:
         self.typed = False  # whether the last step was typing
         self.board, self.late = threading.Lock(), ""  # who writes beside the orb, and what waits until a hold is over
         self.touched = 0.0
+        self.sent = 0.0  # when its last input began
         self.last = None  # the window in front, or the one before while there is none
         self.came = None, 0.0  # the last window that came to the front without your hands, and when
         self.opened = time.monotonic()
@@ -949,6 +950,7 @@ class Brain:
         # From the first actual input through readback, any user action is
         # a takeover. The shortcut which opened the orb has already passed.
         self.opened = -math.inf
+        self.sent = time.monotonic()
         self.shell.send(t="state", state="acting")
         from_undo = bool(meta and meta.get("from_undo"))
         # Typing says so itself, once it knows this is not a password.
