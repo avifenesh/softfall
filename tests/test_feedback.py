@@ -1,0 +1,605 @@
+"""Actions acknowledged by the helper may still fail in the application."""
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "softfall"))
+
+import brain
+import hands
+import mac
+import settings
+from intent import CMD, Act, Intent
+from models import Trouble
+
+WIN = {"id": 7, "app": "Editor", "title": "Draft", "x": 0, "y": 0, "w": 800, "h": 600}
+
+
+def node(index, role, name, *states, **more):
+    return dict(index=index, role=role, name=name, states=["showing", "sensitive", *states], **more)
+
+
+class Desk(hands.Hands):
+    def installed(self):
+        return {}
+
+    def __init__(self, shell, alive):
+        super().__init__(shell, alive)
+        self.desk, self.front = {"focus": WIN, "windows": [WIN]}, WIN
+        self.actions, self.pauses, self.reads, self.pictures = [], [], 0, 0
+        self.checked, self.value = False, ""
+        self.toggle = lambda: None
+        self.page = self.form
+
+    def form(self):
+        return [
+            node(1, "check box", "Wrap", *(["checked"] if self.checked else []), object_ref="wrap"),
+            node(2, "entry", "Note", "editable", "focused", text={"content": self.value}, object_ref="note"),
+            node(3, "button", "Send"),
+            node(4, "button", "Save"),
+        ]
+
+    def read(self, win, words=False):
+        self.reads += 1
+        return hands.Look(win, win["id"], str(self.reads), self.page(), {"target": 2})
+
+    def picture(self, look):
+        self.pictures += 1
+        look.picture = hands.View("pixels", 800, 600, WIN)
+
+    def pause(self, seconds):
+        self.pauses.append(seconds)
+        self.alive()
+
+    def place(self, *args):
+        return None
+
+    def click(self, n, *_):
+        self.actions.append(n["name"])
+        if n["name"] == "Wrap":
+            self.toggle()
+
+    def type(self, text, *_):
+        self.actions.append("type")
+
+    def key(self, keys):
+        self.actions.append("key")
+
+
+class Feedback(unittest.TestCase):
+    def setUp(self):
+        self.events, self.asks, self.answers = [], [], []
+        with mock.patch("brain.Hands", Desk):
+            self.b = b = brain.Brain(SimpleNamespace(send=lambda **m: self.events.append(m)))
+        b.conf = {**settings.DEFAULTS, "behavior": {**settings.DEFAULTS["behavior"], "see": False,
+                  "yield_for": 0, "hold": 0, "accept_requests": True}}
+        b.harvest_hints = lambda *_: []
+        b.planner.connect = lambda: None
+        b.planner.model = SimpleNamespace(ask=self.plan, up=lambda: True)
+        b.mine.turn, b.mine.talk = b.turn, brain.Talk()
+        self.h = b.hands
+        self.talk = b.mine.talk
+        self.talk.direct = self.talk.typed = True
+
+    def plan(self, prompt, alive, picture):
+        self.asks.append((prompt, picture))
+        reply = self.answers.pop(0) if self.answers else [{"do": "done"}]
+        yield from map(json.dumps, reply)
+
+    def run_plan(self, text, *replies):
+        self.answers = list(replies)
+        self.talk.update(text, True)
+        self.b.think(self.talk, str)
+
+    def test_noop_checkbox_rejects_done_even_if_unrelated_content_changes(self):
+        self.h.page = lambda: [*self.h.form(), node(5, "label", f"News item {self.h.reads}")]
+        self.run_plan("Enable wrapping", [{"do": "click", "n": 1}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["Wrap"])
+        self.assertEqual(self.talk.did[0]["status"], "failed")
+        self.assertIn("unchanged", self.asks[1][0].lower())
+        self.assertTrue(self.b.told)
+
+    def test_checked_state_proves_success_without_a_second_prompt_or_scan(self):
+        self.h.toggle = lambda: setattr(self.h, "checked", True)
+        self.run_plan("Enable wrapping", [{"do": "click", "n": 1}, {"do": "done"}])
+        self.assertEqual((self.h.reads, len(self.asks)), (2, 1))
+        self.assertIn("checked", self.talk.did[0]["observed_diff"])
+        self.assertTrue(self.b.fresh.is_set())
+        self.assertIn("checked", self.b.see().by_index(1)["states"])
+        self.assertEqual(self.h.reads, 2)
+
+    def test_failed_edit_blocks_streamed_send_and_does_not_create_undo(self):
+        self.run_plan("Enter apricot and send", [{"do": "type", "n": 2, "text": "apricot"},
+                      {"do": "click", "n": 3}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["type"])
+        self.assertEqual(self.talk.did[0]["status"], "failed")
+        self.assertEqual(len(self.asks), 1)
+        self.assertIn("field", self.talk.did[0]["observed_diff"].lower())
+        self.assertTrue(self.b.told)
+        self.assertFalse(self.b.undo.can_undo())
+
+    def test_delayed_text_checked_before_dependent_key_without_retyping(self):
+        def update():
+            if self.h.reads >= 3:
+                self.h.value = "apricot"
+            return self.h.form()
+
+        self.h.page = update
+        self.h.key = lambda keys: self.h.actions.append(("key", self.h.value))
+        self.run_plan("Enter apricot and save", [{"do": "type", "n": 2, "text": "apricot"},
+                      {"do": "key", "keys": "ctrl+s"}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["type", ("key", "apricot")])
+        self.assertEqual(len(self.asks), 1)
+
+    def test_no_second_send_when_no_confirmation_was_visible(self):
+        self.run_plan("Send it once", [{"do": "click", "n": 3}, {"do": "done"}],
+                      [{"do": "click", "n": 3, "what": "Send"}])
+        self.assertEqual(self.h.actions, ["Send"])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+        self.assertTrue(self.b.told)
+
+    def test_shortcut_local_to_softfall_reports_ignored_click_to_requester(self):
+        self.b.request(31, "click Wrap")
+        _, job, _ = self.b.jobs.get_nowait()
+        with self.assertRaises(Trouble):
+            job()
+        reply = [m["text"] for m in self.events if m["t"] == "answer"][-1]
+        self.assertNotIn("Finished.", reply)
+        self.assertIn("unchanged", reply.lower())
+        self.assertEqual(self.h.actions, ["Wrap"])
+
+    def test_recent_read_reused_for_typed_request_until_user_input(self):
+        self.b.see()
+        self.b.hear = lambda *_args, **_kw: self.b.see()
+        self.b.take({"t": "text", "text": "What is here?"})
+        self.assertEqual(self.h.reads, 1)
+        self.b.opened = time.monotonic() - 5
+        self.b.take({"t": "user"})
+        self.b.take({"t": "text", "text": "What is here now?"})
+        self.assertEqual(self.h.reads, 2)
+
+    def test_view_from_an_earlier_request_can_expire_while_speaking(self):
+        self.h.value = "old field contents"
+        old = self.b.see()
+        self.b.take({"t": "speech"})
+        self.assertTrue(self.b.jobs.empty())
+        self.b.mine.talk = self.talk = self.b.talk
+        self.talk.typed = self.talk.direct = True
+        old.at -= 2
+        self.h.value = "current field contents"
+        self.run_plan("What is in the note?", [{"do": "say", "text": "Current."}])
+        self.assertEqual(self.h.reads, 2)
+        self.assertIn("current field contents", self.asks[0][0])
+
+    def test_read_begun_during_this_request_is_not_repeated_after_speech(self):
+        self.b.take({"t": "speech"})
+        _, job, self.b.mine.talk = self.b.jobs.get_nowait()
+        job()
+        self.talk = self.b.mine.talk
+        self.talk.first -= 3
+        self.h.look_now.at -= 2
+        self.talk.typed = self.talk.direct = True
+        self.run_plan("What is here?", [{"do": "say", "text": "Note."}])
+        self.assertEqual(self.h.reads, 1)
+
+    def test_read_only_question_has_no_fixed_start_wait(self):
+        self.b.conf["behavior"]["see"] = True
+        self.run_plan("What color is the chart?", [{"do": "say", "text": "Green."}])
+        self.assertEqual((len(self.asks), self.asks[0][1]), (1, "pixels"))
+        self.assertEqual((self.h.reads, self.h.pictures, self.h.pauses), (1, 1, []))
+
+    def test_reading_a_stale_view_is_not_a_task_for_partial_stop_to_cancel(self):
+        self.b.take({"t": "speech"})
+        self.assertFalse(self.b.jobs.empty())
+        self.b.take({"t": "partial", "text": "Stop", "who": None})
+        self.assertFalse(self.b.deaf)
+        self.b.decider.ask = lambda *_a, **_kw: True
+        self.b.hear("Stop the timer in the clock app.", True, settled=True)
+        while not self.b.jobs.empty():
+            _, job, self.b.mine.talk = self.b.jobs.get_nowait()
+            job()
+        self.assertIn("Stop the timer", self.asks[0][0])
+
+    def test_planner_cannot_submit_unreadable_caret_typing(self):
+        self.h.page = lambda: [node(3, "button", "Send")]
+        self.run_plan("Type apricot and send", [{"do": "type", "text": "apricot"}, {"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, ["type"])
+        self.assertTrue(self.b.told)
+
+    def test_visual_button_question_uses_pixels_on_first_request(self):
+        self.b.conf["behavior"]["see"] = True
+        self.run_plan("Which buttons are blue?", [{"do": "say", "text": "Save."}])
+        self.assertEqual([pic for _, pic in self.asks], ["pixels"])
+
+    def test_status_with_no_errors_does_not_fail_a_confirmed_save(self):
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [
+            *self.h.form(), node(5, "status", "Saved"), node(6, "label", "Error count: 0")])
+        self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.talk.did[-1]["status"], "ok")
+        self.assertFalse(self.b.told)
+
+    def test_mac_explicit_negative_response_is_not_success(self):
+        helper = mac.Hands.__new__(mac.Hands)
+        helper.desk, helper.into = self.h.desk, None
+        helper.computer = SimpleNamespace(call=lambda *_a, **_kw: {"ok": False})
+        with self.assertRaises(Trouble):
+            helper.send("key", keys=["Tab"])
+
+    def test_failed_local_edit_stops_before_next_clause(self):
+        self.talk.update("Type apricot and then press enter", True)
+        with self.assertRaises(Trouble):
+            self.b.finish(self.talk, Intent())
+        self.assertEqual(self.h.actions, ["type"])
+
+    def test_queued_follow_up_does_not_run_after_failed_local_edit(self):
+        self.talk.update("Type apricot then press enter", True)
+        self.b.do(lambda: self.b.perform(Act("type", "apricot")), self.talk)
+        self.b.do(lambda: self.b.perform(Act("key", keys=("Return",))), self.talk)
+        self.b.jobs.put((None, None, None))
+        self.b.work()
+        self.assertEqual(self.h.actions, ["type"])
+        self.assertFalse(any(m["t"] == "tick" for m in self.events))
+
+    def test_dropped_tree_is_not_evidence_that_a_button_worked(self):
+        self.h.page = lambda: [node(7, "button", "Refresh")]
+        self.h.click = lambda *_: setattr(self.h, "read", lambda *_: None)
+        self.run_plan("Refresh the list", [{"do": "click", "n": 7}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+        self.assertTrue(self.b.told)
+        self.b.prepare_view()
+        self.assertFalse(self.b.fresh.is_set())
+
+    def test_open_waits_for_the_requested_app_even_if_a_titled_window_arrives(self):
+        other = dict(WIN, id=25, title="Mail", app="Mail")
+        self.h.apps = {"music": "music.app", "mail": "mail.app"}
+
+        def open_app(*_a, **_kw):
+            self.h.desk = {"focus": other, "windows": [WIN, other]}
+            return True
+
+        self.h.send = open_app
+        with mock.patch.object(time, "monotonic", side_effect=[0.0, 0.0, 10.0]), self.assertRaises(Trouble):
+            self.h.open("music.app")
+
+    def test_close_reports_ignored_shortcut_without_repeating(self):
+        self.b.confirm = lambda *_: None
+        self.talk.update("Close this window", True)
+        self.b.see()
+        with self.assertRaisesRegex(Trouble, "confirm it closed"):
+            self.b.perform(Act("key", keys=(CMD, "w")))
+        self.assertEqual(self.h.actions, ["key"])
+
+    def test_close_confirmed_by_window_disappearing(self):
+        self.b.confirm = lambda *_: None
+        self.talk.update("Close this window", True)
+        self.b.see()
+        self.h.key = lambda *_: self.h.set_desk({"focus": None, "windows": []})
+        self.b.perform(Act("key", keys=(CMD, "w")))
+        self.assertEqual(self.talk.outcome.status, "ok")
+
+    def test_control_names_need_no_pixels_and_no_sweep(self):
+        self.b.conf["behavior"]["see"] = True
+        self.run_plan("What are the names of the two buttons in this window?", [{"do": "say", "text": "Send and Save."}])
+        self.assertIn('3 button "Send"', self.asks[0][0])
+        self.assertEqual((self.h.reads, self.h.pictures), (1, 0))
+        self.assertFalse(any(m.get("read") for m in self.events))
+
+    def test_writing_in_a_named_field_starts_with_controls(self):
+        self.b.conf["behavior"]["see"] = True
+        self.h.type = lambda text, *_: setattr(self.h, "value", text)
+        self.run_plan("Can you put the word apricot in the note and save it?",
+                      [{"do": "type", "n": 2, "text": "apricot"}, {"do": "key", "keys": "ctrl+s"}, {"do": "done"}])
+        self.assertEqual((self.h.pictures, len(self.asks), self.h.value), (0, 1, "apricot"))
+
+    def test_model_can_expand_the_same_view_without_a_rescan(self):
+        self.b.conf["behavior"]["see"] = True
+        self.run_plan("What buttons are here?", [{"do": "look"}], [{"do": "say", "text": "Send and Save."}])
+        self.assertEqual([pic for _, pic in self.asks], [None, "pixels"])
+        self.assertEqual((self.h.reads, self.h.pictures, self.h.pauses), (1, 1, []))
+
+    def test_check_then_look_reuses_the_observation(self):
+        self.h.toggle = lambda: setattr(self.h, "checked", True)
+        self.run_plan("Enable Wrap and check it", [{"do": "click", "n": 1}, {"do": "look"}], [{"do": "done"}])
+        self.assertEqual((self.h.reads, len(self.asks)), (2, 2))
+        self.assertIn("checked", self.asks[-1][0])
+
+    def test_checkbox_error_stops_a_later_reply_from_sending(self):
+        self.run_plan("Enable Wrap then send", [{"do": "click", "n": 1}], [{"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, ["Wrap"])
+        self.assertTrue(self.b.told)
+
+    def test_changed_control_index_never_redirects_an_action(self):
+        def new_form():
+            return [self.h.form()[0], self.h.form()[1], node(4, "button", "Send"), node(9, "button", "Save")]
+
+        def write(text, *_):
+            self.h.value, self.h.page = text, new_form
+
+        self.h.type = write
+        self.run_plan("Enter apricot, then save", [{"do": "type", "n": 2, "text": "apricot"},
+                      {"do": "click", "n": 4, "what": "Save"}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["Save"])
+
+    def test_focusing_the_wrong_field_does_not_prove_a_click_worked(self):
+        self.h.page = lambda: [*self.h.form(), node(5, "entry", "Other", "editable", text={"content": ""})]
+        self.run_plan("Click Other then type here", [{"do": "click", "n": 5}, {"do": "type", "text": "apricot"}])
+        self.assertEqual(self.h.actions, ["Other"])
+        self.assertTrue(self.b.told)
+
+    def test_same_value_elsewhere_cannot_verify_an_edit(self):
+        def misdirect(text, *_):
+            self.h.page = lambda: [*self.h.form(), node(7, "entry", "Other", "editable", text={"content": text})]
+        self.h.type = misdirect
+        self.run_plan("Put apricot in Note", [{"do": "type", "n": 2, "text": "apricot"}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "failed")
+        self.assertIn("another field", self.talk.did[0]["observed_diff"])
+
+    def test_existing_word_and_an_unrelated_edit_cannot_verify_insertion(self):
+        self.h.value = "apricot"
+        self.h.type = lambda *_: setattr(self.h, "value", "apricot plus other words")
+        self.run_plan("Add another apricot", [{"do": "type", "n": 2, "text": "apricot"}, {"do": "done"}])
+        self.assertNotEqual(self.talk.did[0]["status"], "ok")
+        self.assertTrue(self.b.told)
+
+    def test_new_error_does_not_count_as_saving(self):
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(5, "alert", "Save failed")])
+        self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(len(self.asks), 1)
+        self.assertEqual(self.talk.did[-1]["status"], "failed")
+        self.assertIn("save failed", self.talk.did[-1]["observed_diff"].lower())
+        self.assertTrue(self.b.told)
+
+    def test_save_status_confirms_the_goal_without_a_second_model_call(self):
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(5, "label", "Saved")])
+        self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual((len(self.asks), self.talk.did[-1]["status"]), (1, "ok"))
+        self.assertFalse(self.b.told)
+
+    def test_focus_moving_to_save_is_not_confirmation(self):
+        def click(*_):
+            self.h.page = lambda: [node(2, "entry", "Note", "editable"), node(4, "button", "Save", "focused")]
+        self.h.click = click
+        self.run_plan("Save", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.talk.did[-1]["status"], "unverified")
+        self.assertTrue(self.b.told)
+
+    def test_keyboard_save_and_unrelated_change_cannot_run_the_next_step(self):
+        self.h.key = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(6, "label", "12 unread")])
+        self.run_plan("Save and send", [{"do": "key", "keys": "cmd+s"}, {"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, [])
+        self.assertTrue(self.b.told)
+
+    def test_keyboard_error_beats_an_unrelated_ui_change(self):
+        self.h.key = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(5, "status bar", "Save failed"), node(6, "button", "Ignore")])
+        self.run_plan("Save the file", [{"do": "key", "keys": "cmd+s"}, {"do": "done"}])
+        self.assertEqual(self.talk.did[-1]["status"], "failed")
+        self.assertTrue(self.b.told)
+
+    def test_silent_save_neither_retries_nor_implies_success(self):
+        self.run_plan("Save my draft", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual((self.h.actions, len(self.asks)), (["Save"], 1))
+        self.assertTrue(self.b.told)
+        self.assertIn("save", self.talk.did[-1]["observed_diff"])
+
+    def test_unsettled_edit_destination_does_not_queue_an_early_turn(self):
+        world = self.b.world(self.b.see())
+        for phrase in ("Can you put the word apricot in the world?", "Write next Thursday in the month",
+                       "Enter the production dates into the comment box"):
+            self.assertFalse(Intent().beyond(phrase, world))
+
+    def test_click_send_on_a_changed_screen_cannot_send_again(self):
+        def send(n, *_):
+            self.h.actions.append(n["name"])
+            self.h.page = lambda: [*self.h.form(), node(5, "label", "Sent")]
+        self.h.click = send
+        self.run_plan("Send once", [{"do": "click", "n": 3}, {"do": "look"}], [{"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, ["Send"])
+
+    def test_same_window_title_change_before_action_invalidates_target(self):
+        def switch_tabs(prompt, *_):
+            self.asks.append(prompt)
+            if len(self.asks) == 1:
+                new = {**WIN, "title": "Another document"}
+                self.b.busy = True
+                self.b.take({"t": "desk", "focus": new, "windows": [new]})
+                yield '{"do":"click","n":4}'
+            yield '{"do":"done"}'
+
+        self.b.planner.model.ask = switch_tabs
+        self.run_plan("Save the file")
+        self.assertEqual(self.h.actions, [])
+        self.assertTrue(self.b.told or (len(self.asks) > 1 and "Another document" in self.asks[1]))
+
+    def mac(self, variant):
+        calls = []
+        h = mac.Hands.__new__(mac.Hands)
+        h.installed = lambda: {}
+        hands.Hands.__init__(h, self.b.shell, self.b.alive)
+        h.pace, h.desk, h.front = 0, self.h.desk, WIN
+        h.pause = self.h.pause
+        h.place = lambda *_: None
+
+        def call(name, **args):
+            calls.append((name, args))
+            if name == "get_app_state":
+                return {"snapshot_id": str(len(calls)), "accessibility_tree": self.h.form(), "typing": {"target": 2, "secret": False}}
+            if name == "perform_action":
+                self.h.checked = True
+            if name == "type_text":
+                self.h.value += args["text"]
+            if variant == "missing":
+                return {"ok": True, "tree_error": "window busy"}
+            data = {"ok": True, "window_id": 99 if variant == "wrong" else WIN["id"], "snapshot_id": "after",
+                    "accessibility_tree": self.h.form(), "typing": {"target": 2, "secret": False}}
+            if name == "press_key" and args["key"] in ("cmd+s", "ctrl+s"):
+                data["accessibility_tree"].append(node(5, "status bar", "Saved"))
+            if variant == "late":
+                data["accessibility_tree"][0]["states"].remove("checked")
+            return data
+
+        h.computer = SimpleNamespace(call=call, has_param=lambda name, key: variant != "legacy" and key in ("visible_only", "include_tree"))
+        self.b.planner.hands = self.b.hands = h
+        return calls
+
+    def test_mac_uses_tree_returned_with_press_without_a_second_rpc(self):
+        calls = self.mac("native")
+        self.run_plan("Enable Wrap", [{"do": "click", "n": 1}, {"do": "done"}])
+        self.assertEqual([name for name, _ in calls], ["get_app_state", "perform_action"])
+        self.assertTrue(calls[1][1]["include_tree"])
+        self.assertEqual(self.b.see().snapshot, "after")
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+        self.assertEqual(len(self.asks), 1)
+
+    def test_mac_focus_acknowledgement_does_not_type_into_the_wrong_field(self):
+        calls = self.mac("native")
+        self.h.form = lambda: [node(2, "entry", "Note", "editable", "focused", text={"content": ""}),
+                              node(8, "entry", "Caption", "editable", text={"content": ""})]
+        self.run_plan("Put apricot in the caption", [{"do": "type", "n": 8, "text": "apricot"}])
+        self.assertEqual([key for key, _ in calls], ["get_app_state", "perform_action", "get_app_state"])
+        self.assertTrue(self.b.told)
+
+    def test_mac_never_replays_input_to_get_a_missing_stale_or_late_result(self):
+        for variant in ("wrong", "missing", "legacy", "late"):
+            with self.subTest(variant=variant):
+                self.setUp()
+                calls = self.mac(variant)
+                self.run_plan("Enable Wrap", [{"do": "click", "n": 1}, {"do": "done"}])
+                self.assertEqual([name for name, _ in calls], ["get_app_state", "perform_action", "get_app_state"])
+                self.assertEqual("include_tree" in calls[1][1], variant != "legacy")
+                self.assertEqual(self.talk.did[0]["status"], "ok")
+
+    def test_mac_type_and_key_reuse_feedback(self):
+        calls = self.mac("native")
+        self.run_plan("Enter apricot and save", [{"do": "type", "text": "apricot", "n": 2},
+                      {"do": "key", "keys": "ctrl+s"}, {"do": "done"}])
+        self.assertEqual([name for name, _ in calls], ["get_app_state", "type_text", "press_key"])
+        self.assertTrue(all(args.get("include_tree") for _, args in calls[1:]))
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+        self.assertEqual(self.talk.did[1]["observed_diff"], "app confirmed save")
+
+    def test_final_transcript_selects_the_view_after_the_guard(self):
+        self.b.conf["behavior"]["see"] = True
+        self.talk.direct = False
+        self.talk.update("Can you put the word apricot in the world", False)
+        self.b.decider = SimpleNamespace(ask=lambda *_: self.talk.update("Can you put the word apricot in the note and save it?", True) or True)
+        self.b.think(self.talk, str)
+        self.assertIn("the note and save it", self.asks[0][0])
+        self.assertEqual(self.h.pictures, 0)
+
+    def test_gnome_negative_key_dispatch_stops_immediately(self):
+        self.h.send = lambda *args, **kw: False
+        with self.assertRaises(Trouble):
+            hands.Hands.key(self.h, ("Tab",))
+
+    def test_a_missed_toggle_cannot_proceed_to_save_in_another_turn(self):
+        self.run_plan("Enable wrap then save", [{"do": "click", "n": 1}], [{"do": "click", "n": 4}])
+        self.assertEqual(self.h.actions, ["Wrap"])
+
+    def test_use_an_alternate_control_with_the_same_name_and_verify_it(self):
+        self.h.page = lambda: [*self.h.form(), node(7, "switch", "Wrap", *(["checked"] if self.h.checked else []))]
+        def click(n, *_):
+            self.h.actions.append(n["index"])
+            self.h.checked = n["index"] == 7
+        self.h.click = click
+        self.run_plan("Enable Wrap", [{"do": "click", "n": 1}], [{"do": "click", "n": 7}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [1, 7])
+        self.assertEqual([e["status"] for e in self.talk.did], ["failed", "ok"])
+        self.assertFalse(self.b.told)
+
+    def test_unreadable_edit_and_returned_done_cannot_silently_send(self):
+        self.h.page = lambda: [node(2, "entry", "Note", "editable", "focused"), node(3, "button", "Send")]
+        self.run_plan("Enter apricot and send", [{"do": "type", "text": "apricot"}, {"do": "click", "n": 3}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["type"])
+        self.assertTrue(self.b.told)
+
+    def test_helper_failure_and_done_do_not_return_finished_to_requester(self):
+        self.h.click = mock.Mock(side_effect=Trouble("Control unavailable."))
+        self.answers = [[{"do": "click", "n": 4}], [{"do": "done"}]]
+        self.b.request(11, "Please handle saving this for me.")
+        _, job, _ = self.b.jobs.get_nowait()
+        job()
+        result = [e["text"] for e in self.events if e["t"] == "answer"][-1]
+        self.assertNotIn("Finished.", result)
+        self.assertIn("Control unavailable.", result)
+
+    def test_stale_read_cannot_become_fresh_during_a_tab_switch(self):
+        other = {**WIN, "title": "Second"}
+        real = self.h.read
+
+        def change(win, words=False):
+            view = real(win, words)
+            if self.h.reads == 1:
+                self.b.busy = True
+                self.b.take({"t": "desk", "focus": other, "windows": [other]})
+            return view
+
+        self.h.read = change
+        self.b.see()
+        self.assertEqual(self.h.look_now.win, other)
+        self.assertTrue(self.b.fresh.is_set())
+
+    def test_guarded_action_checks_the_target_again_after_confirmation(self):
+        self.h.page = lambda: [node(5, "button", "Delete")]
+        self.talk.typed = False
+        self.talk.update("Remove the record", True)
+        self.b.busy = True
+        new = {**WIN, "title": "Second"}
+        self.b.confirm = lambda *_: self.b.take({"t": "desk", "focus": new, "windows": [new]})
+        with self.assertRaises(hands.Stopped):
+            self.b.planner.step({"do": "click", "n": 5}, self.b.see())
+        self.assertEqual(self.h.actions, [])
+
+    def test_transient_error_is_not_discarded_by_a_retry(self):
+        self.h.page = lambda: [*self.h.form(), node(9, "alert", "Save failed")] if self.h.reads == 2 else self.h.form()
+        self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.talk.did[-1]["status"], "failed")
+        self.assertEqual(self.h.reads, 2)
+
+    def test_visual_click_compares_images_and_passes_new_pixels_once(self):
+        self.b.conf["behavior"]["see"] = True
+        self.h.page = lambda: []
+
+        def picture(look):
+            self.h.pictures += 1
+            look.picture = hands.View("after" if self.h.actions else "before", 800, 600, WIN)
+
+        self.h.picture = picture
+        self.h.click_at = lambda *_: self.h.actions.append("click")
+        self.run_plan("Click the green circle", [{"do": "click", "x": 20, "y": 10, "what": "green circle"}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["click"])
+        self.assertEqual([pic for _, pic in self.asks], ["before", "after"])
+        self.assertEqual(self.h.pictures, 2)
+        self.assertEqual(self.talk.did[0]["status"], "changed")
+        self.assertFalse(self.b.told)
+
+    def test_mac_canvas_click_returns_both_window_and_tree_in_one_call(self):
+        self.b.conf["behavior"]["see"] = True
+        calls = self.mac("native")
+        self.h.form = lambda: []
+        helper = self.b.hands
+        helper.settle_after = lambda *_a, **_kw: None
+        helper.computer.has_param = lambda _name, param: param in ("include_tree", "screenshot_after", "max_size")
+        image = {"bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "width": 800, "height": 600}
+
+        def rpc(_method, request):
+            name = request["name"]
+            calls.append((name, request["arguments"]))
+            if name == "click":
+                self.h.actions.append("click")
+            facts = image if name == "screenshot" else {
+                "ok": True, "window_id": 7, "snapshot_id": "new", "accessibility_tree": [], "screenshot": image}
+            data = "after" if self.h.actions else "before"
+            return {"structuredContent": facts, "content": [{"type": "image", "data": data}]}
+
+        helper.computer.rpc = rpc
+        self.run_plan("Click the circle", [{"do": "click", "x": 32, "y": 22, "what": "green circle"}])
+        self.assertEqual([name for name, _ in calls], ["get_app_state", "screenshot", "click"])
+        self.assertTrue(calls[-1][1]["include_tree"])
+        self.assertEqual(calls[-1][1]["screenshot_after"], "window")
+        self.assertEqual([pic for _, pic in self.asks], ["before", "after"])
+        self.assertEqual(self.h.actions, ["click"])

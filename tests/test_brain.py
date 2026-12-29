@@ -1721,6 +1721,7 @@ class OnGnome(hands.Hands):
 
     def __init__(self, shell, alive):
         super().__init__(shell, alive)
+        self.message_focused = False
         self.shell.ask = self.ask
         shell.world.tell = self.tell
 
@@ -1733,6 +1734,7 @@ class OnGnome(hands.Hands):
         elif t == "key":
             self.shell.world.text("\n") if args["keys"][-1] == "Return" else self.shell.world.did("key")
         elif t == "click":
+            self.message_focused = True
             self.shell.world.did("click")
         return t != "secret"
 
@@ -1740,7 +1742,8 @@ class OnGnome(hands.Hands):
         return {}
 
     def read(self, win, words=False):
-        return Look(win, win["id"], None, [{"index": 7, "role": "text box", "name": "Message", "states": ["showing", "editable"]}, {"index": 8, "role": "button", "name": "Reply"}])
+        states = ["showing", "editable"] + (["focused"] if self.message_focused else [])
+        return Look(win, win["id"], None, [{"index": 7, "role": "text box", "name": "Message", "states": states}, {"index": 8, "role": "button", "name": "Reply"}])
 
     def place(self, node, look):
         return {"x": 10, "y": 10, "w": 50, "h": 20}
@@ -1749,6 +1752,7 @@ class OnGnome(hands.Hands):
         return False
 
     def focus(self, node, look, at):
+        self.message_focused = True
         self.pause(0.05)
 
 
@@ -1871,6 +1875,7 @@ class Opening(unittest.TestCase):
 
                 with mock.patch.object(hands, "COMES", 0.3):
                     asked = self.run_in(OnGnome, world, [click, note])
+                self.assertIs(world.front, SLACK)  # the first action was verified and the late window actually appeared
                 self.assertEqual((world.typed, len(asked)), ([], 2), (click, gap))
                 self.assertIn("This was for “Notes”", asked[1])
 

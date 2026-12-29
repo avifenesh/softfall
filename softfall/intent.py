@@ -1020,6 +1020,10 @@ class Intent:
         # the screen twice and queues the real question behind a "wait".
         if re.match(r"^(?:what|where|when|which|who|why|how)\b", bare(left)):
             return False
+        # A partial form command can still change both the destination and what to do
+        # with the edit. Let the final words select the field before sending the view.
+        if world.editable and re.search(r"\b(?:put|type|write|insert|enter|fill|replace)\b.*\b(?:in|into|as|on)\b", norm(left)):
+            return False
         return act is None and len(left.split()) >= 7
 
     def tail(self, clause):

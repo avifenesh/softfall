@@ -37,6 +37,10 @@ class Unsure(Trouble):
     """Several places could be meant."""
 
 
+class FocusMismatch(Trouble):
+    """A fresh read contradicts the helper's focus acknowledgement."""
+
+
 class Elsewhere(Trouble):
     """Another window came to the front in the middle of a text."""
 
@@ -68,6 +72,21 @@ def stays(win, desk):
     """What was meant for one window does not go to another."""
     if another(win, desk):
         raise Trouble(f"Another window came to the front. This was for “{(win.get('title') or win.get('app') or 'the one before')[:60]}”, so I left it.")
+
+
+def same(one, two, caret):
+    """Are these the same control across two snapshots? Only the current one has valid numbers."""
+    if one.get("object_ref") or two.get("object_ref"):
+        return one.get("object_ref") == two.get("object_ref")
+    role, name = (one.get(k) == two.get(k) for k in ("role", "name"))
+    here, there = (n.get("bounds") or {} for n in (one, two))
+    corner = all(here.get(k) == there.get(k) for k in "xy")
+    return role and (name and corner or caret and (name or corner))
+
+
+def rematch(node, look):
+    matches = [n for n in look.nodes if n.get("role") == node.get("role") and same(node, n, False)]
+    return matches[0] if len(matches) == 1 else None
 
 
 class View:
@@ -128,6 +147,7 @@ class Look:
     def __init__(self, win, wid=None, snapshot=None, nodes=(), typing=None):
         self.win, self.wid, self.snapshot = win, wid, snapshot
         self.picture = None
+        self.unavailable = False  # distinguish an unreadable window from a genuinely empty tree
         self.stale, self.at = False, time.monotonic()  # stale: something was done since
         self.replaced = False  # a later one was taken in the middle of an answer, so its numbers no longer count
         self.typing = typing or {}  # which field takes text, as Computer Use sees it
@@ -303,6 +323,8 @@ class Hands:
     there = ""  # what of that text is typed already, as far as it is known
     begun = caret = False  # whether some of it may be there, and whether it goes where the caret is and not to a field that somebody named
     clipboard_enabled = None  # override for tests; subclasses auto-detect when None
+    observing = None  # the action in progress, when its reply can include an updated window
+    after = None
 
     def __init__(self, shell, alive):
         self.shell, self.alive = shell, alive  # alive() raises Stopped once the task is cancelled
@@ -318,6 +340,10 @@ class Hands:
     def send(self, kind, **args):
         """Keys, text, clicks, wheel and opening apps."""
         return self.shell.ask(t=kind, **args)
+
+    def deliver(self, kind, **args):
+        if self.send(kind, **args) is False:
+            raise Trouble("The app didn’t accept that action.")
 
     def watch(self, tell):
         """Report the windows to the brain. The GNOME extension does this by itself."""
@@ -376,6 +402,7 @@ class Hands:
                 break
             time.sleep(0.05)
         self.look_now = look or Look(win, win["id"])
+        self.look_now.unavailable = look is None
         return self.look_now
 
     # ---- moving
@@ -439,8 +466,6 @@ class Hands:
     # ---- doing
 
     def open(self, app):
-        before = {w["id"] for w in self.desk["windows"]}
-        was = self.desk["focus"]
         if not self.send("open", app=app):
             raise Trouble("I couldn’t open that.")
         end = time.monotonic() + 8
@@ -448,9 +473,7 @@ class Hands:
             while time.monotonic() < end:
                 self.alive()
                 focus = self.desk["focus"]
-                if focus and (focus.get("title") or self.desk_app(focus) == app) and (focus["id"] not in before or not was or focus["id"] != was["id"]):
-                    return
-                if focus and was and focus["id"] == was["id"] and self.desk_app(focus) == app:
+                if focus and self.desk_app(focus) == app:
                     return
                 self.changed.wait(0.1)
         raise Trouble("That app hasn’t opened a window yet.")
@@ -504,7 +527,7 @@ class Hands:
     def tap(self, x, y, times=1, button="left"):
         """A real click. The app needs a moment to move its focus, or the next words land where it was before."""
         was = self._desk_sig()
-        self.send("click", x=x, y=y, times=times, button=button)
+        self.deliver("click", x=x, y=y, times=times, button=button)
         self.settle_after(was, max_wait=0.15, min_wait=0.05)
 
     def drag(self, look, start, end):
@@ -514,7 +537,7 @@ class Hands:
         self.shell.send(t="glide", ms=round(190 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.2 * self.pace)
         self.shell.send(t="glide", ms=450, x=x2, y=y2, w=0, h=0)
-        self.send("drag", x=x, y=y, x2=x2, y2=y2)
+        self.deliver("drag", x=x, y=y, x2=x2, y2=y2)
         self.pause(0.6)
 
     def switch(self, win):
@@ -586,7 +609,7 @@ class Hands:
             if self.send("secret"):
                 raise Trouble("I don’t type passwords.")
             self.begun = True
-            self.send("key", keys=list(self.paste_keys()))
+            self.deliver("key", keys=list(self.paste_keys()))
             self.pause(PASTE_WAIT)
             return True
         finally:
@@ -595,8 +618,9 @@ class Hands:
                     self.clipboard_restore(saved)
 
     def write(self, text, look, node, replace):
+        at_caret = node is None
         node = node or look.field(text)
-        self.caret = not node
+        self.caret = not node or at_caret and "focused" in node.get("states", [])
         if node and ("password" in (node.get("role") or "").lower() or SECRET.search(node.get("name") or "")):
             raise Trouble("I don’t type passwords.")
         if node:
@@ -609,6 +633,14 @@ class Hands:
         # GTK 4 calls a password field a plain text box, but it tells the input method what it is.
         if self.send("secret"):
             raise Trouble("I don’t type passwords.")
+        # The Mac password check may have just read the window again after
+        # requesting focus. Never type when that read puts the caret elsewhere.
+        current = getattr(self, "look_now", None)
+        if node and current and current is not look and not current.stale:
+            focused = current.typing.get("focused")
+            fields = [n for n in current.nodes if n.get("index") == focused or "focused" in (n.get("states") or ())]
+            if (focused is not None or fields) and rematch(node, current) not in fields:
+                raise FocusMismatch("The cursor is in a different field. I didn’t type anything.")
         self.alive()
         self.stay()
         text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -639,7 +671,7 @@ class Hands:
                 self.there += "\n"
             if line:
                 self.stay()
-                self.send("type", text=line)
+                self.deliver("type", text=line)
             self.there = "\n".join(lines[: i + 1])
 
     def insert(self, node, look, text):
@@ -648,7 +680,7 @@ class Hands:
 
     def key(self, keys):
         was = self.desk["focus"] or {}
-        self.send("key", keys=list(keys))
+        self.deliver("key", keys=list(keys))
         self.pause(0.04)  # the app sees the keys before the next step looks at it
         if CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or ""):
             # Words that follow are for the new window, and the old one would get the first of them.
@@ -678,4 +710,4 @@ class Hands:
         reach = 200000 if way.startswith("to ") else win["h"] * amount
         self.shell.send(t="glide", ms=round(160 * self.pace), x=x, y=y, w=0, h=0)
         self.pause(0.05)
-        self.send("scroll", x=x, y=y, dy=reach if way in ("down", "to bottom") else -reach)
+        self.deliver("scroll", x=x, y=y, dy=reach if way in ("down", "to bottom") else -reach)

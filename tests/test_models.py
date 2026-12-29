@@ -441,7 +441,7 @@ class Early(unittest.TestCase):
         hands = SimpleNamespace(alive=lambda: None, apps={"calculator": "calc"}, desk=desk, pause=lambda _: None, desk_app=lambda w: {"Calculator": "calc"}.get(w.get("app")))
         planner = Planner(hands, brain)
 
-        def step(step, _):
+        def step(step, _, *, canvas=False):
             did.append(step["do"])
             if step["do"] == "open":
                 desk["focus"] = {"id": 2, "title": focus, "app": focus}
@@ -549,7 +549,7 @@ class Early(unittest.TestCase):
         brain = SimpleNamespace(conf={"behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None, see=lambda: look, lit=lambda *_, **__: None, preview=lambda _: None, fresh=threading.Event(), say=said.append, steps=[])
         planner = Planner(SimpleNamespace(alive=lambda: None, apps={}, desk={"windows": []}, pause=lambda _: None), brain)
         planner.model = SimpleNamespace(ask=lambda *_: ['{"do":"key","keys":"tab"}'])
-        planner.step = lambda step, _: did.append(step)
+        planner.step = lambda step, _, **_opts: did.append(step)
         talk = Talk()
         talk.update("Go on", True)
         planner.steps(talk, str, look)

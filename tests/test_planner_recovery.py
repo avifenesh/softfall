@@ -89,7 +89,7 @@ def _make_harness(looks_fn, answers, *, see_enabled=False, annotator=None, annot
 
     hands = FakeHands()
 
-    def act(kind, fn, what="", unsure=False, at=None):
+    def act(kind, fn, what="", unsure=False, at=None, *, meta=None):
         fn()
 
     def see():

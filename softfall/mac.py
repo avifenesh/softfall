@@ -474,17 +474,56 @@ class Hands(hands.Hands):
             got = self.computer.call("get_app_state", window_id=win["id"], visible_only=not (words or self.words))
         except Refused:
             return None  # the window changed meanwhile
+        return self._state(win, got)
+
+    def _state(self, win, got):
         typing = got.get("typing")
         if isinstance(typing, dict) and "secret" in typing:
             self._has_typing_secret = True
         return Look(win, win["id"], got["snapshot_id"], got["accessibility_tree"], typing)
+
+    def _input(self, name, **args):
+        """Attach the tree to the input, never to intermediate focus or typing operations."""
+        self.after = None
+        win = self.desk["focus"]
+        kind, what, canvas = self.observing or ("", "", False)
+        final = kind in ("click", "menu", "key", "scroll", "drag") or (
+            kind == "type" and name == "type_text" and args.get("text") == what
+        )
+        supports = getattr(self.computer, "has_param", None)
+        if win and final and callable(supports) and supports(name, "include_tree"):
+            args["include_tree"] = True
+            if supports(name, "visible_only"):
+                args["visible_only"] = not self.words
+        reply = None
+        if (canvas and args.get("include_tree") and args.get("window_id") == win["id"]
+                and supports(name, "screenshot_after")):
+            args["screenshot_after"] = "window"
+            if supports(name, "max_size"):
+                args["max_size"] = View.LONG
+            reply = self.computer.rpc("tools/call", {"name": name, "arguments": args})
+            got = reply.get("structuredContent", reply)
+        else:
+            got = self.computer.call(name, **args)
+        if (args.get("include_tree") and got.get("ok") and not got.get("tree_error")
+                and got.get("window_id") == win["id"] and got.get("snapshot_id")
+                and isinstance(got.get("accessibility_tree"), list) and self.desk["focus"] == win):
+            self.after = self._state(win, got)
+            if reply and got.get("screenshot") and not got.get("screenshot_error"):
+                with contextlib.suppress(KeyError, TypeError, StopIteration):
+                    self.after.picture = self._view(reply, got["screenshot"])
+        return got
 
     def _capture_view(self, look, annotate=False):
         args = {"window_id": look.wid, "max_size": View.LONG}
         if annotate:
             args["annotate"] = True
         got = self.computer.rpc("tools/call", {"name": "screenshot", "arguments": args})
-        image, facts = next(c["data"] for c in got["content"] if c["type"] == "image"), got["structuredContent"]
+        return self._view(got, got["structuredContent"])
+
+    @staticmethod
+    def _view(got, facts):
+        image = next(c["data"] for c in got["content"] if c["type"] == "image")
         box = facts["bounds"]
         return View(image, facts["width"], facts["height"], {"x": box["x"], "y": box["y"], "w": box["width"], "h": box["height"]})
 
@@ -516,17 +555,19 @@ class Hands(hands.Hands):
     box = place
 
     def use(self, node, look, action):
-        try:
-            return self.computer.call("perform_action", action=action, element_index=node["index"], snapshot_id=look.snapshot)["ok"]
-        except Refused:
-            return False
+        got = self._input("perform_action", action=action, element_index=node["index"], snapshot_id=look.snapshot)
+        if not got.get("ok") and got.get("retry_safe") is not True:
+            raise Trouble("I couldn’t verify the control. I left it alone.")
+        return got["ok"]
 
     def press(self, node, look):
         return self.use(node, look, "press")
 
     def focus(self, node, look, at):
         focused = self.use(node, look, "focus")
-        if not focused and at:
+        if not focused:
+            if not at:
+                raise Trouble("I couldn’t focus that field.")
             self.tap(at["x"] + at["w"] / 2, at["y"] + at["h"] / 2)
         if getattr(self, "look_now", None) is not None:
             self.look_now.stale = True
@@ -595,7 +636,10 @@ class Hands(hands.Hands):
             "focus": lambda win: ("activate_window", {"window_id": win}),
             "scroll": lambda x, y, dy: ("scroll", {"x": x, "y": y, "pixels": dy}),
         }[kind](**args)
-        return self.computer.call(name, **args)["ok"]
+        if not self._input(name, **args).get("ok"):
+            raise Trouble("The app didn’t accept that action.")
+        return True
 
     def url(self, address):
-        subprocess.run([os.getenv("SOFTFALL_BROWSER", OPEN), hands.web(address)], check=False)  # tests name their own browser
+        if subprocess.run([os.getenv("SOFTFALL_BROWSER", OPEN), hands.web(address)], check=False).returncode:
+            raise Trouble("I couldn’t open that page.")

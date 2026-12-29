@@ -137,7 +137,7 @@ class MemoryAndClickSafety(unittest.TestCase):
         # Clicking an unlabeled non-editable button must pass unsure=True.
         recorded = []
         b = SimpleNamespace(
-            act=lambda kind, fn, what="", unsure=False, at=None: (recorded.append((kind, what, unsure)), fn()),
+            act=lambda kind, fn, what="", unsure=False, at=None, *, meta=None: (recorded.append((kind, what, unsure)), fn()),
             mine=SimpleNamespace(talk=planner.Talk()),
         )
         h = SimpleNamespace(
@@ -168,7 +168,7 @@ class MemoryAndClickSafety(unittest.TestCase):
         # Coordinate drag onto Trash (screen 540, 440 -> bounds 560, 460) must ground "Trash" and trigger ask.
         recorded = []
         b = SimpleNamespace(
-            act=lambda kind, fn, what="", unsure=False, at=None: (recorded.append((kind, what, unsure)), fn()),
+            act=lambda kind, fn, what="", unsure=False, at=None, *, meta=None: (recorded.append((kind, what, unsure)), fn()),
             mine=SimpleNamespace(talk=planner.Talk()),
         )
         h = SimpleNamespace(desk={"focus": win, "windows": [win]}, drag=lambda *a, **k: None)

@@ -311,7 +311,8 @@ class Controls(hands.Hands):
         return bool(self.computer.call("type_text", text=text, paste_fallback=False, **args).get("ok"))
 
     def url(self, address):
-        Gio.AppInfo.launch_default_for_uri(hands.web(address), None)
+        if not Gio.AppInfo.launch_default_for_uri(hands.web(address), None):
+            raise Trouble("I couldn’t open that page.")
 
 
 class Hands(Controls):

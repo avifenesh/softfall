@@ -55,7 +55,7 @@ def look():
 class Steps(unittest.TestCase):
     def setUp(self):
         self.hands, self.did, self.marks = Fake(), [], []
-        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False, at=None: (self.did.append((kind, what, unsure)), self.assertIsInstance(at() if at else {}, dict), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
+        self.brain = SimpleNamespace(act=lambda kind, fn, what, unsure=False, at=None, *, meta=None: (self.did.append((kind, what, unsure)), self.assertIsInstance(at() if at else {}, dict), fn()), mark=lambda item, win: self.marks.append(item), clear=lambda: self.marks.clear(),
                                      say=lambda text: self.did.append(("say", text)), mine=SimpleNamespace(talk=Talk()), log=lambda *_, **__: None)
         self.planner = Planner(self.hands, self.brain)
 
