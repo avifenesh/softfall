@@ -977,12 +977,15 @@ class Feedback(unittest.TestCase):
                 self.assertEqual(self.h.value, "oak" + final if allowed else "oak")
 
     def test_a_revision_cannot_unlock_save_with_the_earlier_truncated_value(self):
-        self.talk.update("Replace Note with lime", False)
-        self.talk.defer_edit(self.b.see(), {"n": 2, "text": "lime", "replace": True})
-        self.h.type = lambda text, *_: setattr(self.h, "value", text)
-        self.run_plan("Replace Note with lime green and save", [
-            {"do": "type", "n": 2, "text": "lime", "replace": True}, {"do": "click", "n": 4}, {"do": "done"}])
-        self.assertEqual(self.h.actions, [])
+        for request in ("Replace Note with lime green and save", "Replace Note with lime and honey and save",
+                        "Actually replace the other field with lime and save"):
+            self.setUp()
+            self.talk.update("Replace Note with lime", False)
+            self.talk.defer_edit(self.b.see(), {"n": 2, "text": "lime", "replace": True})
+            self.h.type = lambda text, *_: setattr(self.h, "value", text)
+            self.run_plan(request, [
+                {"do": "type", "n": 2, "text": "lime", "replace": True}, {"do": "click", "n": 4}, {"do": "done"}])
+            self.assertEqual((self.h.value, self.h.actions), ("", []), request)
 
     def test_only_the_requested_edit_can_unlock_saving_after_a_partial(self):
         for target, value, allow in ((8, "lime", False), (2, "pear", False), (2, "lime", True)):
@@ -1360,6 +1363,30 @@ class Feedback(unittest.TestCase):
                       [{"do": "type", "text": "purple", "n": 4}, {"do": "done"}])
         self.assertEqual(fields, [["City", "Rome"], ["Country", "Italy"], ["Search", "purple"]])
         self.assertEqual(len(self.asks), 2)
+
+    def test_a_second_find_does_not_redirect_text_from_the_existing_search_field(self):
+        fields = [["City", "Rome"], ["Search", ""]]
+        self.browser_form(fields)
+        self.h.target = 3
+        wrong = {"do": "type", "text": "purple", "n": 2}
+        self.run_plan("Find purple", [{"do": "key", "keys": ("cmd+" if CMD == "Super_L" else "ctrl+") + "f"}, wrong],
+                      [{"do": "type", "text": "purple", "n": 3}, {"do": "done"}])
+        self.assertEqual(fields, [["City", "Rome"], ["Search", "purple"]])
+
+    def test_user_activity_with_no_title_change_stops_a_form_after_its_first_edit(self):
+        fields = [["City", ""], ["Country", ""]]
+        self.browser_form(fields)
+        self.b.opened -= 10
+        write = self.h.type
+
+        def interrupt(*args):
+            write(*args)
+            self.b.take({"t": "user"})
+
+        self.h.type = interrupt
+        with self.assertRaisesRegex(Trouble, "stopped"):
+            self.instruction("Set City to Rome and Country to Italy")
+        self.assertEqual(fields, [["City", "Rome"], ["Country", ""]])
 
     def test_find_must_leave_the_page_input_before_typing_a_query(self):
         self.browser_form([["City", "Rome"], ["Country", "Italy"]])

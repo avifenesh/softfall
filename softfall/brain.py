@@ -1052,6 +1052,8 @@ class Brain:
                     after = self.see(talk)
                     if after.win != focus or self.touched > before.at or self.view_revision > revision + 1:
                         raise Trouble("The page changed again.")
+        if self.touched > before.at:
+            raise Trouble("You took over, so I stopped editing the page.")
         address = before.typing.get("address_bar")
         if address is not None:
             old = next((n for n in before.nodes if n.get("index") == address), None)
@@ -1526,7 +1528,10 @@ class Brain:
         address = field_text(look, bar)
         if not address or "focused" in bar.get("states", ()):
             return False
+
         def checked(current, node, expected):
+            if self.touched > look.at:
+                raise Trouble("You took over, so I stopped editing the page.")
             field = page_field(current, norm(node["name"]))
             location = rematch(bar, current)
             if (not field or not current.win or current.win.get("id") != look.win.get("id")

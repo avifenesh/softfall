@@ -484,9 +484,11 @@ def assess(before, after, desk, kind, what, meta, request):
                         and selection(updated, value) == (0, len(value))):
                     return "ok", "all text selected"
                 return "unverified", "I couldn’t confirm the selection."
-        if here and kind == "key" and what == f"{CMD}+f" and not search_focus(before):
+        if here and kind == "key" and what == f"{CMD}+f":
             if search_focus(after):
                 return "ok", "search field focused"
+            if search_focus(before):
+                return "unverified", "I couldn’t confirm Find still has focus."
             if any("editable" in (n.get("states") or ()) and "focused" in n["states"]
                    and "focused" in ((rematch(n, after) or {}).get("states") or ()) for n in before.nodes):
                 return "unverified", "The editor still has focus. I couldn’t confirm Find opened."
@@ -1308,15 +1310,22 @@ class DeferredEdit:
     def expected(self, final):
         # Only accept a correction at the same literal position. An unrelated
         # mention of the new words somewhere else cannot authorize a save.
+        if not final:
+            return None
         prior = self.request.rstrip(" .!?")
-        if final and self.value and prior.endswith(" " + self.value):
+        clauses = split(final)
+        if not clauses:
+            return None
+        head = clauses[0].rstrip(" .!?")
+        if prior in (head, final.rstrip(" .!?")):
+            return self.value
+        if self.value and prior.endswith(" " + self.value):
             prefix = prior[:-len(self.value)]
-            clauses = split(final)
-            if clauses and clauses[0].startswith(prefix):
-                updated = clauses[0][len(prefix):].rstrip(" .!?")
-                if updated and not re.search(r"\b(?:and|then|but|unless|instead|except|if)\b", updated, re.I):
+            if head.startswith(prefix):
+                updated = head[len(prefix):]
+                if updated and not re.search(r"\b(?:then|but|unless|instead|except|if)\b", updated, re.I):
                     return updated
-        return self.value
+        return None  # a revised request must never inherit the old value by default
 
 
 class Talk:
