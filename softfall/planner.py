@@ -1431,17 +1431,20 @@ def is_place(words, name, places):
     """Does "in the notes" name where the text goes? Any other ending is part of the text itself."""
     where = re.fullmatch(r"(?:in|into|on|at) (?:(?:the|this|my) )?(.+)", " ".join(words))
     where = where[1].split() if where else []
-    return 0 < len(where) <= 4 and (where[-1] in places or where == spoken(name))
+    # "At noon in the box" has a time first, which belongs to the text.
+    return (0 < len(where) <= 4 and not {"in", "into", "on", "at"}.intersection(where)
+            and (where[-1] in places or where == spoken(name)))
 
 
-def quoted(words, text):
-    return any(f" {' '.join(words)} " in f" {' '.join(spoken(q))} " for q in re.findall(r'["“]([^"”]+)["”]', text))
+def part_of_quote(words, text):
+    return any(words != q and f" {' '.join(words)} " in f" {' '.join(q)} "
+               for q in map(spoken, re.findall(r'["“]([^"”]+)["”]', text)))
 
 
-def lost_symbol(text, final):
+def lost_symbol(text, clause):
     """Was "C#" or "5%" said where the text only has the letter or the number?"""
-    mark, plain = r"[^\w\s.,;:!?'’\"“”()\[\]…-]", re.escape(text.strip(" .!?,"))
-    return bool(plain) and bool(re.search(rf"{mark}{plain}(?!\w)|(?<!\w){plain}{mark}", final, re.I))
+    mark, plain = r"[#%+*/@&$€£=°~^|\\<>_]", re.escape(text.strip(" .!?,"))
+    return bool(plain) and bool(re.search(rf"{mark}{plain}(?!\w)|(?<!\w){plain}{mark}", clause, re.I))
 
 
 def cut_off(words, whole):
@@ -1478,7 +1481,11 @@ class DeferredEdit:
 
     def allows(self, final, text, replace, blank, name=""):
         """The finished sentence decides what is typed. It must not be the shorter text again, or another part of the request."""
-        if not final or replace != self.replace and not blank or lost_symbol(text, final):
+        if not final or replace != self.replace and not blank:
+            return False
+        clause = next(iter(split(final)), "")
+        same_words = clause.lower().rstrip(" .!?,") == self.request.lower().rstrip(" .!?,")
+        if not (same_words and text == self.value) and lost_symbol(text, clause):
             return False
         words, old, due = spoken(text), spoken(self.value), self.expected(final)
         if due is None:
@@ -1491,7 +1498,7 @@ class DeferredEdit:
             return bool(words)
         # The same short text again has to be all of it, so only a named field
         # explains the rest. A new text was written for the finished sentence.
-        return (bool(words) and words == due[:len(words)] and not quoted(due, final)
+        return (bool(words) and words == due[:len(words)] and not part_of_quote(words, final)
                 and is_place(due[len(words):], name, FIELDS if words == old else PLACES))
 
 
