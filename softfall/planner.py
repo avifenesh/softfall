@@ -1420,16 +1420,16 @@ FIELDS = {"field", "box", "entry", "input", "window"}
 PLACES = FIELDS | {"document", "note", "notes", "editor", "page", "body", "text", "form", "file", "line", "end", "top", "bottom",
                    "start", "beginning"}
 UM = {"um", "uh", "er", "erm", "hmm"}
-QUOTES, ENDS = "\"'“”„‘«»", ".,;:!?…。，！？।)]"
+QUOTES, AFTER = "\"'“”„‘«»", ".,;:!?…。，！？।)]"
 
 
 def spoken(text):
-    """Each word as it was said, with its symbols but without case, filler or punctuation after it, and the quotes it opens or closes."""
+    """Each word as it was said, with its symbols but without case or punctuation after it, and the quotes it opens or closes."""
     out = []
     for raw in text.lower().replace("’", "'").split():
         word = raw.lstrip(QUOTES + "([")
-        core = word.rstrip(QUOTES + ENDS)
-        if core and core not in UM:
+        core = word.rstrip(QUOTES + AFTER) or raw.strip(QUOTES + ".,;:!?…")
+        if core:
             opened = sum(c in QUOTES for c in raw[:len(raw) - len(word)])
             out.append((core, opened - sum(c in QUOTES for c in word[len(core):])))
     return out
@@ -1437,6 +1437,18 @@ def spoken(text):
 
 def words_of(text):
     return [word for word, _ in spoken(text)]
+
+
+def after(words, said):
+    """Where these words end in what was said, when only filler is between them. None when they differ."""
+    at = 0
+    for word in words:
+        while at < len(said) and said[at][0] in UM and said[at][0] != word:
+            at += 1
+        if at == len(said) or said[at][0] != word:
+            return None
+        at += 1
+    return at
 
 
 def names_the_field(words, name):
@@ -1477,13 +1489,12 @@ class DeferredEdit:
         if not clauses:
             return None
         prior, value, head = words_of(self.request), words_of(self.value), spoken(clauses[0])
-        said = [word for word, _ in head]
-        if prior in (said, words_of(final)):
+        if prior in ([word for word, _ in head], words_of(final)):
             return [(word, 0) for word in value]
-        prefix = prior[:-len(value)] if value and prior[-len(value):] == value else []
-        updated = head[len(prefix):]
-        if prefix and said[:len(prefix)] == prefix and not {"then", "but", "unless", "instead", "except", "if"}.intersection(w for w, _ in updated):
-            return updated or None
+        prefix = [w for w in prior[:-len(value)] if w not in UM] if value and prior[-len(value):] == value else []
+        at = after(prefix, head) if prefix else None
+        if at is not None and not {"then", "but", "unless", "instead", "except", "if"}.intersection(w for w, _ in head[at:]):
+            return head[at:] or None
         return None  # a revised request must never inherit the old value by default
 
     def allows(self, final, text, replace, blank, name=""):
@@ -1498,16 +1509,15 @@ class DeferredEdit:
             return True  # nothing was added to it
         if not any(request[i:i + len(old)] == old for i in range(len(request))):
             return True  # the same request, whose text the planner writes itself
-        rest = [word for word, _ in due[len(words):]]
-        if not words or words != [word for word, _ in due[:len(words)]]:
+        if not words or (at := after(words, due)) is None:
             return False
-        if not rest:
-            return True
-        if sum(quote for _, quote in due[:len(words)]) > 0:
-            return False  # it stops inside a quoted text
-        # The same short text again needs a field by name to explain the rest.
+        rest = [word for word, _ in due[at:]]
+        if words == old:
+            # The same short text again. Only a field by name can explain more words, and in a quote nothing can.
+            return not rest or names_the_field(rest, name) and not re.search(r"[\"“”„‘«»]|(?:^|\s)'", split(final)[0])
         # A new one was written for the finished sentence.
-        return names_the_field(rest, name) or words != old and (rest == ["please"] or is_place(rest))
+        rest = [word for word in rest if word not in UM]
+        return not rest or sum(quote for _, quote in due[:at]) <= 0 and (rest == ["please"] or names_the_field(rest, name) or is_place(rest))
 
 
 class Talk:
