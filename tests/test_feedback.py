@@ -2417,6 +2417,27 @@ class Feedback(unittest.TestCase):
         self.assertEqual(len(self.asks), 1)
         self.assertNotIn("changed", said)
 
+    def test_the_title_may_also_follow_while_the_next_answer_is_on_its_way(self):
+        for came, clicked in ((lambda: None, ["Alpha", "Beta"]), (lambda: setattr(self.b, "touched", time.monotonic()), ["Alpha"])):
+            self.setUp()
+            answers = [[{"do": "click", "n": 1}, {"do": "look"}], [{"do": "click", "n": 2}, {"do": "done"}]]
+
+            def answer(prompt, *_, answers=answers, came=came):
+                if len(answers) == 1:
+                    self.names[:] = ["Gamma", "Beta", "Alpha"]
+                    self.retitled("On: Alpha")
+                    came()
+                yield from map(json.dumps, answers.pop(0))
+
+            self.names = ["Alpha", "Beta"]
+            self.h.page = lambda: [node(i, "check box", n, object_ref=n) for i, n in enumerate(self.names, 1)]
+            self.h.click = lambda n, *_: self.h.actions.append(n["name"])
+            self.b.planner.model.ask = answer
+            with mock.patch.object(brain, "assess", return_value=("ok", "")):
+                self.talk.update("Turn on Alpha and Beta", True)
+                self.b.think(self.talk, str)
+            self.assertEqual(self.h.actions, clicked)
+
     def test_after_its_own_click_the_same_control_is_found_again_or_asked_for(self):
         def moved():
             self.names[:] = ["Gamma", "Alpha", "Beta"]

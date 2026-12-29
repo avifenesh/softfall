@@ -1786,10 +1786,11 @@ class Planner:
 
     def moved_on(self, look, talk):
         """The same window changed after a step of its own that went well, and the person left it alone."""
-        brain, focus = self.brain, self.hands.desk["focus"] or {}
-        return (not brain.fresh.is_set() and look is getattr(self.hands, "look_now", None) and look.win and focus.get("id") == look.win["id"]
-                and brain.touched <= look.at and talk.outcome and not talk.outcome.problem
-                and not talk.unchecked_edit and not talk.pending_edits)
+        brain, hands = self.brain, self.hands
+        if not talk.outcome or talk.outcome.problem or talk.unchecked_edit or talk.pending_edits:
+            return False
+        return (not brain.fresh.is_set() and look is hands.look_now and look.win and brain.touched <= look.at
+                and (hands.desk["focus"] or {}).get("id") == look.win["id"])
 
     def _early_ok(self, step, look, text, paused=False, speculative=False):
         if speculative and step.get("do") not in ("open", "scroll"):
@@ -1943,8 +1944,8 @@ class Planner:
                                 talk.defer_edit(source, step, base)
                         more = True
                         break
-                if final and observed and do in ("click", "type", "drag", "key", "scroll", "point") and self.moved_on(look, talk):
-                    # Its own click changed the title a moment after it was checked.
+                if final and did and do in ("click", "type", "drag", "key", "scroll", "point") and self.moved_on(look, talk):
+                    # Its own click changed the title a moment after it was checked, or while the model answered.
                     before_change = look
                     brain.fresh.clear()
                     look = brain.see(talk)
@@ -1959,6 +1960,7 @@ class Planner:
                             or page and not same_address(before_change, look)):
                         more = True  # only a named control goes on, and in a browser only at the same address
                         break
+                    observed = True  # the numbers in the answer are from the view before this one
                 if observed and ("n" in step or "x" in step or "from" in step):
                     # The stream still refers to the view sent with the prompt. Never
                     # transfer an old number or coordinate to a different target.
