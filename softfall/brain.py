@@ -819,12 +819,13 @@ class Brain:
             raise Trouble("You switched to another window.")
         if kind not in ("open", "url", "window"):
             if talk.destination and not meta.get("from_undo"):
-                # A partial command may already have opened a link. Recheck the
-                # current view before using the rest of the words in that tab.
+                # A partial command may already have opened a page or window.
+                # Recheck the current view before using the rest of the words.
                 wid, address = talk.destination
                 if (not self.fresh.is_set() or look.stale or look.replaced or focus.get("id") != wid
-                        or page_status(look, self.hands.desk, address)[0] != "ok"):
-                    talk.outcome = Observation(look, "unverified", "I couldn’t confirm the same page was still open.")
+                        or (look.win or {}).get("id") != wid or (address and page_status(look, self.hands.desk, address)[0] != "ok")):
+                    target = "page" if address else "window"
+                    talk.outcome = Observation(look, "unverified", f"I couldn’t confirm the same {target} was still open.")
                     return talk.outcome
             stays(self.hands.front or look.win, self.hands.desk)
         app = focus.get("app") or "this app"
@@ -899,7 +900,9 @@ class Brain:
         try:
             if guarded:
                 talk.dispatched.add(guarded)
-            step()
+            opened = step()
+            if kind == "key" and isinstance(opened, dict) and "id" in opened:
+                meta = {**meta, "opened": opened}
         except Elsewhere as err:
             # Whatever else was asked for was meant for the other window too.
             self.turn += 1
@@ -942,8 +945,8 @@ class Brain:
                 self.fresh.clear()
                 result = Observation(self.hands.look_now, "unverified", f"I couldn’t check the result. {err}")
             talk.outcome = result
-            if kind == "url" and result.status == "ok":
-                talk.destination = result.look.win["id"], what
+            if result.status == "ok" and (kind == "url" or meta.get("opened")):
+                talk.destination = result.look.win["id"], what if kind == "url" else None
             if kind == "type":
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.

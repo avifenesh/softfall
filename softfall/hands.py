@@ -497,9 +497,9 @@ class Hands:
                 self.alive()
                 focus = self.desk["focus"]
                 if focus and matches(focus):
-                    return True
+                    return focus
                 self.changed.wait(0.1)
-        return False
+        return None
 
     def desk_app(self, win):
         return self.apps.get(norm(win.get("app") or ""))
@@ -707,25 +707,20 @@ class Hands:
 
     def key(self, keys):
         was = self.desk["focus"] or {}
+        opening = CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or "")
+        if opening:
+            existing = {w.get("id") for w in self.desk.get("windows", ())}
         self.deliver("key", keys=list(keys))
         self.pause(0.04)  # the app sees the keys before the next step looks at it
-        if CMD in keys and keys[-1].lower() == "n" and not TERMINAL.search(was.get("app") or ""):
-            # Words that follow are for the new window, and the old one would get the first of them.
-            end = time.monotonic() + 0.7
-            changed = getattr(self, "changed", None)
-            while [(self.desk["focus"] or was).get(k) for k in ("id", "title")] == [was.get(k) for k in ("id", "title")]:
-                if time.monotonic() > end:
-                    return
-                if changed is not None:
-                    self.alive()
-                    self.tick()
-                    with changed:
-                        if [(self.desk["focus"] or was).get(k) for k in ("id", "title")] != [was.get(k) for k in ("id", "title")]:
-                            break
-                        changed.wait(0.03)
-                else:
-                    self.pause(0.03)
+        if opening:
+            # The old editor may still accept every keystroke while the new
+            # one opens. A timeout or an unrelated focus change is not success.
+            self.after = None
+            opened = self.wait_for_focus(lambda win: win.get("id") != was.get("id"))
+            if not opened or opened.get("id") is None or opened["id"] in existing or not kin(was, opened):
+                raise Trouble("I couldn’t confirm a new window opened in that app.")
             self.pause(0.08)  # it takes keys a moment after it is drawn
+            return opened
 
     def scroll(self, way, amount=0.5, over=None, look=None):
         win = self.desk["focus"]

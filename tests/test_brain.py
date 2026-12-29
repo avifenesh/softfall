@@ -1839,14 +1839,26 @@ class Opening(unittest.TestCase):
         b.planner.model = SimpleNamespace(ask=plan, up=lambda: True)
         b.decider = SimpleNamespace(ask=lambda *_, **__: True, model=None)
         b.hands.set_desk({"focus": LETTER, "windows": [LETTER]})
-        for target in (b.work, lambda: [b.take(b.events.get()) for _ in iter(int, 1)]):
-            threading.Thread(target=target, daemon=True).start()
-        b.events.put({"t": "text", "text": "start a new letter and put the greeting in it"})
-        end = time.monotonic() + wait
-        while not asked or b.busy or not b.jobs.empty():
-            self.assertLess(time.monotonic(), end, (asked, world.typed))
-            time.sleep(0.01)
-        return asked
+
+        def listen():
+            for event in iter(b.events.get, None):
+                b.take(event)
+
+        b._work_thread = threading.Thread(target=b.work, daemon=True)
+        listener = threading.Thread(target=listen, daemon=True)
+        b._work_thread.start()
+        listener.start()
+        try:
+            b.events.put({"t": "text", "text": "start a new letter and put the greeting in it"})
+            end = time.monotonic() + wait
+            while not asked or b.busy or not b.jobs.empty():
+                self.assertLess(time.monotonic(), end, (asked, world.typed))
+                time.sleep(0.01)
+            return asked
+        finally:
+            b.events.put(None)
+            b.shutdown()
+            listener.join(timeout=1)
 
     @staticmethod
     def type(text, **more):
@@ -1859,6 +1871,20 @@ class Opening(unittest.TestCase):
                 world = World(SECOND, seconds, step="key")
                 asked = self.run_in(kind, world, [json.dumps({"do": "key", "keys": NEW}), self.type(text), '{"do":"done"}'])
                 self.assertEqual((world.got(LETTER), world.got(SECOND), len(asked)), ("", text, 1), (kind, seconds))
+
+    def test_waits_for_the_new_window_even_when_the_old_editor_still_accepts_input(self):
+        world = World(SECOND, 0.95, step="key")
+        asked = self.run_in(OnMac, world, [json.dumps({"do": "key", "keys": NEW}), self.type("Dear Dana"), '{"do":"done"}'])
+        self.assertEqual((world.got(LETTER), world.got(SECOND)), ("", "Dear Dana"))
+        self.assertEqual(len(asked), 1)
+
+    def test_new_window_shortcut_stops_before_typing_when_the_wrong_window_answers(self):
+        for target, delay in ((SECOND, None), (SLACK, 0.02)):
+            with self.subTest(target=target), mock.patch.object(hands, "COMES", 0.2):
+                world = World(target, delay, step="key")
+                asked = self.run_in(OnGnome, world, [json.dumps({"do": "key", "keys": NEW}), self.type("Dear Dana"), '{"do":"done"}'])
+                self.assertEqual((world.typed, len(asked)), ([], 1))
+                self.assertTrue(any("window" in message for message in world.said))
 
     def test_a_text_goes_on_in_its_own_window_that_comes_in_the_middle(self):
         lines = "\n".join(f"line {i}" for i in range(8))

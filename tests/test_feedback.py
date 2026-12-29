@@ -274,6 +274,16 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.actions, ["url"])
         self.assertEqual(self.h.reads, 1)  # no polling the old editor
 
+    def test_a_preexisting_editor_cannot_receive_text_for_a_new_window(self):
+        other = dict(WIN, id=20, title="Another draft")
+        self.h.desk["windows"].append(other)
+        self.h.key = lambda keys: hands.Hands.key(self.h, keys)
+        self.h.send = lambda *_a, **_kw: self.h.set_desk({"focus": other, "windows": [WIN, other]})
+        self.run_plan("Make a new draft", [{"do": "key", "keys": "cmd+n" if brain.MAC else "ctrl+n"},
+                                           {"do": "type", "text": "zulu"}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [])
+        self.assertEqual(self.talk.did[0]["status"], "failed")
+
     def browser(self, address, *, title="Inbox", focused=False):
         win = dict(WIN, id=19, app="Firefox", title=title)
         previous = dict(win, title="Old tab")

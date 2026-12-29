@@ -357,6 +357,10 @@ def assess(before, after, desk, kind, what, meta, request):
         return "unverified", "I couldn’t read the window to check the result."
     if kind == "url":
         return page_status(after, desk, what)
+    if kind == "key" and (opened := meta.get("opened")):
+        if opened["id"] == new.get("id") == (desk.get("focus") or {}).get("id"):
+            return "ok", "new window in front"
+        return "unverified", "The new window is no longer in front."
     here = old.get("id") is not None and old.get("id") == new.get("id")
     current = rematch(node, after) if node and here else None
     if kind in ("click", "key"):
@@ -1009,7 +1013,7 @@ class Talk:
         self.first = 0.0  # when somebody began to say it
         self.did, self.began = [], None  # structured journal entries taken for it, which a second try must not repeat
         self.outcome = None
-        self.destination = None  # browser window and address opened during this request
+        self.destination = None  # window and optional browser address opened during this request
         self.unchecked_edit = False
         self.reading = False  # getting the initial view is not an action that "stop" needs to interrupt
         self.dispatched = set()
