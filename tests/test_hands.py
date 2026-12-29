@@ -383,7 +383,7 @@ class Memory(unittest.TestCase):
             if end and len(left) == 1:
                 raise end
             if own:
-                self.planner.task.step(left.pop(0), "Settings")
+                self.planner.task.step(left.pop(0), "Settings", words)
         self.planner.step = step
         self.answers.insert(0, ['{"do":"scroll","way":"down","n":%d}' % i for i in range(len(steps))] + ['{"do":"done"}'])
         try:
@@ -414,11 +414,12 @@ class Memory(unittest.TestCase):
 
     def test_work_without_a_rest_keeps_its_goal(self):
         self.say("Go through every photo and mark the blurred ones", "Clicking Photo")
-        for _ in range(60):
-            self.now += 60
-            told = self.say("next one", "Clicking Next")
-        self.assertIn("mark the blurred ones", told)
-        self.assertLess(len(told), 4000)
+        for words in ("next one", "now do the next one", "go to the next photo now"):
+            for _ in range(30):
+                self.now += 60
+                told = self.say(words, "Clicking Next")
+            self.assertIn("mark the blurred ones", told, words)
+            self.assertLess(len(told), 4000)
         for _ in range(30):  # steps that need no planner
             self.now += 100
             self.planner.task.step("Scrolling down")
@@ -515,10 +516,23 @@ class Memory(unittest.TestCase):
             self.assertNotIn("diagnosis", self.say("continue"))
 
     def test_a_password_is_not_kept(self):
-        self.say("Type my password hunter2", "Typing my password hunter2")
-        told = self.say("scroll the news page")
-        self.assertIn("something with a password", told)
-        self.assertNotIn("hunter2", told)
+        for words, *steps in (("Type my password hunter2", "Typing my password hunter2"), ("Enter the password swordfish and go on", "Typing swordfish"),
+                              ("put my wifi password hunter2 in the note", "Typing hunter2"), ("My password is swordfish, log in", "Clicking Log in"),
+                              ("What is the wifi password on this page?", "Said: It is hunter2."), ("What does this page say?", "Said: The password is hunter2."),
+                              ("the pin 1234 opens it", "Clicking Open"), ("הסיסמה שלי היא hunter2", "Clicking Log in")):
+            self.say(words, *steps)
+            told = self.say("scroll the news page")
+            self.assertIn("They asked", told)
+            for secret in ("hunter2", "swordfish", "1234"):
+                self.assertNotIn(secret, told, words)
+            self.now += 5000
+
+    def test_a_request_about_passwords_keeps_its_goal(self):
+        for words in ("Go through my tabs and pin the ones about work", "Open the password settings and turn off autofill everywhere",
+                      "Type Dana in the password manager", "Pin 3 tabs"):
+            self.say(words, "Clicking Settings")
+            self.assertIn(words, self.say("keep going"))
+            self.now += 5000
 
     def test_long_texts_are_cut_and_answers_are_not(self):
         answer = "x" * 210

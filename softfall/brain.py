@@ -762,10 +762,10 @@ class Brain:
                 self.say(f"Done waiting: {w.what}.")
                 continue
             self.glancing = False
-            if (self.hands.desk["focus"] or {}).get("id") != win["id"]:
-                self.act("window", lambda win=win: self.hands.switch(win), win["title"])
             talk = self.mine.talk = Talk()
             talk.own = False
+            if (self.hands.desk["focus"] or {}).get("id") != win["id"]:
+                self.act("window", lambda win=win: self.hands.switch(win), win["title"])
             talk.update(w.then, True)
             self.think(talk, str)
 
@@ -1166,12 +1166,13 @@ class Brain:
         """A step was taken. What a watch or another agent wanted is no part of the person's task."""
         self.steps.append((time.monotonic(), what, where))
         if self.mine.talk.own:
-            self.planner.task.step(what, where)
+            self.planner.task.step(what, where, self.mine.talk.text)
 
     def engage(self):
         """It just did or answered something, so the next words of this person are likely for it too."""
         if self.mine.talk.own:
             self.acted = time.monotonic()
+            self.planner.task.touch()
 
     def accepted(self):
         """These words were a request, so what follows at once belongs to it, even before anything is done."""

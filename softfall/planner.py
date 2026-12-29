@@ -1171,6 +1171,20 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
     ])
 
 
+# A password that was said, not only named: "my password is X", "password X1", "type my password X", "pin 1234".
+SPOKEN = re.compile(
+    rf"(?P<named>(?:{SECRET.pattern})\w*)(?:(?P<is>\s*(?:\b(?:is|was|to|as)\b|[:=]))\s*(?P<rest>\S.*)|(?P<between>(?:\W+\w+){{0,2}}?\W+)(?=\S{{3}})\S*\d\S*)", re.IGNORECASE | re.DOTALL)
+TYPED = re.compile(
+    rf"(?P<named>\b(?:type|enter|put|write|fill in|use)\b.*?(?:{SECRET.pattern})\W+)(?!(?:in|into|on|at|for|from|to|and|here|there|again|fields?|box|settings?|managers?|page|dialog)\b)\S+",
+    re.IGNORECASE | re.DOTALL)
+
+
+def unspoken(text):
+    """The request without the password that was said in it."""
+    text = SPOKEN.sub(lambda m: m["named"] + (m["is"] or m["between"]) + ("" if not m["is"] else " ") + "…", text)
+    return TYPED.sub(lambda m: m["named"] + "…", text)
+
+
 def clock():
     """Seconds that go on while the computer sleeps, unlike time.monotonic on some systems."""
     return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
@@ -1198,20 +1212,21 @@ class Task:
         self.last = now
         return now
 
-    def step(self, what, where=""):
+    def step(self, what, where="", request=""):
         now = self.touch()
-        if what.startswith("Typing") and SECRET.search(what):
-            what = "Typing something private"
+        for kind in ("Typing", "Said:"):
+            if what.startswith(kind) and SECRET.search(f"{request} {what}"):
+                what = f"{kind} something private"
         what = what if what.startswith("Said: ") else short(what, 100)
         self.steps = [*self.steps, (now, what + (f" (in {where[:50]})" if where else ""))][-self.STEPS:]
 
     def ask(self, talk, text, how=""):
         now = self.touch()
-        self.asks[talk] = talk.asked or now, "something with a password" if SECRET.search(text) else short(text, 160), short(how, 120)
+        self.asks[talk] = talk.asked or now, short(unspoken(text), 160), short(how, 120)
         if len(self.asks) > self.ASKS:
-            # "Next one" says less about the task than a whole request.
-            old = sorted(self.asks, key=lambda t: self.asks[t][0])
-            del self.asks[next((t for t in old[:-2] if len(self.asks[t][1].split()) < 5), old[0])]
+            # The first one is often the goal, and "next one" says less about it than a whole request.
+            old = sorted(self.asks, key=lambda t: self.asks[t][0])[1:-2]
+            del self.asks[min(old, key=lambda t: len(self.asks[t][1].split()))]
 
     def before(self, talk):
         """The task as it stood when this request came."""
@@ -2375,7 +2390,7 @@ class Planner:
             if hasattr(brain, "steps") and hasattr(brain.steps, "append"):
                 brain.steps.append((time.monotonic(), f"Said: {msg}", where))
             if brain.mine.talk.own:
-                self.task.step(f"Said: {msg}", where)
+                self.task.step(f"Said: {msg}", where, brain.mine.talk.text)
             if callable(getattr(brain, "engage", None)):
                 brain.engage()
         else:

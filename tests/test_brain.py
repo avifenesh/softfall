@@ -801,6 +801,16 @@ class Words(unittest.TestCase):
         self.assertIn("Clicking Archive", told)
         self.assertNotIn("Dana", told)
 
+    def test_an_answer_without_the_planner_counts_as_activity(self):
+        with mock.patch("planner.clock", lambda: now):
+            now = 1000.0
+            self.b.planner.task.ask(brain.Talk(), "Fill in the tax form")
+            self.b.mine.talk = brain.Talk()
+            now = 1600.0
+            self.b.engage()
+            now = 2200.0
+            self.assertIn("tax form", self.b.planner.task.before(brain.Talk()))
+
     def test_an_earlier_request_is_no_yes_for_a_later_one(self):
         asked = []
         self.b.confirm = lambda line, *_: asked.append(line)
@@ -1431,6 +1441,18 @@ class Words(unittest.TestCase):
         self.assertEqual(b.watches, [])
         self.assertEqual(ran, [])
         self.assertFalse(any("Something went wrong" in s for s in said))
+
+    def test_a_watch_works_under_its_own_name_from_its_first_step(self):
+        b, owned = self.b, []
+        b.mine.turn, b.mine.talk = b.turn, brain.Talk()
+        b.hands.desk = {"focus": CHAT, "windows": [CHAT, EDITOR]}
+        b.hands.read = lambda *_, **__: Look(EDITOR, 1, 1, [{"index": 1, "role": "label", "name": "Done"}], None)
+        b.watches = [brain.Watch("done", "open the file", EDITOR["id"], time.monotonic() + 60)]
+        b.planner.happened = lambda *_: True
+        b.act = lambda kind, *_, **__: owned.append((kind, b.mine.talk.own))
+        b.think = lambda talk, _: owned.append((talk.text, talk.own))
+        b.glance()
+        self.assertEqual(owned, [("window", False), ("open the file", False)])
 
     def test_sf24_typed_ask_requires_confirm_and_punctuation_safe_word(self):
         asked = []
