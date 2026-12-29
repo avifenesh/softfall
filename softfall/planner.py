@@ -261,7 +261,19 @@ def checked_control(node, before, after):
                 and n.get("object_ref") == ref and (ref or n.get("name") == name)]
 
     matches = candidates(after)
-    return matches[0] if len(matches) == 1 and len(candidates(before)) == 1 else None
+    if len(matches) != 1 or len(candidates(before)) != 1:
+        return None
+    current = matches[0]
+    if current.get("name") != name:
+        # A sibling can inherit the old structural reference. A Mute/Unmute
+        # label change is plausible only if neither label moved from elsewhere.
+        old, new = norm(name or ""), norm(current.get("name") or "")
+        if not old or not new or (old != "un" + new and new != "un" + old):
+            return None
+        if any(norm(n.get("name") or "") == other for view, other in ((before, new), (after, old))
+               for n in view.nodes if n.get("role") == node["role"]):
+            return None
+    return current
 
 
 def inserted(node, original, value, text):
@@ -323,6 +335,20 @@ def at_address(look, requested):
         return False
 
 
+def page_status(look, desk, address):
+    """Check the destination both on arrival and before acting on a later part of the request."""
+    win, focus = look.win or {}, desk.get("focus") or {}
+    if (look.unavailable or win.get("id") is None or any(win.get(k) != focus.get(k) for k in ("id", "title"))
+            or not at_address(look, address)):
+        return "unverified", "I couldn’t confirm the requested page opened."
+    if PAGE_ERROR.match(win.get("title") or "") or any(
+        n.get("role") in ("heading", "alert", "label") and PAGE_ERROR.fullmatch((n.get("name") or "").strip())
+        for n in look.nodes
+    ):
+        return "failed", "The browser showed a page error."
+    return "ok", "address bar shows the requested page"
+
+
 def assess(before, after, desk, kind, what, meta, request):
     """Compare the intended control first. Other UI activity is not evidence about it."""
     old, new = before.win or {}, after.win or {}
@@ -330,16 +356,7 @@ def assess(before, after, desk, kind, what, meta, request):
     if after.unavailable:
         return "unverified", "I couldn’t read the window to check the result."
     if kind == "url":
-        focus = desk.get("focus") or {}
-        if (new.get("id") is None or any(new.get(k) != focus.get(k) for k in ("id", "title"))
-                or not at_address(after, what)):
-            return "unverified", "I couldn’t confirm the requested page opened."
-        if PAGE_ERROR.match(new.get("title") or "") or any(
-            n.get("role") in ("heading", "alert", "label") and PAGE_ERROR.fullmatch((n.get("name") or "").strip())
-            for n in after.nodes
-        ):
-            return "failed", "The browser showed a page error."
-        return "ok", "address bar shows the requested page"
+        return page_status(after, desk, what)
     here = old.get("id") is not None and old.get("id") == new.get("id")
     current = rematch(node, after) if node and here else None
     if kind in ("click", "key"):
@@ -992,6 +1009,7 @@ class Talk:
         self.first = 0.0  # when somebody began to say it
         self.did, self.began = [], None  # structured journal entries taken for it, which a second try must not repeat
         self.outcome = None
+        self.destination = None  # browser window and address opened during this request
         self.unchecked_edit = False
         self.reading = False  # getting the initial view is not an action that "stop" needs to interrupt
         self.dispatched = set()

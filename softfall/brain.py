@@ -59,7 +59,7 @@ from intent import (
     selects_nothing,
 )
 from models import Trouble
-from planner import Observation, Planner, Talk, already_set, assess, describe, is_window_chrome, keys_from, same as same_node, saving
+from planner import Observation, Planner, Talk, already_set, assess, describe, is_window_chrome, keys_from, page_status, same as same_node, saving
 
 try:
     import lexicon
@@ -818,6 +818,14 @@ class Brain:
         if kind not in ("open", "url", "window") and look.win and self.touched > look.at and focus.get("id") != look.win["id"]:
             raise Trouble("You switched to another window.")
         if kind not in ("open", "url", "window"):
+            if talk.destination and not meta.get("from_undo"):
+                # A partial command may already have opened a link. Recheck the
+                # current view before using the rest of the words in that tab.
+                wid, address = talk.destination
+                if (not self.fresh.is_set() or look.stale or look.replaced or focus.get("id") != wid
+                        or page_status(look, self.hands.desk, address)[0] != "ok"):
+                    talk.outcome = Observation(look, "unverified", "I couldn’t confirm the same page was still open.")
+                    return talk.outcome
             stays(self.hands.front or look.win, self.hands.desk)
         app = focus.get("app") or "this app"
         if kind == "key" and selects_nothing(what.split("+"), app, talk.text):
@@ -934,6 +942,8 @@ class Brain:
                 self.fresh.clear()
                 result = Observation(self.hands.look_now, "unverified", f"I couldn’t check the result. {err}")
             talk.outcome = result
+            if kind == "url" and result.status == "ok":
+                talk.destination = result.look.win["id"], what
             if kind == "type":
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.
@@ -948,6 +958,8 @@ class Brain:
                     # Never undo an earlier action across a potentially irreversible input.
                     self.undo.record_irreversible(line or "unverified edit", reason=result.detail, window=focus)
                 return result
+        if kind in ("window", "open"):
+            talk.destination = None
         self.steps.append((time.monotonic(), "Undid previous action" if from_undo else (line or f"Typing {what}"), where))
         if not from_undo and hasattr(self, "undo"):
             if need in ("ask", "wait"):

@@ -1109,8 +1109,11 @@ class Intent:
             if verb == "write" or verb == "enter" and norm(bare).startswith("the ") or FORM.search(arg) or len(arg.split()) > 10 or NOT_WORDS.search(arg):
                 return None
             return Act("type", dictated(arg))
-        if verb in ("go to",) and closed and re.fullmatch(r"(?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+(?:/\S*)?", bare):
-            return Act("url", re.sub(r"\s?(?:\.| dot )\s?", ".", bare).lower())
+        if verb == "go to" and closed:
+            url = re.fullmatch(r"((?:https?://)?[\w-]+(?:\s?(?:\.| dot )\s?[\w-]+)+)([/?#]\S*)?", bare, re.IGNORECASE)
+            if url:
+                # Only the scheme and host are case insensitive.
+                return Act("url", re.sub(r"\s?(?:\.| dot )\s?", ".", url[1].lower()) + (url[2] or ""))
         if closed and verb in ("close", "quit"):
             keys = close_keys(close_target(clause, world.app), world.app)
             return Act("key", keys=keys) if keys else None

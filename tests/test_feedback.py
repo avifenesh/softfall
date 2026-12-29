@@ -308,6 +308,31 @@ class Feedback(unittest.TestCase):
         self.assertIn("address", self.talk.did[-1]["observed_diff"])
         self.assertEqual(self.h.reads, 3)
 
+    def test_local_url_preserves_path_query_and_fragment_case(self):
+        self.browser(lambda: "example.org/RoomA?Key=AbC#Start")
+        go = self.h.url
+        self.h.url = mock.Mock(wraps=go)
+        self.talk.update("Go to Example.org/RoomA?Key=AbC#Start", True)
+        self.b.finish(self.talk, Intent())
+        self.h.url.assert_called_once_with("example.org/RoomA?Key=AbC#Start")
+        self.assertEqual(self.talk.outcome.status, "ok")
+
+    def test_tab_switch_after_partial_navigation_cannot_redirect_final_dictation(self):
+        page = "example.org"
+        self.browser(lambda: page)
+        self.talk.update("Go to example.org and then", False)
+        self.b.see()
+        self.b.perform(Act("url", "example.org"))
+        self.assertEqual(self.talk.outcome.status, "ok")
+        page = "example.org/other"
+        self.b.busy = True
+        win = dict(self.h.desk["focus"], title="Different tab")
+        self.b.take({"t": "desk", "focus": win, "windows": [WIN, win]})
+        self.talk.update("Go to example.org and then type zulu", True)
+        with self.assertRaisesRegex(Trouble, "page"):
+            self.b.perform(Act("type", "zulu"))
+        self.assertEqual(self.h.actions, ["url"])
+
     def test_existing_browser_waits_for_the_tab_event_instead_of_polling_the_old_page(self):
         self.browser(lambda: "example.org" if self.h.desk["focus"]["title"] == "Inbox" else "example.org/drafts")
         arrive = self.h.url
@@ -485,6 +510,16 @@ class Feedback(unittest.TestCase):
                 self.run_plan("Toggle " + before["name"], [{"do": "click", "n": 1}, {"do": "done"}])
                 self.assertEqual(self.talk.did[0]["status"], "ok")
                 self.assertEqual(len(self.asks), 1)
+
+    def test_a_sibling_taking_the_same_slot_cannot_confirm_a_toggle(self):
+        wrap = node(1, "switch", "Wrap", object_ref="slot1")
+        sync = node(2, "switch", "Sync", "checked", object_ref="slot2")
+        self.h.page = lambda: ([dict(sync, index=1, object_ref="slot1"), dict(wrap, index=2, object_ref="slot2")]
+                               if self.h.actions else [wrap, sync])
+        self.h.click = lambda n, *_: self.h.actions.append(n["name"])
+        self.run_plan("Enable Wrap then save", [{"do": "click", "n": 1}, {"do": "key", "keys": "ctrl+s"}])
+        self.assertEqual(self.h.actions, ["Wrap"])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
 
     def test_disappearing_menu_replans_without_claiming_the_setting_changed(self):
         self.h.page = lambda: self.h.form() if self.h.actions else [node(1, "check menu item", "Grid")]
