@@ -26,7 +26,7 @@ import models
 import settings
 import speech
 import undo
-from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, TypingInterrupted, Unsure, another, kin, label, rematch, stays
+from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, TypingInterrupted, Unsure, another, kin, label, rematch, stays, vertical_bar
 from intent import (
     BROWSER,
     CHAT,
@@ -1594,8 +1594,8 @@ class Brain:
             return True
         if form:
             return self.form(talk, look, *form)
-        node, value, replace, save = edit
-        self.edit_field(look, node, value, replace)
+        node, value, save = edit.field, edit.value, edit.save
+        self.edit_field(look, node, value, edit.replace)
         if save:
             current = self.see(talk)
             if isinstance(save, EditorDocument):
@@ -1606,11 +1606,19 @@ class Brain:
                     self.perform(intent.Act("key", keys=(intent.CMD, "s")), current)
                 elif save.modified or value != save.value:
                     raise Trouble("The editor didn’t mark the change. I couldn’t confirm a save.")
-                return True
-            if (current.win != look.win or rematch(save, current) is not current.find("Save")
+            else:
+                if (current.win != look.win or rematch(save, current) is not current.find("Save")
+                        or field_text(current, rematch(node, current)) != value):
+                    raise Trouble("The field or Save button changed. I stopped before saving.")
+                self.perform(intent.Act("click", save["name"]), current)
+        if edit.scroll:
+            current = self.see(talk)
+            bar = vertical_bar(current)
+            if (self.touched > look.at or current.win != look.win or not bar or "sensitive" not in bar["states"]
+                    or rematch(vertical_bar(look), current) is not bar
                     or field_text(current, rematch(node, current)) != value):
-                raise Trouble("The field or Save button changed. I stopped before saving.")
-            self.perform(intent.Act("click", save["name"]), current)
+                raise Trouble("The window changed. I stopped before scrolling.")
+            self.perform(intent.Act("scroll", edit.scroll), current)
         return True
 
     def finish(self, talk, intent):
@@ -2043,7 +2051,7 @@ class Brain:
         if complete and not fast_final and len(text.split()) > 5:
             look = self.hands.look_now
             edit = self.fresh.is_set() and literal_edit(text, look, self.hands.desk)
-            complete = bool(edit and edit[-1] or self.fresh.is_set() and form_request(text, look))
+            complete = bool(edit and (edit.save or edit.scroll) or self.fresh.is_set() and form_request(text, look))
         if complete:
             already = max(0.0, float(pause_ms) / 1000.0)
             # The turn detector already waited in silence. Longer imperatives still get the full

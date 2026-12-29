@@ -968,6 +968,62 @@ class Feedback(unittest.TestCase):
         self.assertEqual([step["status"] for step in self.talk.did], ["ok", "ok", "ok"])
         self.assertEqual(len(self.asks), 1)
 
+    def test_scroll_after_a_literal_edit_waits_for_the_receipt_and_the_same_bar(self):
+        for outcome, text in (
+            ("saved", "Put the word pear in the Draft window save it and scroll to the bottom."),
+            ("wrong", "Set the Note field to pear, click Save, then scroll to the top."),
+            ("moved", "Replace the text with pear and save it and scroll to the bottom."),
+        ):
+            with self.subTest(outcome=outcome):
+                self.b.invalidate_view()
+                self.talk = self.b.mine.talk = brain.Talk()
+                self.talk.direct = True
+                self.h.value = ""
+                self.h.actions.clear()
+                self.talk.update(text, True)
+                position, receipt = 10, "Ready"
+
+                def page():
+                    bar = "other" if outcome == "moved" and receipt != "Ready" else "list"
+                    return [*self.h.form(), node(5, "label", receipt),
+                            node(6, "scroll bar", "", "vertical", object_ref=bar,
+                                 value={"current": position, "minimum": 0, "maximum": 40})]
+
+                def click(button, *_):
+                    nonlocal receipt
+                    self.h.actions.append(button["name"])
+                    receipt = "Saved " + ("other" if outcome == "wrong" else self.h.value)
+
+                def scroll(way, *_):
+                    nonlocal position
+                    self.h.actions.append(way)
+                    position = 40
+
+                self.h.page, self.h.click, self.h.scroll = page, click, scroll
+                self.h.type = lambda value, *_: setattr(self.h, "value", value)
+                if outcome == "saved":
+                    self.b.finish(self.talk, Intent())
+                    self.assertEqual(self.h.actions, ["Save", "to bottom"])
+                    self.assertEqual((self.talk.outcome.status, position), ("ok", 40))
+                else:
+                    with self.assertRaises(Trouble):
+                        self.b.finish(self.talk, Intent())
+                    self.assertEqual(self.h.actions, ["Save"])
+                self.assertEqual((self.h.value, self.asks), ("pear", []))
+
+    def test_the_whole_edit_needs_a_unique_scroll_target_and_a_complete_command(self):
+        self.b.think = mock.Mock()
+        bars = [node(i, "scroll bar", "", "vertical", object_ref=str(i), value={"current": 0, "minimum": 0, "maximum": 40})
+                for i in (7, 8)]
+        for count, suffix in ((0, "bottom"), (2, "top"), (1, "top of the table"), (1, "top and send it")):
+            self.b.invalidate_view()
+            self.h.page = lambda count=count: [*self.h.form(), *bars[:count]]
+            self.talk.update("Set the Note field to plum and save it, then scroll to the " + suffix, True)
+            self.b.finish(self.talk, Intent())
+            self.b.think.assert_called_once()
+            self.b.think.reset_mock()
+        self.assertEqual(self.h.actions, [])
+
     def test_save_receipt_has_to_match_the_text_in_the_field(self):
         self.h.value = "two + three"
         self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(5, "label", "Saved two - three")])

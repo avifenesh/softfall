@@ -778,10 +778,28 @@ def form_request(text, look):
     return ("type", edits) if edits else None
 
 
+@dataclass(frozen=True)
+class LiteralEdit:
+    field: dict
+    value: str
+    replace: bool
+    save: dict | EditorDocument | None
+    scroll: str
+
+
 def literal_edit(text, look, desk):
-    """Resolve a literal, one field and an optional Save. Leave interpretation to the planner."""
+    """Resolve a literal edit and all follow-up actions before changing the field."""
     clauses = split(text)
-    if look.stale or look.replaced or not 1 <= len(clauses) <= 2:
+    if look.stale or look.replaced or not 1 <= len(clauses) <= 3:
+        return None
+    scroll = ""
+    if len(clauses) > 1 and (end := re.fullmatch(r"scroll to (?:the )?(top|bottom)", norm(clauses[-1]))):
+        bar = vertical_bar(look)
+        if not bar or not bar.get("object_ref") or "sensitive" not in (bar.get("states") or ()):
+            return None
+        scroll = "to " + end[1]
+        clauses.pop()
+    if len(clauses) > 2:
         return None
     head = re.sub(rf"^{FILLER}", "", clauses[0], flags=re.IGNORECASE).rstrip(" .!?")
     put = re.fullmatch(rf"(?:put|type|enter) (?:the word )?{LITERAL} (?:in|into) (?:the |this )?(.+)", head, re.I)
@@ -798,6 +816,12 @@ def literal_edit(text, look, desk):
         return None  # never infer replacement of existing text
     field = norm(node.get("name") or "")
     target = norm(target)
+    # Speech can omit the comma between a named destination and "save it".
+    # Never split a field name, quoted value or open dictation at "save".
+    if (put and len(clauses) == 1 and target != field
+            and re.search(r"\b(?:window|field|box|entry|input) save it$", target)):
+        target = target.removesuffix(" save it")
+        clauses.append("save it")
     if put and target.endswith(" window"):
         title = target.removesuffix(" window")
         matches = [w for w in desk["windows"] if (" " + norm(w.get("title") or "")).endswith(" " + title)]
@@ -820,7 +844,7 @@ def literal_edit(text, look, desk):
                 return None
         else:
             return None
-    return node, value, bool(change), save
+    return LiteralEdit(node, value, bool(change), save, scroll)
 
 
 def controls_suffice(text, look):
