@@ -215,6 +215,38 @@ class StreamingDecoder:
             return False
         return bool(_NEGATIVE_REPLY.fullmatch(self._recognize(np.concatenate(speech))))
 
+    @staticmethod
+    def _active(audio):
+        magnitude = np.abs(audio)
+        # At end of turn the last frame supplies a local noise estimate. Keep the
+        # threshold relative to the word for quiet microphones.
+        noise = float(np.sqrt(np.mean(audio[-audio_in.FRAME:] ** 2)))
+        peak = float(magnitude.max())
+        return np.flatnonzero(magnitude > max(peak * 0.01, 5 * noise)), peak
+
+    def check_selection(self, speech, text):
+        """Recheck a short selection with two different amounts of real background."""
+        if (self.committed or getattr(self.asr, "name", "") != "nemo-conformer-tdt"
+                or not re.fullmatch(r"select (?!all\b)[\w-]+[.!]?", text, re.I)
+                or intent.HANGING.search(text) or not 0 < _chunk_total(speech) <= 2 * RATE):
+            return text
+        audio = np.concatenate(speech)
+        active, _ = self._active(audio)
+        if not len(active):
+            return text
+        # Do not guess a selection from a sound-alike label. Both reads must
+        # independently recover the shortcut, never an arbitrary new target.
+        first_length = 0
+        for margin in (RATE // 50, RATE // 5):
+            cut = audio[max(0, active[0] - margin) : active[-1] + 1 + margin]
+            if len(cut) == first_length:
+                return text
+            again = self._recognize(np.concatenate([self.quiet, cut, self.quiet]))
+            if not re.fullmatch(r"select all[.!]?", again, re.I):
+                return text
+            first_length = len(cut)
+        return again
+
     def check_reply(self, speech, text):
         """Check a possible one-word yes against the speech alone. A second reading can veto, never grant."""
         if self.committed or not _SHORT_REPLY.fullmatch(text):
@@ -222,12 +254,7 @@ class StreamingDecoder:
         if getattr(self.asr, "name", "") == "apple-speech" or not 0 < _chunk_total(speech) <= 2 * RATE:
             return text
         audio = np.concatenate(speech)
-        magnitude = np.abs(audio)
-        # At end of turn the last frame supplies a local noise estimate. Keep the
-        # threshold relative to the word for quiet microphones.
-        noise = float(np.sqrt(np.mean(audio[-audio_in.FRAME:] ** 2)))
-        peak = float(magnitude.max())
-        active = np.flatnonzero(magnitude > max(peak * 0.01, 5 * noise))
+        active, peak = self._active(audio)
         if not len(active) or active[-1] - active[0] >= LEAST:
             return text
         # VAD starts at a frame boundary. Give short replies the same context regardless of that alignment.
@@ -640,12 +667,12 @@ def _command_pause(text):
     # Open dictation, confirmations and arbitrary button names keep the full
     # detector tail. Restrict the shortcut to instructions with a definite end.
     if intent.close_target(text) or re.fullmatch(
-            r"select all|(?:press |hit )?(?:esc(?:ape)?|(?:ctrl|control|command) [af])|"
+            r"select [\w-]+|(?:press |hit )?(?:esc(?:ape)?|(?:ctrl|control|command) [af])|"
             r"scroll (?:up|down|to (?:the )?(?:top|bottom))|type [\w-]+|save(?: it)?", words):
         return True
     clauses = intent.split(text)
     return bool(len(clauses) == 2 and intent.norm(clauses[-1]) in ("save", "save it", "click save")
-                and re.fullmatch(r"(?:type|replace .+ with|set .+ to) .+", intent.bare(clauses[0])))
+                and re.fullmatch(r"(?:type|.+ (?:text|field|entry|box|input) (?:with|to)) .+", intent.bare(clauses[0])))
 
 
 def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=emit, grace=None):
@@ -744,6 +771,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             if read or poll:
                 if poll and not last_eot_ms and decoded:
                     text = decoder.check_reply(speech, text)
+                    text = decoder.check_selection(speech, text)
                 elif poll and 0 < last_eot_ms < EOT_MIN_SILENCE_MS + EOT_POLL_MS and _CLIPPED_NO.fullmatch(text):
                     # A lost initial consonant can leave "oh". Preserve the next
                     # ordinary pause reading for a refusal only.
@@ -761,7 +789,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                         # the configured pause and swallow the next request. Two
                         # confident polls must agree within the same quiet stretch.
                         agreed = last_eot_ms and endpoint == text
-                        endpoint = text if (extra.get("over") or 0) >= 0.85 else ""
+                        confident = (extra.get("over") or 0) >= 0.85 or (extra.get("prosody") or {}).get("fast_final")
+                        endpoint = text if confident else ""
                         if (agreed and endpoint and decoded and name not in ("", "?")
                                 and pause_ms + (EOT_POLL_MS / 2 if pause <= settings.DEFAULTS["voice"]["pause"] else 0) >= pause * 1000
                                 and quiet_samples >= settings.SPEECH_PRE_ROLL * RATE
@@ -797,6 +826,7 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                     text = previous  # more room noise in this pause cannot grant permission
                 elif not forced and speech and text:
                     text = decoder.check_reply(speech, text)
+                    text = decoder.check_selection(speech, text)
             elif heard_yes and _UNCERTAIN_YES.fullmatch(text):
                 # A clear "yes" can wobble to "yeah" at the first pause. Require the
                 # original, full recording to agree. Neither an early nor a slowed

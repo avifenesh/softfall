@@ -958,6 +958,27 @@ class EarsListenTests(unittest.TestCase):
 
 
 class IncrementalStreamingDecoderTests(unittest.TestCase):
+    def test_short_selection_needs_matching_audio_readings(self):
+        quiet = np.zeros(sound.RATE // 4, np.float32)
+        signal = [quiet, np.full(sound.RATE // 2, 0.09, np.float32), quiet]
+        for readings, expected in (
+            (["Select all.", "Select All"], "Select All"),
+            (["Select all.", "Select oil."], "Select oil."),
+            (["Select oil."], "Select oil."),
+            (["Send it."], "Select oil."),
+        ):
+            with self.subTest(readings=readings):
+                recognize = mock.Mock(side_effect=readings)
+                decoder = ears.StreamingDecoder(types.SimpleNamespace(name="nemo-conformer-tdt", recognize=recognize))
+                for original in ("Yes.", "Select all.", "Select a file.", "Type Select oil.", "Click send."):
+                    self.assertEqual(decoder.check_selection(signal, original), original)
+                recognize.assert_not_called()
+                self.assertEqual(decoder.check_selection(signal, "Select oil."), expected)
+                self.assertEqual(recognize.call_count, len(readings))
+                if len(readings) == 2:
+                    short, long = [len(c.args[0]) for c in recognize.call_args_list]
+                    self.assertLess(short, long)
+
     def test_synthetic_25s_o1_partial_window_and_boundary_preservation(self):
         # 25.0s continuous utterance (~782 frames of 512 samples) encoding 71 distinct words (one per 0.35s).
         # Each sample encodes its global sample index in its value so the fake time-aligned ASR returns
@@ -1225,6 +1246,9 @@ class DualModeEoTTests(unittest.TestCase):
         low = np.full(sound.FRAME, 0.006, np.float32)
         for words, score, tail, due in (
                 ("Select all.", 0.97, quiet, True),
+                ("Select files.", 0.97, quiet, True),
+                ("Select the", 0.97, quiet, False),
+                ("Or place the text with plum and save it.", 0.98, quiet, True),
                 ("Press Ctrl F", 0.94, quiet, True),
                 ("Replace the text with plum and save it.", 0.92, quiet, True),
                 ("Type maple and save it.", 0.93, quiet, True),
