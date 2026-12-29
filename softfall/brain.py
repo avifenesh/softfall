@@ -355,6 +355,7 @@ class Brain:
         self.steps = deque(maxlen=20)  # what was done lately: (when, what, in which window). Kept in memory only
         self.report = None  # what was done, while another agent waits for it
         self.marks = []  # what it drew on the screen
+        self.reading = 0.0  # until when the last answer stands there
         self.light, self.shown, self.showing, self.hush = None, "", False, 0.0  # the window with light around it, your words so far, whether they stand beside the orb now, and until when other lines go first
         self.watches = []  # what it waits for: Watch
         self.watch_lock = threading.Lock()
@@ -1919,6 +1920,13 @@ class Brain:
                 log("note", text=text)
             self.shell.send(t="say", text=short or (text if len(text) < 90 else text[:88] + "…"), ms=ms)
 
+    def waiting(self, why):
+        """Why nothing happens yet. It goes by itself, never covers an answer, and is no result for another agent."""
+        if self.conf["orb"]["captions"] and not self.holding and time.monotonic() >= self.reading:
+            log("waiting", text=why)
+            self.hush, self.showing = time.monotonic() + 1, False
+            self.shell.send(t="say", text=why, ms=8000)
+
     def say(self, text):
         if self.holding:
             self.late = text
@@ -1927,7 +1935,9 @@ class Brain:
             self.report.append(f"Told the user: {text}")
         log("say", text=text)
         self.hush, self.showing, self.told = time.monotonic() + 1, False, True
-        self.shell.send(t="say", text=text, ms=max(2200, 60 * len(text)))
+        ms = max(2200, 60 * len(text))
+        self.reading = time.monotonic() + ms / 1000
+        self.shell.send(t="say", text=text, ms=ms)
 
     def stop(self):
         self.field_turn = None

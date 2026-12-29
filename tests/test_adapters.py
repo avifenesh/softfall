@@ -140,6 +140,9 @@ class CodexAdapterTests(AdapterBase):
                     if mode == "tool_attempt":
                         print(json.dumps({{"method": "item/started", "params": {{"item": {{"type": "commandExecution"}}}}}}), flush=True)
                         continue
+                    if mode in ("limited", "dropped"):
+                        info = {{"responseStreamDisconnected": {{"httpStatusCode": 429 if mode == "limited" else None}}}}
+                        print(json.dumps({{"method": "error", "params": {{"willRetry": True, "error": {{"message": "Reconnecting... 1/5", "codexErrorInfo": info, "additionalDetails": "request 429"}}}}}}), flush=True)
                     has_img = any(p.get("type") == "image" for p in m["params"]["input"])
                     if mode == "reject_img" and has_img:
                         print(json.dumps({{"method": "error", "params": {{"willRetry": False, "error": {{"message": "This model does not support image input"}}}}}}), flush=True)
@@ -210,6 +213,17 @@ class CodexAdapterTests(AdapterBase):
             list(m_tool.ask("run shell", lambda: None))
         self.assertFalse(m_tool.up())
         self.assertIsNotNone(m_tool.proc.returncode)
+
+    def test_a_wait_for_the_service_is_told_and_the_answer_still_comes(self):
+        for mode, why in (("limited", "rate limit"), ("dropped", "not answering yet"), ("normal", None)):
+            self._install_codex(mode=mode)
+            m = models.Codex("codex", {"model": "gpt-mini", "effort": ""}, "sys")
+            self.addCleanup(m.close)
+            told = []
+            m.busy = told.append
+            self.assertEqual(list(m.ask("hello", lambda: None)), ['{"do":"done"}'], mode)
+            self.assertEqual(len(told), 1 if why else 0, mode)
+            self.assertIn(why or "", "".join(told))
 
     def test_vision_fallback_and_input_modalities_cache(self):
         self._install_codex(mode="reject_img")

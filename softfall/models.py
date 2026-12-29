@@ -105,6 +105,7 @@ class Model:
         self.came = ""  # what arrived of the answer and was not handed out yet
         self.blind = False
         self.reads_only = False  # it said that it takes no pictures
+        self.busy = lambda why: None  # told when the service makes it wait before it tries again
 
     def warm(self):
         """Do what takes time before the first question comes."""
@@ -498,6 +499,10 @@ class Codex(Rpc):
             case "error" if not p.get("willRetry"):
                 self._skip_one_turn_end = True
                 raise Trouble(f"Codex: {p['error']['message'][:160]}")
+            case "error":  # it tries again by itself, which can take half a minute
+                info = (p.get("error") or {}).get("codexErrorInfo")
+                codes = [v.get("httpStatusCode") for v in info.values() if isinstance(v, dict)] if isinstance(info, dict) else []
+                self.busy("Codex is at its rate limit. Waiting to try again." if 429 in codes else "Codex is not answering yet. Trying again.")
             case "turn/completed":
                 if self._skip_one_turn_end:
                     self._skip_one_turn_end = False

@@ -1744,12 +1744,19 @@ class Planner:
         there = there if len(there) < 4 else [*there[:2], f"{len(there) - 2} more"]
         return Trouble(f"{err} {both(there)} {'is' if len(there) == 1 else 'are'} here too. You can choose one in settings.") if there else err
 
+    def busy(self, why):
+        """The service makes the model wait, which can take half a minute."""
+        with contextlib.suppress(Stopped):  # nobody waits for it any more
+            self.hands.alive()
+            self.brain.waiting(why)
+
     def answer(self, ask, picture):
         """What the model says, line by line."""
         try:
             prepare = getattr(getattr(self, "pool", None), "prepare_next", None)
             if prepare:
                 prepare()
+            self.model.busy = self.busy
             yield from self.model.ask(ask, self.hands.alive, picture)
         except Trouble as err:
             raise self.told(err) from None

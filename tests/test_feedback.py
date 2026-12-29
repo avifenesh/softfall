@@ -2411,6 +2411,32 @@ class Feedback(unittest.TestCase):
         self.b.think(self.talk, str)
         return " ".join(e["text"] for e in self.events if e["t"] == "say")
 
+    def test_a_wait_for_the_service_is_shown_and_covers_nothing(self):
+        why = "Codex is at its rate limit. Waiting to try again."
+
+        def run(first, before=lambda: None):
+            self.setUp()
+
+            def answer(*_):
+                yield from first
+                before()
+                self.b.planner.model.busy(why)
+                yield json.dumps({"do": "done"})
+
+            self.b.planner.model.ask = answer
+            self.b.report = []
+            self.talk.update("Turn on Alpha", True)
+            try:
+                self.b.think(self.talk, str)
+            except hands.Stopped:
+                pass
+            self.assertNotIn(why, self.b.report)  # another agent asks for results
+            return [(e["text"], e["ms"]) for e in self.events if e["t"] == "say" and e["text"]]
+
+        self.assertEqual(run([]), [(why, 8000)])
+        self.assertEqual([text for text, _ in run([json.dumps({"do": "say", "text": "It is on."})])], ["It is on."])
+        self.assertNotIn((why, 8000), run([], lambda: self.b.stop()))
+
     def test_a_title_that_follows_its_own_click_does_not_end_the_request(self):
         said = self.switches(lambda: self.retitled("On: Alpha"))
         self.assertEqual(self.h.actions, ["Alpha", "Beta"])
