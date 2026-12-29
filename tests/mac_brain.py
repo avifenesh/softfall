@@ -19,7 +19,37 @@ NODES = [{"index": i, "role": r, "name": n, "states": ["showing", "sensitive", *
          for i, (r, n, *more) in enumerate((("text box", "Note", "editable"), ("button", "Save"), ("button", "Send")))]
 
 
+class Editor:
+    """Expose the result of each input to the same readback path as a real editor."""
+
+    def __init__(self):
+        self.text = ""
+        self.selected = self.saved = False
+        self.revision = 0
+
+    def call(self, name, args):
+        if name == "list_windows":
+            return {"windows": [WIN]}
+        if name == "type_text" and args.get("text"):
+            self.text = ("" if self.selected else self.text) + args["text"]
+            self.selected = self.saved = False
+        if name == "press_key" and args["key"] == "cmd+a":
+            self.selected = True
+        if ((name == "perform_action" and args.get("element_index") == 1 and args.get("action") == "press")
+                or name == "press_key" and args["key"] == "cmd+s"):
+            self.saved = True
+        if name == "get_app_state" or args.get("include_tree"):
+            self.revision += 1
+            nodes = [dict(NODES[0], states=[*NODES[0]["states"], "focused"], text={"content": self.text}), *NODES[1:]]
+            if self.saved:
+                nodes.append({"index": 3, "role": "status", "name": "Saved", "states": ["showing"]})
+            return {"ok": True, "window_id": WIN["window_id"], "snapshot_id": str(self.revision),
+                    "accessibility_tree": nodes, "typing": {"target": 0, "focused": 0, "secret": False}}
+        return {"ok": True}
+
+
 def stand_in(log):
+    editor = Editor()
     for line in sys.stdin:
         m = json.loads(line)
         if "id" not in m:
@@ -27,7 +57,7 @@ def stand_in(log):
         result = {}
         if m["method"] == "tools/call":
             name, args = m["params"]["name"], m["params"]["arguments"]
-            facts = {"list_windows": {"windows": [WIN]}, "get_app_state": {"snapshot_id": "1", "accessibility_tree": NODES, "typing": {"target": 0}}}.get(name, {"ok": True})
+            facts = editor.call(name, args)
             result = {"content": [], "isError": True} if name == "screenshot" else {"content": [], "structuredContent": facts}
             if name not in ("list_windows", "get_app_state", "screenshot") and args.get("text") != "" and args.get("action") != "focus":
                 with open(log, "a") as f:
@@ -46,7 +76,7 @@ planner, acts, opened = sys.argv[2] if len(sys.argv) > 2 else "claude", folder /
 (folder / "computer").chmod(0o700)
 acts.touch()
 env = {**os.environ, "SOFTFALL_WAV": str(folder / "next.wav"), "SOFTFALL_SETTINGS": str(folder / "s.toml"), "SOFTFALL_LOG": str(opened), "SOFTFALL_RUN": str(folder),
-       "SOFTFALL_APP": "/usr/bin/false", "SOFTFALL_COMPUTER": str(folder / "computer")}
+       "SOFTFALL_APP": "/usr/bin/false", "SOFTFALL_BROWSER": "/usr/bin/false", "SOFTFALL_COMPUTER": str(folder / "computer")}
 p = subprocess.Popen([sys.executable, str(root / "softfall/brain.py")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 said, ready = [], threading.Event()
 
@@ -119,6 +149,8 @@ for sample, want in (("scroll", ["scroll"]), ("chatter", []), ("save", ["type_te
     if sample in ("save", "banana"):
         expected = "hello world" if sample == "save" else "banana"
         ok = ok and [(n, v) for _, n, v in did if v != "cmd+a"] == [("type_text", expected), ("perform_action", 1)]
+        observed = [(e["kind"], e["status"]) for e in events_since(began) if e["t"] == "observed"]
+        ok = ok and observed == [("type", "ok"), ("click", "ok")]
     bad += not ok
     print("ok  " if ok else "FAIL", sample, did, [text for t, text in said if t > began], flush=True)
 p.stdin.close()

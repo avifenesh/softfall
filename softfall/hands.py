@@ -37,10 +37,6 @@ class Unsure(Trouble):
     """Several places could be meant."""
 
 
-class FocusMismatch(Trouble):
-    """A fresh read contradicts the helper's focus acknowledgement."""
-
-
 class Elsewhere(Trouble):
     """Another window came to the front in the middle of a text."""
 
@@ -85,8 +81,19 @@ def same(one, two, caret):
 
 
 def rematch(node, look):
-    matches = [n for n in look.nodes if n.get("role") == node.get("role") and same(node, n, False)]
+    # A structural object reference can be reused when a sibling moves into its slot.
+    matches = [n for n in look.nodes if n.get("role") == node.get("role")
+               and n.get("name") == node.get("name") and same(node, n, False)]
     return matches[0] if len(matches) == 1 else None
+
+
+def accepted(reply):
+    """A fallback can repeat an input. Only use one after an explicit safe failure."""
+    if reply.get("ok") is True:
+        return True
+    if reply.get("retry_safe") is True:
+        return False
+    raise Trouble("I couldn’t verify that input. I didn’t repeat it.")
 
 
 class View:
@@ -640,7 +647,7 @@ class Hands:
             focused = current.typing.get("focused")
             fields = [n for n in current.nodes if n.get("index") == focused or "focused" in (n.get("states") or ())]
             if (focused is not None or fields) and rematch(node, current) not in fields:
-                raise FocusMismatch("The cursor is in a different field. I didn’t type anything.")
+                raise Trouble("The cursor is in a different field. I didn’t type anything.")
         self.alive()
         self.stay()
         text = text.replace("\r\n", "\n").replace("\r", "\n")

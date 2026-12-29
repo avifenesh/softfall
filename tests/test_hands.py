@@ -861,6 +861,21 @@ class ClipboardPaste(unittest.TestCase):
 class LatencyAndCapabilities(unittest.TestCase):
     """Removed redundant sleeps, adaptive settles, and typing.secret capability detection."""
 
+    def test_refused_linux_input_cannot_fall_through_to_a_second_input(self):
+        linux = _import_linux_module()
+        h = linux.Controls.__new__(linux.Controls)
+        h.selected = lambda _n: False
+        look = Look({"id": 6}, 6, "current")
+        target = {"index": 1, "actions": ["press"], "supports_editable_text": True}
+        for reply in (Refused("stale snapshot"), {"ok": False}):
+            with self.subTest(reply=reply):
+                h.computer = SimpleNamespace(call=mock.Mock(side_effect=[reply, reply]))
+                with self.assertRaises(Trouble):
+                    h.press(target, look)
+                with self.assertRaises(Trouble):
+                    h.insert(target, look, "apricot")
+                self.assertEqual(h.computer.call.call_count, 2)
+
     def test_no_post_type_sleep_on_synchronous_type(self):
         win = {"id": 1, "title": "Notes", "app": "Notes"}
         h = Hands.__new__(Hands)

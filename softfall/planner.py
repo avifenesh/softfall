@@ -217,6 +217,38 @@ def saving(kind, what):
     return (kind == "click" and bool(SAVES.match(norm(what)))) or (kind == "key" and what in ("Super_L+s", "Control_L+s"))
 
 
+CHECKABLE = {"switch", "check box", "check menu item", "toggle button", "radio button"}
+
+
+def already_set(node, request):
+    """A request for a specific state is different from 'toggle'."""
+    if not node or node.get("role") not in CHECKABLE or not (name := norm(label(node))):
+        return False
+    checked = "checked" in (node.get("states") or ())
+    for clause in split(request):
+        words = re.sub(rf"^{FILLER}", "", norm(clause))
+        verb, state = ("enable|check", "on") if checked else ("disable|uncheck", "off")
+        target = rf"(?:the )?{re.escape(name)}"
+        if re.fullmatch(rf"(?:(?:{verb}|turn {state}) {target}|turn {target} {state})", words):
+            return True
+    return False
+
+
+def inserted(node, original, value, text):
+    """The requested insertion must account for the edit, including a selection it replaced."""
+    selected = (node.get("text") or {}).get("selections") or []
+    if len(selected) == 1 and isinstance(selected[0], dict):
+        start, end = selected[0].get("start"), selected[0].get("end")
+        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(original):
+            return value == original[:start] + text + original[end:]
+    if not text or len(value) != len(original) + len(text):
+        return False
+    # Repeated words can put the first differing character past the insertion.
+    change = next((i for i, (a, b) in enumerate(zip(original, value)) if a != b), len(original))
+    start = value.rfind(text, 0, change + len(text))
+    return start >= 0 and value[start + len(text):] == original[start:]
+
+
 def notices(look):
     """Only status text can attest to a save. Entered words and existing banners don't count."""
     status = set()
@@ -249,8 +281,6 @@ def assess(before, after, desk, kind, what, meta, request):
         if here and saving(kind, what) and status.intersection(("saved", "all changes saved", "changes saved", "file saved", "saved successfully")):
             return "ok", "app confirmed save"
         if saving(kind, what) and (kind == "click" or re.search(r"\bsave\b", request, re.I)):
-            if here and current and "sensitive" in node.get("states", ()) and "sensitive" not in current.get("states", ()):
-                return "changed", "Save became unavailable"
             return "unverified", "I couldn’t confirm the save."
     if kind == "type":
         original, value = field_text(before, node), field_text(after, current)
@@ -261,7 +291,7 @@ def assess(before, after, desk, kind, what, meta, request):
         if meta.get("replace"):
             if value == what:
                 return "ok", "field matches replacement"
-        elif what and value.count(what) > original.count(what):
+        elif inserted(node, original, value, what):
             return "ok", "text found in field"
         if value == original:
             if what and any(
@@ -284,7 +314,7 @@ def assess(before, after, desk, kind, what, meta, request):
     if kind == "click" and node:
         role = node.get("role")
         states = (current or {}).get("states") or ()
-        if role in ("switch", "check box", "check menu item", "toggle button", "radio button"):
+        if role in CHECKABLE:
             if not current:
                 return "unverified", "I couldn’t find the control to check its state."
             checked = "checked" in states
@@ -1185,15 +1215,12 @@ class Planner:
                         # step like scrolling must still belong to this request.
                         more = True
                         break
-                if (look.replaced or look is getattr(hands, "look_now", None) and not brain.fresh.is_set()) and do in ("click", "type", "drag", "key", "scroll", "point"):
-                    trouble, more, observed = "The target changed. Check the current window before acting.", True, False
-                    break
                 if observed and ("n" in step or "x" in step or "from" in step):
                     # The stream still refers to the view sent with the prompt. Never
                     # transfer an old number or coordinate to a different target.
                     original = next((n for n in source.nodes if n["index"] == step.get("n")), None)
                     if (not original or not look.win or not source.win or look.win["id"] != source.win["id"]
-                            or not (target := rematch(original, look)) or target.get("name") != original.get("name")):
+                            or not (target := rematch(original, look))):
                         more = True
                         break
                     step["n"] = target["index"]
@@ -1237,6 +1264,8 @@ class Planner:
                     if do == "done" and not blind:
                         if talk.outcome and talk.outcome.problem and not spoke:
                             brain.say(talk.outcome.detail)
+                        elif talk.unchecked_edit and not spoke:
+                            brain.say("I sent the text but couldn’t verify the field.")
                         return
                     if do == "done":
                         more = True  # it clicked by eye, so it checks once
@@ -1245,6 +1274,11 @@ class Planner:
                         more = not final
                         break
                     final = end != "ready"
+                stale = look.replaced or look is getattr(hands, "look_now", None) and not brain.fresh.is_set()
+                if stale and do in ("click", "type", "drag", "key", "scroll", "point"):
+                    talk.outcome = Observation(look, "unverified", "The window changed while I was waiting. I left it alone.")
+                    brain.say(talk.outcome.detail)
+                    return
                 step_key = json.dumps(step, sort_keys=True, ensure_ascii=False)
                 round_step_counts[step_key, state_hash] = round_step_counts.get((step_key, state_hash), 0) + 1
                 if round_step_counts[step_key, state_hash] == 1:

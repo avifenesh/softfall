@@ -114,10 +114,8 @@ class Controls(hands.Hands):
         good = next((a for a in node.get("actions") or [] if a.lower() in ("click", "press", "activate", "jump", "toggle", "select", "open")), None)
         if good is None:
             return False
-        try:
-            return bool(self.computer.call("perform_action", action=good, element_index=node["index"], snapshot_id=look.snapshot, window_id=look.wid).get("ok"))
-        except Refused:
-            return False
+        reply = self.computer.call("perform_action", action=good, element_index=node["index"], snapshot_id=look.snapshot, window_id=look.wid)
+        return hands.accepted(reply)
 
     def grab(self, node):
         try:
@@ -308,7 +306,7 @@ class Controls(hands.Hands):
         has_param = getattr(getattr(self, "computer", None), "has_param", None)
         if look.wid is not None and callable(has_param) and has_param("type_text", "require_focused_window_id"):
             args["require_focused_window_id"] = look.wid
-        return bool(self.computer.call("type_text", text=text, paste_fallback=False, **args).get("ok"))
+        return hands.accepted(self.computer.call("type_text", text=text, paste_fallback=False, **args))
 
     def url(self, address):
         if not Gio.AppInfo.launch_default_for_uri(hands.web(address), None):

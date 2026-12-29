@@ -346,6 +346,40 @@ class Feedback(unittest.TestCase):
         self.assertNotEqual(self.talk.did[0]["status"], "ok")
         self.assertTrue(self.b.told)
 
+    def test_duplicate_insertion_is_not_verified_or_sent(self):
+        self.h.type = lambda text, *_: setattr(self.h, "value", text + text)
+        self.run_plan("Type apricot and send", [{"do": "type", "n": 2, "text": "apricot"}, {"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, [])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+
+    def test_structural_ref_reassigned_to_different_field_does_not_confirm_typing(self):
+        self.h.type = lambda text, *_: setattr(self.h, "page", lambda: [
+            node(2, "entry", "Other", "editable", text={"content": text}, object_ref="note"), self.h.form()[2]])
+        self.run_plan("Type apricot in Note and send", [{"do": "type", "n": 2, "text": "apricot"}, {"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, [])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+
+    def test_desired_toggle_state_already_met_does_not_switch_it_off(self):
+        self.h.checked = True
+        self.h.toggle = lambda: setattr(self.h, "checked", False)
+        self.run_plan("Enable Wrap", [{"do": "click", "n": 1}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [])
+        self.assertTrue(self.h.checked)
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+
+    def test_repeated_words_and_explicit_selection_verify_the_expected_edit(self):
+        self.h.value = "banana"
+        self.h.type = lambda text, *_: setattr(self.h, "value", "ban" + text + "ana")
+        self.run_plan("Insert ana", [{"do": "type", "n": 2, "text": "ana"}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+
+        self.setUp()
+        self.h.page = lambda: [node(2, "entry", "Note", "editable", text={
+            "content": "red sky", "selections": [{"start": 0, "end": 3}]}, object_ref="note")]
+        self.h.type = lambda *_: (setattr(self.h, "page", self.h.form), setattr(self.h, "value", "blue sky"))
+        self.run_plan("Type blue", [{"do": "type", "n": 2, "text": "blue"}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+
     def test_new_error_does_not_count_as_saving(self):
         self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(5, "alert", "Save failed")])
         self.run_plan("Save the file", [{"do": "click", "n": 4}, {"do": "done"}])
@@ -399,6 +433,32 @@ class Feedback(unittest.TestCase):
         self.h.click = send
         self.run_plan("Send once", [{"do": "click", "n": 3}, {"do": "look"}], [{"do": "click", "n": 3}])
         self.assertEqual(self.h.actions, ["Send"])
+
+    def test_renamed_send_button_cannot_resubmit_the_same_message(self):
+        def send(n, *_):
+            self.h.actions.append(n["name"])
+            self.h.page = lambda: [*self.h.form()[:2], node(3, "button", "Send now")]
+
+        self.h.click = send
+        self.run_plan("Send this once", [{"do": "click", "n": 3}], [{"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, ["Send"])
+
+    def test_changed_window_alone_is_not_proof_of_completion_for_requester(self):
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [*self.h.form(), node(9, "label", "News")])
+        self.b.request(37, "click Send")
+        _, job, _ = self.b.jobs.get_nowait()
+        job()
+        reply = [e["text"] for e in self.events if e["t"] == "answer"][-1]
+        self.assertNotIn("Finished.", reply)
+        self.assertIn("changed", reply)
+
+    def test_no_success_claim_on_an_unreadable_field(self):
+        self.h.page = lambda: [node(2, "entry", "Note", "editable", "focused")]
+        self.run_plan("Write apricot in Note", [{"do": "type", "n": 2, "text": "apricot"}, {"do": "done"}])
+        self.assertEqual(self.talk.did[0]["status"], "submitted")
+        self.assertTrue(self.b.told)
+        self.assertEqual(self.b.undo.peek()["kind"], "irreversible")
+        self.assertNotIn("apricot", str(self.b.undo.peek()))
 
     def test_same_window_title_change_before_action_invalidates_target(self):
         def switch_tabs(prompt, *_):
@@ -516,6 +576,80 @@ class Feedback(unittest.TestCase):
         self.run_plan("Enter apricot and send", [{"do": "type", "text": "apricot"}, {"do": "click", "n": 3}, {"do": "done"}])
         self.assertEqual(self.h.actions, ["type"])
         self.assertTrue(self.b.told)
+
+    def test_unchecked_field_blocks_submit_and_save_even_after_a_second_edit(self):
+        for step in ({"do": "key", "keys": "enter"}, {"do": "key", "keys": "cmd+s"}, {"do": "click", "n": 4},
+                     {"do": "click", "n": 3}):
+            with self.subTest(step=step):
+                self.setUp()
+                self.h.page = lambda: [*self.h.form(), node(8, "entry", "Caption", "editable")]
+
+                def write(text, look, field, replace):
+                    self.h.actions.append("type")
+                    if field["index"] == 2:
+                        self.h.value = text
+
+                self.h.type = write
+                self.run_plan("Fill both fields and submit", [
+                    {"do": "type", "n": 8, "text": "one"}, {"do": "type", "n": 2, "text": "two"}, step, {"do": "done"}])
+                self.assertEqual(self.h.actions, ["type", "type"])
+                self.assertTrue(self.b.told)
+
+    def test_failed_or_unknown_dispatch_cannot_be_repeated_or_followed_by_send(self):
+        for read_failure in (False, True):
+            with self.subTest(read_failure=read_failure):
+                self.setUp()
+
+                def write(*_):
+                    self.h.actions.append("type")
+                    if read_failure:
+                        self.h.read = mock.Mock(side_effect=[Trouble("Read timed out."), hands.Look(WIN, nodes=self.h.form())])
+                    else:
+                        raise Trouble("Typing timed out.")
+
+                self.h.type = write
+                self.run_plan("Type apricot and send", [{"do": "type", "n": 2, "text": "apricot"}],
+                              [{"do": "click", "n": 3}, {"do": "done"}])
+                self.assertEqual(self.h.actions, ["type"])
+                self.assertEqual(len(self.asks), 1)
+                self.assertTrue(self.b.told)
+
+    def test_disabled_save_can_still_fail(self):
+        self.h.click = lambda *_: setattr(self.h, "page", lambda: [
+            *self.h.form()[:3], dict(self.h.form()[3], states=["showing"]),
+            *([node(5, "alert", "Save failed")] if self.h.reads >= 3 else [])])
+        self.run_plan("Save", [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.talk.did[-1]["status"], "failed")
+        self.assertTrue(self.b.told)
+
+    def test_tab_change_while_waiting_for_end_of_speech_stops_the_action(self):
+        def settle(*_args, **_kwargs):
+            self.b.busy = True
+            other = dict(WIN, title="Other tab")
+            self.b.take({"t": "desk", "focus": other, "windows": [other]})
+            self.talk.final = True
+            return True
+
+        self.b.planner.settled = settle
+        self.talk.update("Send this draft", False)
+        self.answers = [[{"do": "click", "n": 3}, {"do": "done"}]]
+        self.b.think(self.talk, str)
+        self.assertEqual(self.h.desk["focus"]["title"], "Other tab")
+        self.assertEqual(self.h.actions, [])
+
+    def test_change_while_yielding_to_the_user_cancels_the_old_input(self):
+        self.b.see()
+        self.b.conf["behavior"]["yield_for"] = 1
+        self.b.touched = time.monotonic()
+
+        def change(_):
+            self.b.invalidate_view()
+            self.b.touched = 0
+
+        with mock.patch.object(brain.time, "sleep", side_effect=change):
+            with self.assertRaises((Trouble, hands.Stopped)):
+                self.b.act("click", lambda: self.h.actions.append("click"), "Save")
+        self.assertEqual(self.h.actions, [])
 
     def test_helper_failure_and_done_do_not_return_finished_to_requester(self):
         self.h.click = mock.Mock(side_effect=Trouble("Control unavailable."))

@@ -26,7 +26,7 @@ import models
 import settings
 import speech
 import undo
-from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, FocusMismatch, Stopped, Unsure, another, kin, label, stays
+from hands import CLICKABLE, EDITABLE, SECRET, Elsewhere, Stopped, Unsure, another, kin, label, stays
 from intent import (
     BROWSER,
     CHAT,
@@ -59,7 +59,7 @@ from intent import (
     selects_nothing,
 )
 from models import Trouble
-from planner import Observation, Planner, Talk, assess, describe, is_window_chrome, keys_from, same as same_node, saving
+from planner import Observation, Planner, Talk, already_set, assess, describe, is_window_chrome, keys_from, same as same_node, saving
 
 try:
     import lexicon
@@ -805,17 +805,20 @@ class Brain:
         """Every action passes here: your hands first, then a yes or a pause before anything risky. at tells where it lands."""
         meta = meta or {}
         hold = max(0.0, self.conf["behavior"]["hold"])
+        revision = self.view_revision
         while time.monotonic() - self.touched < self.conf["behavior"]["yield_for"]:
             self.shell.send(t="state", state="paused")
             self.alive()
             time.sleep(0.05)
         line = "" if kind == "type" else caption(kind, self.hands.title(what) if kind == "open" else what)
         focus, talk, look = self.hands.desk["focus"] or {}, self.mine.talk, self.hands.look_now
-        revision = self.view_revision
+        if self.view_revision != revision:
+            self.say("The window changed while I was waiting. I left it alone.")
+            raise Stopped
         if kind not in ("open", "url", "window") and look.win and self.touched > look.at and focus.get("id") != look.win["id"]:
             raise Trouble("You switched to another window.")
         if kind not in ("open", "url", "window"):
-            stays(self.hands.front, self.hands.desk)
+            stays(self.hands.front or look.win, self.hands.desk)
         app = focus.get("app") or "this app"
         if kind == "key" and selects_nothing(what.split("+"), app, talk.text):
             self.say(f"{line.removeprefix('Pressing ')} doesn’t select all in {app}.")
@@ -837,10 +840,18 @@ class Brain:
                 at = lambda: self.hands.place(on, look)
         if need and not focus:
             raise Trouble("No window is in front.")
-        if need and kind in ("click", "key") and talk.unchecked_edit:
+        if kind == "click" and already_set(meta.get("node"), talk.text):
+            talk.outcome = Observation(look, "ok", "already in the requested state")
+            self.note(f"{what} is already set that way.")
+            return talk.outcome
+        if talk.unchecked_edit and kind in ("click", "key") and (
+                need or saving(kind, what) or kind == "key" and is_activate_key(what.split("+"))):
             talk.outcome = Observation(look, "unverified", "I couldn’t verify the text, so I stopped before the next action.")
             return talk.outcome
         guarded = (focus.get("id"), kind, norm(what)) if need and talk.text else None
+        if talk.text and (kind == "click" and intent.RISKY.search(what)
+                          or kind == "key" and not TERMINAL.search(app) and intent.sends(what.split("+"), app)):
+            guarded = (focus.get("id"), "submit")  # a button can be renamed or reached by Enter
         if guarded and guarded in talk.dispatched:
             talk.outcome = Observation(look, "unverified", "I already tried that action once. I didn’t repeat it.")
             return talk.outcome
@@ -855,11 +866,11 @@ class Brain:
             self.confirm(*question(kind, what, app, target), spot, target)
         elif need and hold:
             self.pause(hold, self.hold_line(line or "Typing"), spot=spot)
-        if need and (self.view_revision != revision or (self.hands.desk["focus"] or {}).get("id") != focus.get("id")):
+        if self.view_revision != revision or (need and (self.hands.desk["focus"] or {}).get("id") != focus.get("id")):
             self.say("The window changed, so I left it.")
             raise Stopped
         if kind not in ("open", "url", "window"):
-            stays(self.hands.front, self.hands.desk)  # a look at the keys or a question took time
+            stays(self.hands.front or look.win, self.hands.desk)  # a look at the keys or a question took time
         self.alive()
         self.shell.send(t="state", state="acting")
         from_undo = bool(meta and meta.get("from_undo"))
@@ -888,7 +899,12 @@ class Brain:
         except Trouble as err:
             self.fresh.clear()
             talk.outcome = Observation(self.hands.look_now, "failed", str(err))
-            if isinstance(err, FocusMismatch):
+            if not from_undo and kind in ("click", "key", "scroll", "drag", "menu", "type"):
+                # A timeout can mean the input already landed. Only a known
+                # prefix allows the planner to continue with the rest.
+                if kind == "type" and self.hands.there:
+                    talk.unchecked_edit = True
+                    raise
                 self.typed = False
                 log("observed", kind=kind, status="failed")
                 return talk.outcome
@@ -909,12 +925,17 @@ class Brain:
             self.clear(only_placed=True)
         result = None
         if not from_undo and kind in ("click", "menu", "key", "type", "scroll", "drag"):
-            result = self.observe(look, kind, what, meta, talk, bool(need))
+            try:
+                result = self.observe(look, kind, what, meta, talk, bool(need))
+            except Trouble as err:
+                self.fresh.clear()
+                result = Observation(self.hands.look_now, "unverified", f"I couldn’t check the result. {err}")
             talk.outcome = result
             if kind == "type":
                 # A literal dictation and keystroke at the caret may have no field to
                 # inspect. A selected field or a model-directed edit needs evidence.
-                talk.unchecked_edit = result.status != "ok" and (meta.get("node") is not None or meta.get("planned", False))
+                if result.status != "ok" and (meta.get("node") is not None or meta.get("planned")):
+                    talk.unchecked_edit = True
             log("observed", kind=kind, status=result.status)
             if result.problem:
                 self.typed = False
@@ -929,6 +950,8 @@ class Brain:
             if need in ("ask", "wait"):
                 irrev_what = "typing into the terminal" if kind == "type" else (line or what)
                 self.undo.record_irreversible(irrev_what, reason="It cannot be undone.", window=focus)
+            elif kind == "type" and talk.unchecked_edit:
+                self.undo.record_irreversible("Unverified edit", reason="I couldn’t check the field.", window=focus)
             elif kind == "type":
                 self.undo.record_type(
                     window=focus,
@@ -1440,8 +1463,12 @@ class Brain:
                     result = talk.outcome
                     if result and result.problem:
                         end = result.detail
+                    elif talk.unchecked_edit:
+                        end = "Text sent. I couldn’t verify the field."
                     elif result and result.status == "submitted":
                         end = "Input sent. I couldn’t verify the result."
+                    elif result and result.status == "changed":
+                        end = "The window changed. I couldn’t verify the result."
                     else:
                         end = "Finished."
             except Stopped as err:
@@ -1803,10 +1830,15 @@ class Brain:
             text, who, over = "", self.whose, None
         text = raw = gate.named(text)
         if self.carry and text and not typed and not self.asked and (
-            self.whose is not None and who != self.whose or final and not self.talk.planned and not self.intent.done and ((self.stray or not WRITE.search(self.carry)) and gate.NAME.match(text) or self.short and self.whole(text))
+            self.whose is not None and who != self.whose
+            or final and not self.talk.planned and (
+                not self.intent.done and ((self.stray or not WRITE.search(self.carry)) and gate.NAME.match(text) or self.short and self.whole(text))
+                or self.intent.done and self.intent.done[-1].kind in ("click", "key") and not self.intent.left(self.carry) and WRITE.match(text)
+            )
         ):
             # Somebody else speaks, or a new order follows: the words before were all of it.
             self.hear("", True, self.whose, settled=True)
+            self.talk.first = self.spoke
         self.talk.sure, self.talk.direct = max(self.talk.sure, sure), self.talk.direct or direct
         working = self.busy and not self.glancing or not self.jobs.empty()
         is_idle_undo = (

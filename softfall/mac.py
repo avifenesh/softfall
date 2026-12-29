@@ -556,9 +556,7 @@ class Hands(hands.Hands):
 
     def use(self, node, look, action):
         got = self._input("perform_action", action=action, element_index=node["index"], snapshot_id=look.snapshot)
-        if not got.get("ok") and got.get("retry_safe") is not True:
-            raise Trouble("I couldn’t verify the control. I left it alone.")
-        return got["ok"]
+        return hands.accepted(got)
 
     def press(self, node, look):
         return self.use(node, look, "press")
