@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import os
 import struct
 import sys
 import tempfile
@@ -1230,6 +1231,19 @@ class PluggableBackendAndCoreMLTests(unittest.TestCase):
 
 
 class DualModeEoTTests(unittest.TestCase):
+    def test_reply_pipe_preserves_the_last_prompt_state_and_fails_closed(self):
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as reader:
+            confirming = ears.reply_mode(reader.fileno())
+            with os.fdopen(write, "wb", buffering=0) as writer:
+                self.assertFalse(confirming())
+                writer.write(b"1")
+                self.assertTrue(confirming())
+                self.assertTrue(confirming())
+                writer.write(b"010")
+                self.assertFalse(confirming())
+            self.assertTrue(confirming())
+
     def test_a_clear_command_can_end_at_the_pause_while_vad_is_still_holding_it(self):
         class DelayedVad(FakeVad):
             def flush(self):
@@ -1281,6 +1295,10 @@ class DualModeEoTTests(unittest.TestCase):
                     events.clear()
                     vad = DelayedVad([(True, 0)] * len(frames))
                     ears.listen(frames, vad, asr, people, turn, 1.0, emit=lambda k, **r: events.append((k, r)))
+                    self.assertFalse([r for k, r in events if k == "final"])
+                    vad = DelayedVad([(True, 0)] * len(frames))
+                    ears.listen(frames, vad, asr, people, turn, 0.55, emit=lambda k, **r: events.append((k, r)),
+                                confirming=lambda: True)
                     self.assertFalse([r for k, r in events if k == "final"])
 
     @mock.patch.object(ears, "time", types.SimpleNamespace(monotonic=lambda: 0.0))

@@ -29,6 +29,15 @@ def stream(text, w=world):
 
 
 class Streaming(unittest.TestCase):
+    def test_matching_partial_selections_cannot_click_before_the_final_audio_check(self):
+        it = Intent()
+        world = World(controls=["Oil"])
+        for rests in (False, False, True):
+            self.assertEqual(it.feed("Select oil.", False, world, rests), ([], ""))
+        self.assertFalse(it.done)
+        self.assertEqual(it.feed("Select all.", True, world), ([], "Select all."))
+        self.assertEqual(Intent().feed("Select oil.", True, world)[0][0].kind, "click")
+
     def test_a_named_close_after_switching_apps_needs_the_new_foreground(self):
         for mac, modifier, key in ((True, "command", "Super_L"), (False, "alt", "Alt_L")):
             with self.subTest(mac=mac), mock.patch.object(intent, "MAC", mac):

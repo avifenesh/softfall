@@ -1212,7 +1212,7 @@ class Feedback(unittest.TestCase):
         self.b.conf["behavior"]["start_early"] = True
         self.b.conf["voice"] = {**self.b.conf["voice"], "attention": "all"}
         self.b.deaf = False
-        for part in ("Replace the", "Or place the tablet.", "Or place the text with the text.",
+        for part in ("Or place that you can do it.", "Replace the", "Or place the tablet.", "Or place the text with the text.",
                      "Replace the text with planned", "Replace the text with plum and save."):
             self.b.take({"t": "partial", "text": part, "who": None})
             self.assertFalse(self.b.talk.planned, part)
@@ -1246,6 +1246,22 @@ class Feedback(unittest.TestCase):
         for words, score in ((text, 0.6), (text[:-1] + " tomorrow.", 0.98),
                              ("Replace the text with plum and", 0.98), ("Type the notes for tomorrow", 0.99)):
             self.assertTrue(self.b.unfinished(words, False, score, None, pause_ms=512, command_end=True))
+
+    def test_a_finished_but_uncertain_edit_cannot_grow_while_its_planner_is_busy(self):
+        self.b.conf["voice"] = {**self.b.conf["voice"], "attention": "all", "write_pause": 1.5}
+        self.b.settle = mock.Mock()
+        self.b.see()
+        self.b.take({"t": "speech"})
+        earlier = self.b.talk
+        earlier.planned = True
+        phrase = "Or place the text with Plum and Save It."
+        self.b.take({"t": "final", "text": phrase, "over": 0.98, "pause_ms": 512, "segmented": True})
+        self.b.take({"t": "speech"})
+        self.b.take({"t": "final", "text": "Select all.", "over": 0.98, "pause_ms": 512, "segmented": True})
+        self.assertTrue(earlier.final)
+        self.assertEqual(earlier.text, phrase)
+        self.assertFalse(self.b.carry)
+        self.assertEqual(self.b.jobs.get_nowait()[2].text, "Select all.")
 
     def test_click_send_on_a_changed_screen_cannot_send_again(self):
         def send(n, *_):
@@ -1406,6 +1422,70 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.h.target, 3)
         self.assertEqual(self.h.actions[-1], ("City", "London", True))
         self.assertEqual((self.asks, self.h.pictures), ([], 0))
+
+    def test_ambiguous_dictation_waits_for_a_named_field_then_can_repeat_the_verified_edit(self):
+        fields = [["City", None], ["Country", None]]
+        self.browser_form(fields)
+        self.instruction("Type hello there")
+        self.assertTrue(any("City or Country" in e.get("text", "") for e in self.events))
+        self.assertFalse(self.h.actions)
+        self.instruction("City.")
+        self.assertEqual(self.h.actions, [("City", "hello there", False)])
+        self.instruction("Now put the same text in the Country field.")
+        self.assertEqual(self.h.actions[-1], ("Country", "hello there", False))
+        self.assertEqual(self.talk.outcome.status, "ok")
+        self.assertFalse(self.asks)
+
+    def test_a_misheard_field_answer_cannot_become_new_text(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.instruction("Type hello there")
+        self.instruction("City A.")
+        self.assertFalse(self.asks)
+        self.assertFalse(self.h.actions)
+        self.instruction("The City field.")
+        self.assertEqual(self.h.actions, [("City", "hello there", False)])
+
+    def test_field_answer_cannot_retarget_a_previous_utterance(self):
+        for change in ("address", "target", "value", "speaker", "expired", "escape", "user", "another order"):
+            with self.subTest(change=change):
+                self.setUp()
+                fields = [["City", None], ["Country", None]]
+                self.browser_form(fields)
+                self.instruction("Type hello there")
+                self.assertTrue(any("City or Country" in e.get("text", "") for e in self.events))
+                if change == "address":
+                    self.h.address = "example.test/other"
+                elif change == "target":
+                    fields.reverse()
+                elif change == "value":
+                    fields[0][1] = "Madrid"
+                elif change == "speaker":
+                    self.b.field_turn.who = "Someone"
+                elif change == "expired":
+                    self.b.field_turn.at -= 60
+                elif change in ("escape", "user"):
+                    self.b.take({"t": change})
+                    self.b.mine.turn = self.b.turn
+                    self.assertIsNone(self.b.field_turn)
+                else:
+                    self.instruction("What is in the Country field?")
+                if change in ("address", "target", "value", "speaker", "expired"):
+                    with self.assertRaises(Trouble):
+                        self.instruction("City")
+                else:
+                    self.instruction("City")
+                self.assertFalse(self.h.actions)
+
+    def test_repeat_requires_the_original_value_and_a_still_empty_destination(self):
+        for index in (0, 1):
+            self.setUp()
+            fields = [["City", None], ["Country", None]]
+            self.browser_form(fields)
+            self.instruction("Set City to Rome")
+            fields[index][1] = "Changed"
+            with self.assertRaises(Trouble):
+                self.instruction("Put the same text in the Country field.")
+            self.assertEqual(self.h.actions, [("City", "Rome", False)])
 
     def test_spoken_form_waits_for_both_fields_without_an_initial_caret(self):
         self.browser_form([["City", None], ["Country", None]])

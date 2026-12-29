@@ -79,7 +79,9 @@ class Controls(hands.Hands):
             # A crowded window does not fit into the answer. The file has all of it, until the next look.
             with contextlib.suppress(OSError, ValueError):
                 nodes = json.loads(Path(rest["path"]).read_text())
-        return Look(win, wid, state.get("snapshot_id"), nodes, state.get("typing"))
+        look = Look(win, wid, state.get("snapshot_id"), nodes, state.get("typing"))
+        look.scope_browser(self.look_now, nodes)
+        return look
 
     def read(self, win, words=False):
         try:

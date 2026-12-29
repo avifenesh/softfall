@@ -53,6 +53,43 @@ class Target(unittest.TestCase):
         with self.assertRaises(Unsure):
             window(self.two).field("hi")
 
+    def test_identical_browser_titles_keep_the_original_frame_and_field_numbers(self):
+        def page(offset, tag, title):
+            return [
+                dict(index=offset, role="frame", name=title, object_ref=tag),
+                dict(index=offset + 1, parent_index=offset, role="entry", name="Address", object_ref=tag + "/url"),
+                dict(index=offset + 2, parent_index=offset, role="document web", name="Page", object_ref=tag + "/doc"),
+                dict(index=offset + 3, parent_index=offset + 2, role="entry", name="City", object_ref=tag + "/city",
+                     states=["showing", "focused", "editable"])]
+
+        win = {"app": "Google Chrome", "id": 5, "title": "Travel"}
+        old = Look(win, 5, 1, page(1, "right", "Travel"), dict(address_bar=2, page_fields=[4]))
+        same = {**win, "title": "Done"}
+        for change in ("same", "window", "frame", "address", "parent", "focus", "secret"):
+            with self.subTest(change=change):
+                tree = page(1, "wrong", "Done") + page(6, "right", "Done")
+                current = Look(same, 5, 2, tree, dict(page_fields=[4, 9]))
+                if change == "window":
+                    current.win = {**same, "id": 6}
+                if change == "frame":
+                    tree[4]["object_ref"] = "new"
+                if change == "address":
+                    tree[5]["object_ref"] = "different"
+                if change == "parent":
+                    tree[7]["parent_index"] = 3
+                if change == "focus":
+                    tree[7]["states"] = ["editable"]
+                if change == "secret":
+                    current.typing["secret"] = True
+                if change == "same":
+                    current.scope_browser(old)
+                    self.assertEqual([n["index"] for n in current.nodes], [6, 7, 8, 9])
+                    self.assertEqual(current.typing, dict(address_bar=7, page_fields=[9], target=9, focused=9))
+                    self.assertEqual(current.field("hello")["object_ref"], "right/city")
+                else:
+                    with self.assertRaises(Trouble):
+                        current.scope_browser(old)
+
     def test_one_field_in_sight_is_the_one(self):
         def field(typing, *unseen):
             nodes = [{"index": i, "role": "text box", "name": f"Field {i}", "states": ["editable"] + ["showing"] * (i not in unseen)} for i in range(3)]

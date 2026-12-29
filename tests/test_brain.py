@@ -154,6 +154,21 @@ class Words(unittest.TestCase):
         self.until(lambda: not self.b.busy)
         self.assertFalse(self.b.hands.did)
 
+    def test_shortened_audio_cannot_confirm_before_a_late_correction(self):
+        pipe = mock.Mock()
+        self.b.ear = SimpleNamespace(stdin=pipe)
+        self.addCleanup(setattr, self.b, "ear", None)
+        self.say("Close the window.")
+        self.until(lambda: self.b.asked)
+        pipe.write.assert_called_once_with("1")
+        self.b.events.put({"t": "speech"})
+        self.b.events.put({"t": "final", "text": "Close this window.", "who": None, "segmented": True})
+        self.say("No.")
+        self.until(lambda: not self.b.busy and not self.b.asked)
+        self.assertEqual(pipe.write.call_args_list, [mock.call("1"), mock.call("0")])
+        self.assertFalse(self.b.hands.did)
+        self.b.ear = None
+
     def test_repeat_the_close_target_confirms_once_without_reasking_or_planning(self):
         for reply in ("Close the window.", "Yes, close this window please.", "Close this one."):
             self.b.hands.did.clear()

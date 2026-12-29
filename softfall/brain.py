@@ -17,6 +17,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 import decide
@@ -293,6 +294,25 @@ class Watch:
         return seen not in self.no and quiet > 5 and (quiet > self.gap or now - self.since > self.gap / 2)
 
 
+@dataclass
+class FieldTurn:
+    """One reply about a form. Keep only the user's literal and control identities."""
+    at: float
+    who: str | None
+    page: tuple
+    labels: tuple
+    text: str
+    source: str
+
+    def answer(self, text):
+        key = norm(text)
+        return key if key in self.labels else key.removeprefix("the ").removesuffix(" field")
+
+    def mentions(self, text):
+        key = self.answer(text)
+        return not self.source and any(key == label or key.startswith(label + " ") for label in self.labels)
+
+
 class Brain:
     def __init__(self, shell):
         self.shell = shell
@@ -309,6 +329,7 @@ class Brain:
         self.replying, self.last_sound = False, 0.0
         self.asked, self.answer, self.wanted, self.spoke = 0.0, None, "", 0.0  # a question on screen, what came back, the words it asked for, when speech last began
         self.close_target = ""
+        self.field_turn = None
         self.busy, self.told = False, False  # doing something, and whether it said something in words meanwhile
         self.fresh = threading.Event()
         self.view_revision = 0
@@ -483,6 +504,7 @@ class Brain:
 
     def drop(self):
         """Forget a sentence whose end will not be heard, and stop who waits for it."""
+        self.field_turn = None
         self._cancel_settling()
         self.turn += 1
         self.rest += 1
@@ -1172,15 +1194,25 @@ class Brain:
             if self.late:
                 self.say(self.late)
 
+    def full_reply(self, active):
+        """Keep the whole audio tail while we are waiting for permission."""
+        ear = self.ear
+        if ear and ear.stdin:
+            with contextlib.suppress(OSError, ValueError):
+                ear.stdin.write("1" if active else "0")
+                ear.stdin.flush()
+
     def confirm(self, line, answer, spot=None, target=""):
         """Go on only after a yes. Silence means no."""
         self.close_target = target
+        self.full_reply(True)
         self.answer, self.wanted, self.asked = None, answer, time.monotonic()
         try:
             self.pause(max(2.0, self.conf["behavior"]["ask_for"]), f"{line} Say {'your safe word' if norm(self.conf['behavior']['safe_word']) else f'“{answer}”'}", lambda: self.answer is not None, spot)
         finally:
             self.asked = 0.0
             self.close_target = ""
+            self.full_reply(False)
         if self.answer:
             return
         self.acted = self.took = -math.inf
@@ -1397,7 +1429,8 @@ class Brain:
             try:
                 destination = look.field(text)
             except Unsure:
-                # Several fields on the page: the planner sees them and picks.
+                if self.offer_fields(self.mine.talk, look, text):
+                    return
                 talk = Talk()
                 talk.update(f"Type {json.dumps(text, ensure_ascii=False)}", True)
                 self.think(talk, str)
@@ -1487,6 +1520,7 @@ class Brain:
         return World(self.hands.apps, look.names(), editable, (look.win or {}).get("app") or "", has_editor, page_labels(look))
 
     def think(self, talk, left):
+        self.field_turn = None
         self.shell.send(t="state", state="thinking")
         self.lit(self.hands.desk["focus"])
         log("plan", text=left(talk.text), final=talk.final)
@@ -1508,6 +1542,77 @@ class Brain:
             if field_text(look, empty) == "" and type(count := measure(node)) is int and count == 0:
                 return ""
         return field_text(look, node)
+
+    def field_context(self, talk, look, text, source=""):
+        """Bind a short follow-up to one visible form, without storing its contents."""
+        if (not talk.own or not talk.final or talk.who == "" or talk.doubt and not talk.direct
+                or not text or not look.win or not BROWSER.search(look.win.get("app") or "")):
+            return None
+        labels = page_labels(look)
+        if len(labels) < 2 or len(labels) != len(look.typing.get("page_fields") or ()):
+            return None
+        fields = [page_field(look, key) for key in labels]
+        if not all(fields) or len({n["object_ref"] for n in fields}) != len(fields):
+            return None
+        bar = next((n for n in look.nodes if n.get("index") == look.typing.get("address_bar")), None)
+        address = field_text(look, bar)
+        if not address or not bar.get("object_ref") or ("focused" in bar.get("states", ()) and not selected_file(look, bar, address)):
+            return None
+        page = (look.win.get("id"), look.win.get("app"), look.win.get("title"), bar["object_ref"], address,
+                tuple((key, n["object_ref"]) for key, n in zip(labels, fields)))
+        return FieldTurn(time.monotonic(), talk.who, page, labels, text, source)
+
+    def offer_fields(self, talk, look, text):
+        if (talk.did or talk.outcome or talk.pending_edits or talk.unchecked_edit
+                or len(intent.split(talk.text)) != 1 or not (choice := self.field_context(talk, look, text))):
+            return False
+        fields = [page_field(look, key) for key in choice.labels]
+        names = [n["name"] for n in fields]
+        if (any(not re.fullmatch(r"[\w -]+", name) or bare(name) in STOP or intent.DOES.match(bare(name)) for name in names)
+                or any(self.field_value(look, n) != "" for n in fields)):
+            return False
+        question = "Which field, " + ", ".join(names[:-1]) + " or " + names[-1] + "?"
+        if len(question) > 220:
+            return False
+        self.field_turn = choice
+        self.say(question)
+        self.engage()
+        return True
+
+    def answer_field(self, talk, prior):
+        """A label can answer a pending question. Only a verified edit can be repeated."""
+        if prior.source:
+            match = re.fullmatch(r"(?:now )?put (?:the )?same text (?:in|into) (?:the )?(.+?) field", norm(talk.text))
+            if not match:
+                return False
+            key = match[1]
+            limit = self.conf["voice"]["follow"]
+        else:
+            key = prior.answer(talk.text)
+            limit = self.conf["behavior"]["ask_for"]
+        if key not in prior.labels:
+            if (not prior.source and time.monotonic() - prior.at <= limit and talk.who == prior.who
+                    and not intent.DOES.match(bare(talk.text)) and not refuses(talk.text, True)
+                    and (prior.mentions(talk.text) or len(key.split()) == 1)):
+                self.field_turn = prior
+                self.say("I didn’t catch the field name. Please repeat just the name.")
+                return True
+            return False
+        if (not talk.own or not talk.final or talk.did or talk.outcome or talk.who != prior.who
+                or not talk.typed and talk.first < prior.at or time.monotonic() - prior.at > limit
+                or self.touched > prior.at):
+            raise Trouble("I need a new request for that field.")
+        if not talk.first or self.hands.look_now.at < talk.first:
+            self.fresh.clear()
+        look = self.see(talk)
+        current = self.field_context(talk, look, prior.text)
+        if not current or current.page != prior.page:
+            raise Trouble("The page changed. I left the fields alone.")
+        target = page_field(look, key)
+        if (self.field_value(look, target) != "" or prior.source
+                and self.field_value(look, page_field(look, prior.source)) != prior.text):
+            raise Trouble("The field contents changed. I left them alone.")
+        return self.form(talk, look, "type", [(target, prior.text)])
 
     def edit_field(self, look, node, value, replace):
         result = self.act("type", lambda: self.hands.type(value, look, node, replace), value,
@@ -1556,6 +1661,8 @@ class Brain:
         final = self.see(talk)
         for node, value in fields:
             checked(final, node, value)
+        if len(fields) == 1 and originals[0] != fields[0][1]:
+            self.field_turn = self.field_context(talk, final, fields[0][1], norm(fields[0][0]["name"]))
         return True
 
     def local(self, talk, text):
@@ -1622,6 +1729,9 @@ class Brain:
         """The utterance is over: do what is left of it, then give the planner the rest."""
         self.typed = False
         text = talk.text
+        prior, self.field_turn = self.field_turn, None
+        if prior and self.answer_field(talk, prior):
+            return
         if undo.is_undo_intent(text):
             if not getattr(talk, "own", True):
                 self.say("Only you can undo recent actions.")
@@ -1754,6 +1864,7 @@ class Brain:
         self.shell.send(t="say", text=text, ms=max(2200, 60 * len(text)))
 
     def stop(self):
+        self.field_turn = None
         if (not self.busy or self.glancing) and self.jobs.empty():
             # Nothing is under way, so it is about what stays: the waiting and the drawings.
             with self._watch_lock():
@@ -2030,6 +2141,10 @@ class Brain:
         """
         if settled or not text or who == "":
             return False
+        if (self.field_turn and self.field_turn.who == who and self.field_turn.mentions(text)
+                and time.monotonic() - self.field_turn.at <= self.conf["behavior"]["ask_for"]
+                and over is not None and over >= 0.85):
+            return False  # a field choice gets an answer or a clarification, never a dictation timer
         hangs = bool(HANGING.search(text)) or dangles(text) or over is not None and over < 0.5
         writes = len(text.split()) >= 5 and WRITE.search(text) and not SEND.search(text)
         short, mine = not hangs and not writes, max(self.talk.sure, gate.for_me(text, self.conf["voice"]["attention"], self.engaged()))
@@ -2241,11 +2356,12 @@ class Brain:
             and (talk.direct or gate.certain(text, self.conf["voice"]["attention"]))
             and _speculative_safe_prefix(text, self.world())
         )
-        # When the recognizer is rewriting earlier words, another partial
-        # can change the entire request. Let the new prefix settle first.
+        # A continuation or a rewritten prefix can change the whole request.
+        # An explicit wake name still lets a clear first partial start work.
         if (not acts and not dictation_gsr and sure == 2 and not talk.broke and can_early
                 and self.conf["behavior"]["start_early"] and self.fresh.is_set()
-                and (not prior or ended or norm(text).startswith(norm(prior))) and now.beyond(text, self.world())):
+                and (ended or not prior and gate.NAME.search(text) or prior and norm(text).startswith(norm(prior)))
+                and now.beyond(text, self.world())):
             talk.planned = True
             talk.speculative = bool(self.reader)
             talk.doubt = not talk.direct and not gate.certain(text, self.conf["voice"]["attention"])
@@ -2299,6 +2415,11 @@ class Brain:
         kind, sound = e["t"], e.pop("sound", None)
         if kind not in ("level", "desk", "broke", "read"):
             log("event", event=e)
+        if kind == "final" and self.asked and e.get("segmented") and self.agreed(e["text"]):
+            # An endpoint already in flight when the prompt appeared, or a
+            # restarted listener, cannot give permission from shortened audio.
+            self.heard = ""
+            return
         if self.unread and kind in ("speech", "partial", "final", "again", "settle"):
             self.meanwhile(e, sound)
         elif kind == "read":
@@ -2357,6 +2478,11 @@ class Brain:
         elif kind == "hint":
             self.show_hint() if self.tour else None
         elif kind == "speech":
+            if self.carry and self.short and self.talk.segmented and not self.asked:
+                # The final decode can differ from the last preview. The next
+                # utterance must not be appended to a live planning request.
+                self.hear("", True, self.whose, settled=True)
+            self.talk.segmented = False
             self.talk.paused = False
             self.talk.early_check = None
             self.talk.last_partial = None
@@ -2404,6 +2530,7 @@ class Brain:
                 self.talk.text = ""
             if e["text"] and e.get("who") != "":
                 self.who = e.get("who")
+            self.talk.segmented = bool(e.get("segmented") and (e.get("over") or 0) >= 0.85)
             self.hear(e["text"], True, e.get("who"), over=e.get("over"), pause_ms=e.get("pause_ms"),
                       fast_final=bool((e.get("prosody") or {}).get("fast_final")), command_end=e.get("command_end", False))
         elif kind == "text":
@@ -2420,12 +2547,13 @@ class Brain:
             self.typed = False
             self.request(e["id"], e["text"])
         elif kind == "user":
+            self.field_turn = None
             self.invalidate_view()
             # A click which opened the orb is not a takeover.
             if self.holding or time.monotonic() - self.opened > 1.5:
                 self.touched = time.monotonic()
                 self.typed = False
-        elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread):
+        elif kind == "stop" or kind == "escape" and (self.busy or self.holding or self.carry or self.talk.text or self.unread or self.field_turn):
             self.stop()
         elif kind == "error":
             self.hears = False

@@ -194,6 +194,43 @@ class Look:
             raise Trouble(f"I can’t see one “{name}” here.")
         return hits[0]
 
+    def scope_browser(self, previous, tree=None):
+        """AT-SPI can return every browser window when two frame titles tie."""
+        if not self.win or not BROWSER.search(self.win.get("app") or ""):
+            return
+        frames = [n for n in self.nodes if n.get("role") == "frame" and n.get("name")]
+        if len(frames) < 2 or len({n["name"] for n in frames}) == len(frames):
+            return
+        problem = "I couldn’t distinguish the browser windows. I stopped there."
+        if (not previous or not previous.win or self.win.get("id") is None or self.typing.get("secret")
+                or any(previous.win.get(k) != self.win.get(k) for k in ("id", "app"))):
+            raise Trouble(problem)
+        old = [n for n in previous.nodes if n.get("role") == "frame" and n.get("name") and n.get("object_ref")]
+        bar = next((n for n in previous.nodes if n.get("index") == previous.typing.get("address_bar")), None)
+        if len(old) != 1 or not bar or not bar.get("object_ref"):
+            raise Trouble(problem)
+        matches = [n for n in frames if n.get("object_ref") == old[0]["object_ref"]]
+        if len(matches) != 1:
+            raise Trouble(problem)
+
+        # Parents precede their children. Keep this snapshot's original numbers
+        # so the helper can still validate each input against the same tree.
+        keep = {matches[0]["index"]}
+        for n in tree or self.nodes:
+            if n.get("parent_index") in keep:
+                keep.add(n["index"])
+        nodes = [n for n in self.nodes if n.get("index") in keep]
+        address = rematch(bar, self)
+        fields = [i for i in self.typing.get("page_fields") or () if i in keep]
+        focused = [n for n in nodes if n.get("index") in fields and "focused" in (n.get("states") or ())]
+        if (not address or address["index"] not in keep or len(focused) != 1
+                or not focused[0].get("object_ref") or not (original := rematch(focused[0], previous))
+                or original["index"] not in (previous.typing.get("page_fields") or ())):
+            raise Trouble(problem)
+        self.nodes = nodes
+        self.typing = dict(address_bar=address["index"], page_fields=fields,
+                           focused=focused[0]["index"], target=focused[0]["index"])
+
     def field(self, text=""):
         """Where typing goes when nobody said where. None leaves it to the caret."""
         if self.stale:  # a click may have moved the caret since

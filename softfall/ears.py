@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -675,7 +676,26 @@ def _command_pause(text):
                 and re.fullmatch(r"(?:type|.+ (?:text|field|entry|box|input) (?:with|to)) .+", intent.bare(clauses[0])))
 
 
-def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=emit, grace=None):
+def reply_mode(fd):
+    """Read the latest prompt state from the brain's pipe only at a possible early endpoint."""
+    active = False
+
+    def confirming():
+        nonlocal active
+        try:
+            while select.select([fd], [], [], 0)[0]:
+                data = os.read(fd, 4096)
+                if not data:
+                    return True
+                active = data[-1:] != b"0"
+        except (ValueError, OSError):
+            return True
+        return active
+
+    return confirming
+
+
+def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=emit, grace=None, confirming=None):
     grace_window = (float(follow) if follow and follow > 0 else 15.0) if grace is None else float(grace)
     last_who, last_who_at = "", 0.0
     decoder = StreamingDecoder(asr)
@@ -794,7 +814,8 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
                         if (agreed and endpoint and decoded and name not in ("", "?")
                                 and pause_ms + (EOT_POLL_MS / 2 if pause <= settings.DEFAULTS["voice"]["pause"] else 0) >= pause * 1000
                                 and quiet_samples >= settings.SPEECH_PRE_ROLL * RATE
-                                and hasattr(vad, "flush") and hasattr(vad, "reset") and _command_pause(text)):
+                                and hasattr(vad, "flush") and hasattr(vad, "reset") and _command_pause(text)
+                                and not (confirming and confirming())):
                             vad.flush()
                             flushed = True
                         last_eot_ms = pause_ms
@@ -848,8 +869,9 @@ def listen(sound, vad, asr, people, turn, pause, keep=False, follow=60.0, emit=e
             else:
                 over, prosody_meta = None, None
             more = {"sound": reader.sound(np.concatenate(speech))} if keep and speech and text and who != "" else {}  # a stranger's stays here
-            if flushed and text == endpoint and (over or 0) >= 0.85:
-                more["command_end"] = True
+            if flushed:
+                more["segmented"] = True
+                more["command_end"] = text == endpoint and (over or 0) >= 0.85
             final_text = text
             talking, speech, heard, text = False, [], 0, ""
             silence_samples, last_eot_ms, peak_rms = 0, 0, 0.0
@@ -876,7 +898,8 @@ def main(model, microphone, pause, threads, match, speaker, people, keep=False, 
     vad = sherpa.VoiceActivityDetector(vad, buffer_size_in_seconds=40)
     asr = load_asr(model, threads, backend=chosen, microphone=microphone, language=language)
     try:
-        listen(sound, vad, asr, People(speaker, people, match), Turn(), pause, keep=keep, follow=follow)
+        listen(sound, vad, asr, People(speaker, people, match), Turn(), pause, keep=keep, follow=follow,
+               confirming=reply_mode(sys.stdin.fileno()) if __name__ == "__main__" else None)
     finally:
         asr.close()
 

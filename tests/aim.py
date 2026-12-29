@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from drive import app, events, js, root, say, shot, start
+from drive import app, events, js, root, say, shot, start, wait
 
 
 def title():
@@ -23,7 +23,7 @@ def until(want, seconds):
 
 chrome = ("google-chrome-stable", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--ozone-platform=wayland", "--force-renderer-accessibility", "--window-size=1100,700")
 bad = 0
-for i, (page, samples) in enumerate((("#one", (("aim-type", r"^Got: hello there \| "),)), ("", (("aim-type", r"^Got: (?:hello there \|| \| hello there)"), ("aim-same", r"^Got: hello there \| hello there"))))):
+for i, (page, samples) in enumerate((("#one", (("aim-type", r"^Got: hello there \| "),)), ("", (("aim-type", r"^Got: hello there \| "), ("aim-same", r"^Got: hello there \| hello there"))))):
     app(*chrome, f"file://{root}/tests/aim.html{page}")
     until("^Aim", 15)
     if not i:
@@ -34,7 +34,24 @@ for i, (page, samples) in enumerate((("#one", (("aim-type", r"^Got: hello there 
     for sample, want in samples:
         began, end = say(sample)
         time.sleep(max(0, end - time.monotonic()))
-        ok = until(want, 25)
+        if not page and sample == "aim-type":
+            prompt = wait(lambda e: e["t"] == "say" and "City or Country" in e["text"], 10, since=began)
+            if not prompt or not title().startswith("Aim") or any(e["t"] == "start" and e["at"] >= began for e in events()):
+                print("FAIL expected a question before typing", title(), flush=True)
+                bad += 1
+                break
+            _, end = say("aim-city")
+            time.sleep(max(0, end - time.monotonic()))
+            response = wait(lambda e: e["t"] == "start" or e["t"] == "say" and "repeat just the name" in e["text"],
+                            8, since=prompt["at"])
+            if response and response["t"] == "say":
+                if not title().startswith("Aim"):
+                    print("FAIL typed before understanding the answer", title(), flush=True)
+                    bad += 1
+                    break
+                _, end = say("aim-city-field")
+                time.sleep(max(0, end - time.monotonic()))
+        ok = until(want, 25) and wait(lambda e: e["t"] == "observed" and e["kind"] == "type" and e["status"] == "ok", 5, since=began)
         bad += not ok
         print("ok  " if ok else "FAIL", sample, page or "two fields", "|", title(), f"| {time.monotonic() - end:.1f} s after the last word", flush=True)
         if not ok:

@@ -986,6 +986,10 @@ class Intent:
             if self.stuck:
                 break
             act = self.match(clause, closed, world)
+            # A short selection can still be corrected by the full audio.
+            # Even two matching partials must not click a sound-alike label.
+            if not final and act and act.kind == "click" and bare(clause).startswith("select "):
+                break
             if act and act.kind == "type" and i + 1 < len(clauses):
                 self.held = True
                 if not final and complete(clauses) < i + 2 and not (rests and i + 2 == len(clauses) and self.match(clauses[i + 1], True, world)):

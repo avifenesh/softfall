@@ -1409,6 +1409,7 @@ class Talk:
         self.paused = False  # silent for a moment, but not known to be finished
         self.last_partial = None  # original words and speaker before joining phrases or correcting the name
         self.final_due = 0.0  # latest time to wait for an imminent final transcript
+        self.segmented = False  # a distinct command ended, even if its final wording is uncertain
         self.sure = 0  # how surely it is for Softfall, when another model has written the words since
         self.speculative = False  # started early while a secondary speech.Reader is still verifying the utterance
 
