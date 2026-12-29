@@ -1445,6 +1445,38 @@ class Feedback(unittest.TestCase):
         self.instruction("The City field.")
         self.assertEqual(self.h.actions, [("City", "hello there", False)])
 
+    def test_escape_during_a_field_read_cannot_resurrect_a_cancelled_question(self):
+        self.browser_form([["City", None], ["Country", None]])
+        self.b.busy = True
+
+        def interrupted(_):
+            self.b.take({"t": "escape"})
+            return 0
+
+        self.h.character_count = interrupted
+        with self.assertRaises(hands.Stopped):
+            self.instruction("Type hello there")
+        self.assertIsNone(self.b.field_turn)
+        self.assertFalse(any("City or Country" in e.get("text", "") for e in self.events))
+        self.assertFalse(self.h.actions)
+
+    def test_repeat_rereads_after_dictation_even_if_the_page_was_prefetched(self):
+        for index in (0, 1):
+            self.setUp()
+            fields = [["City", None], ["Country", None]]
+            self.browser_form(fields)
+            self.instruction("Set City to Rome")
+            self.talk = self.b.mine.talk = brain.Talk()
+            self.talk.direct = True
+            self.talk.first = time.monotonic()
+            self.b.fresh.clear()
+            self.b.see(self.talk)
+            fields[index][1] = "Changed"
+            self.talk.update("Put the same text in the Country field.", True)
+            with self.assertRaises(Trouble):
+                self.b.finish(self.talk, Intent())
+            self.assertEqual(self.h.actions, [("City", "Rome", False)])
+
     def test_field_answer_cannot_retarget_a_previous_utterance(self):
         for change in ("address", "target", "value", "speaker", "expired", "escape", "user", "another order"):
             with self.subTest(change=change):

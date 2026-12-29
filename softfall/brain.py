@@ -298,6 +298,7 @@ class Watch:
 class FieldTurn:
     """One reply about a form. Keep only the user's literal and control identities."""
     at: float
+    turn: int
     who: str | None
     page: tuple
     labels: tuple
@@ -1560,7 +1561,7 @@ class Brain:
             return None
         page = (look.win.get("id"), look.win.get("app"), look.win.get("title"), bar["object_ref"], address,
                 tuple((key, n["object_ref"]) for key, n in zip(labels, fields)))
-        return FieldTurn(time.monotonic(), talk.who, page, labels, text, source)
+        return FieldTurn(time.monotonic(), self.turn, talk.who, page, labels, text, source)
 
     def offer_fields(self, talk, look, text):
         if (talk.did or talk.outcome or talk.pending_edits or talk.unchecked_edit
@@ -1574,6 +1575,12 @@ class Brain:
         question = "Which field, " + ", ".join(names[:-1]) + " or " + names[-1] + "?"
         if len(question) > 220:
             return False
+        # Character counts may require blocking reads. A cancelled request
+        # must not leave a new question behind once those reads finish.
+        self.alive()
+        if choice.turn != self.turn or look.replaced or self.touched > look.at:
+            raise Stopped
+        choice.at = time.monotonic()
         self.field_turn = choice
         self.say(question)
         self.engage()
@@ -1581,6 +1588,8 @@ class Brain:
 
     def answer_field(self, talk, prior):
         """A label can answer a pending question. Only a verified edit can be repeated."""
+        if prior.turn != self.turn:
+            raise Stopped
         if prior.source:
             match = re.fullmatch(r"(?:now )?put (?:the )?same text (?:in|into) (?:the )?(.+?) field", norm(talk.text))
             if not match:
@@ -1602,8 +1611,8 @@ class Brain:
                 or not talk.typed and talk.first < prior.at or time.monotonic() - prior.at > limit
                 or self.touched > prior.at):
             raise Trouble("I need a new request for that field.")
-        if not talk.first or self.hands.look_now.at < talk.first:
-            self.fresh.clear()
+        # Either the source or the destination can change during speech.
+        self.fresh.clear()
         look = self.see(talk)
         current = self.field_context(talk, look, prior.text)
         if not current or current.page != prior.page:
@@ -1662,6 +1671,7 @@ class Brain:
         for node, value in fields:
             checked(final, node, value)
         if len(fields) == 1 and originals[0] != fields[0][1]:
+            self.alive()
             self.field_turn = self.field_context(talk, final, fields[0][1], norm(fields[0][0]["name"]))
         return True
 
