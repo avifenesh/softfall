@@ -1805,7 +1805,7 @@ class Planner:
         trouble, base, rounds, idle = "", None, 0, 0
         self.tail, self.part = (self.tail, self.part) if did else ("", None)
         again = {}  # how often a step was taken in a structurally identical UI state
-        blocked, expand = None, False
+        blocked, expand, waited = None, False, False
         passed, sent, prior_click_missed, deferred = False, None, False, False
         while rounds < 40:
             final, text = talk.final, left(talk.text)
@@ -1885,7 +1885,8 @@ class Planner:
             shows = now, seen and seen.data, som_used
             # What it has seen already costs time and money again and tells it nothing.
             ask += "Nothing in the window has changed since the last message.\n\n" if shows == sent else now + "\n\n"
-            further = "Continue if it asks for more now. If it is finished, or they want you to stop here or wait for them, done." if did else "Continue, or done."
+            further = "You answered wait, but they have finished speaking and your steps for this request are done as listed. If it is their turn now, done. Only if this same request still needs a step, continue." if waited else "Continue, or done."
+            waited = False
             ask += f"The whole request: {words}. {further}" if final else f"The person {'paused and may go on' if talk.paused else 'is still speaking'}. The request so far: {words}"
             if seen and shows != sent:
                 ask += f"\nThe picture is {seen.w} by {seen.h}."
@@ -1946,11 +1947,17 @@ class Planner:
                     # Its own click changed the title a moment after it was checked.
                     before_change = look
                     brain.fresh.clear()
-                    look = brain.see()
+                    look = brain.see(talk)
+                    if brain.touched > before_change.at or another(before_change.win, hands.desk) or another(look.win, hands.desk):
+                        # The person, or another window, came in during the reading.
+                        talk.outcome = Observation(look, "unverified", "The window changed while I was waiting. I left it alone.")
+                        brain.say(talk.outcome.detail)
+                        return
                     state_hash = ui_state_hash(look)
-                    if ("n" not in step or not look.win or look.win["id"] != before_change.win["id"]
-                            or before_change.typing.get("address_bar") is not None and not same_address(before_change, look)):
-                        more = True
+                    page = before_change.typing.get("address_bar") is not None or BROWSER.search((look.win or {}).get("app") or "")
+                    if (do not in ("click", "point") or "n" not in step or talk.outcome.status != "ok"
+                            or page and not same_address(before_change, look)):
+                        more = True  # only a named control on the same page is sure to be the one it meant
                         break
                 if observed and ("n" in step or "x" in step or "from" in step):
                     # The stream still refers to the view sent with the prompt. Never
@@ -2014,7 +2021,7 @@ class Planner:
                         more = True  # it clicked by eye, so it checks once
                         break
                     if do == "wait":
-                        more = not final
+                        more, waited = not final, bool(final and did)
                         break
                     final = end != "ready"
                 stale = look.replaced or look is getattr(hands, "look_now", None) and not brain.fresh.is_set()

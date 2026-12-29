@@ -2455,6 +2455,40 @@ class Feedback(unittest.TestCase):
             self.switches(late)
             self.assertEqual((self.h.actions, len(self.asks)), (["Alpha", "Beta"][:3 - asked], asked))
 
+    def test_what_comes_in_while_it_reads_again_ends_the_request(self):
+        def touched():
+            self.b.take({"t": "user"})
+
+        for came in (touched, lambda: self.retitled("Chat", id=8, app="Chat")):
+            for step in ({"do": "click", "n": 2}, {"do": "type", "text": "hello"}):
+                self.setUp()
+                self.came, read = None, self.h.read
+
+                def reading(win, words=False, read=read):
+                    came, self.came = self.came, None
+                    if came:
+                        came()
+                    return read(win, words)
+
+                def late(came=came):
+                    self.retitled("On: Alpha")
+                    self.came = came
+
+                self.h.read = reading
+                said = self.switches(late, step)
+                self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 1))
+                self.assertIn("I left it alone", said)
+
+    def test_only_a_named_click_goes_on_without_asking(self):
+        for step in ({"do": "type", "n": 2, "text": "hello"}, {"do": "drag", "n": 2, "from": 1, "to": 2}):
+            self.setUp()
+            self.switches(lambda: self.retitled("On: Alpha"), step)
+            self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+        self.setUp()
+        self.h.desk["focus"] = self.h.front = dict(WIN, app="Firefox")  # a browser that shows no address
+        self.switches(lambda: self.retitled("On: Alpha"))
+        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+
     def test_a_change_that_is_not_its_own_still_ends_the_request(self):
         def touched():
             self.retitled("On: Alpha")
@@ -2465,12 +2499,14 @@ class Feedback(unittest.TestCase):
             self.switches(late)
             self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 1))
 
-    def test_after_a_step_it_is_asked_whether_the_person_wants_it_to_wait(self):
+    def test_after_a_step_and_a_wait_it_is_asked_whose_turn_it_is(self):
         # "wait" can also come in the middle of a plain request, so it does not end one by itself.
-        self.switches(lambda: None, {"do": "wait"}, text="Turn these on one at a time, then wait for me")
-        self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
-        self.assertNotIn("wait for them", self.asks[0])
-        self.assertIn("wait for them, done", self.asks[1])
+        for step, whose in (({"do": "wait"}, True), ({"do": "look"}, False)):
+            self.setUp()
+            self.switches(lambda: None, step, text="Turn these on one at a time, then wait for me")
+            self.assertEqual((self.h.actions, len(self.asks)), (["Alpha"], 2))
+            self.assertNotIn("their turn", self.asks[0])
+            self.assertEqual("If it is their turn now, done." in self.asks[1], whose)
 
     def test_tab_change_while_waiting_for_end_of_speech_stops_the_action(self):
         def settle(*_args, **_kwargs):
