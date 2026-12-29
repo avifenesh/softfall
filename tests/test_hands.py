@@ -420,6 +420,18 @@ class Memory(unittest.TestCase):
                 told = self.say(words, "Clicking Next")
             self.assertIn("mark the blurred ones", told, words)
             self.assertLess(len(told), 4000)
+        for first, goal in (("Sort the photos", "Sort the photos"), ("Open the photos", "Go through every album and mark the blurred ones"),
+                            ("Open the calendar for this week", "Go through my photos"), ("Open the calendar for this week", "Read my mail from Dana")):
+            self.now += 5000
+            self.say(first, "Opening Photos")
+            if goal != first:
+                self.say(goal, "Clicking Album")
+            for _ in range(20):
+                self.now += 60
+                told = self.say("now go to the next one", "Clicking Next")
+            self.assertIn(goal, told)
+        self.now += 5000
+        self.say("Go through every photo and mark the blurred ones", "Clicking Photo")
         for _ in range(30):  # steps that need no planner
             self.now += 100
             self.planner.task.step("Scrolling down")
@@ -519,12 +531,22 @@ class Memory(unittest.TestCase):
         for words, *steps in (("Type my password hunter2", "Typing my password hunter2"), ("Enter the password swordfish and go on", "Typing swordfish"),
                               ("put my wifi password hunter2 in the note", "Typing hunter2"), ("My password is swordfish, log in", "Clicking Log in"),
                               ("What is the wifi password on this page?", "Said: It is hunter2."), ("What does this page say?", "Said: The password is hunter2."),
+                              ("log in with password swordfish", "Clicking Log in"), ("the passcode swordfish opens it", "Clicking Open"),
+                              ("my password's swordfish, log in", "Clicking Log in"), ("change my password from swordfish to hunter2", "Clicking Save"),
+                              ("unlock it with hunter2, that's my password", "Clicking Unlock"), ("use swordfish as the password", "Clicking Log in"),
+                              ("התחבר עם הסיסמה swordfish", "Clicking Log in"), ("type my password correct horse swordfish", "Typing correct horse swordfish"),
                               ("the pin 1234 opens it", "Clicking Open"), ("הסיסמה שלי היא hunter2", "Clicking Log in")):
             self.say(words, *steps)
             told = self.say("scroll the news page")
             self.assertIn("They asked", told)
             for secret in ("hunter2", "swordfish", "1234"):
                 self.assertNotIn(secret, told, words)
+            self.now += 5000
+
+    def test_why_it_stopped_does_not_quote_a_password(self):
+        for words, kept in (("Type my password", False), ("Write the letter", True)):
+            self.planner.task.ask(Talk(), words, 'The text is typed up to "hunter2 and".')
+            self.assertEqual("hunter2" in self.planner.task.before(Talk()), kept)
             self.now += 5000
 
     def test_a_request_about_passwords_keeps_its_goal(self):

@@ -1171,18 +1171,20 @@ def describe(look, desk, limit=140, query="", cursor=None, *, watching=False):
     ])
 
 
-# A password that was said, not only named: "my password is X", "password X1", "type my password X", "pin 1234".
-SPOKEN = re.compile(
-    rf"(?P<named>(?:{SECRET.pattern})\w*)(?:(?P<is>\s*(?:\b(?:is|was|to|as)\b|[:=]))\s*(?P<rest>\S.*)|(?P<between>(?:\W+\w+){{0,2}}?\W+)(?=\S{{3}})\S*\d\S*)", re.IGNORECASE | re.DOTALL)
-TYPED = re.compile(
-    rf"(?P<named>\b(?:type|enter|put|write|fill in|use)\b.*?(?:{SECRET.pattern})\W+)(?!(?:in|into|on|at|for|from|to|and|here|there|again|fields?|box|settings?|managers?|page|dialog)\b)\S+",
-    re.IGNORECASE | re.DOTALL)
+# "Pin these tabs" and "the password settings" name no password that could have been said.
+PASSWORD = re.compile(
+    r"(?!\bpin\b)(?:" + SECRET.pattern + r")\w*(?!\W+(?:settings?|managers?|fields?|box|page|dialog|app)\b)"
+    r"|\b(?:my|the|a|your|our|his|her|their|this|sim|card|bank)\s+pin\b(?!\W+(?:settings?|fields?|box|page|dialog|board)\b)|\bpin\b(?=\W*(?:code|number|is\b|\d{3}))", re.IGNORECASE)
+SAID_BEFORE = re.compile(r"(?=\S{3})\S*\d\S*|(?:\b(?:is|as|for|be)|['’]s)(?:\s+\w+)?\s*$", re.IGNORECASE)
 
 
 def unspoken(text):
-    """The request without the password that was said in it."""
-    text = SPOKEN.sub(lambda m: m["named"] + (m["is"] or m["between"]) + ("" if not m["is"] else " ") + "…", text)
-    return TYPED.sub(lambda m: m["named"] + "…", text)
+    """The request up to where it names a password. The words after it, or even before it, can be the password itself."""
+    text = text[:1000]
+    if not (named := PASSWORD.search(text)):
+        return text
+    before = text[:named.start()]
+    return "something with a password" if SAID_BEFORE.search(before) else f"{before}{named[0]} …"
 
 
 def clock():
@@ -1222,11 +1224,14 @@ class Task:
 
     def ask(self, talk, text, how=""):
         now = self.touch()
-        self.asks[talk] = talk.asked or now, short(unspoken(text), 160), short(how, 120)
+        told = unspoken(text)
+        # Why it ended can quote what was typed.
+        self.asks[talk] = talk.asked or now, short(told, 160), short(how, 120) if told == text[:1000] else ""
         if len(self.asks) > self.ASKS:
-            # The first one is often the goal, and "next one" says less about it than a whole request.
-            old = sorted(self.asks, key=lambda t: self.asks[t][0])[1:-2]
-            del self.asks[min(old, key=lambda t: len(self.asks[t][1].split()))]
+            # The first one is often the goal, and "next one" says less about it than a whole request, all the more the second time.
+            old = sorted(self.asks, key=lambda t: self.asks[t][0])
+            words = [norm(self.asks[t][1]) for t in old]
+            del self.asks[min(old[1:-2], key=lambda t: (words.count(norm(self.asks[t][1])) == 1, len(self.asks[t][1].split())))]
 
     def before(self, talk):
         """The task as it stood when this request came."""
