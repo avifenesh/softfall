@@ -486,15 +486,20 @@ class Hands:
     def open(self, app):
         if not self.send("open", app=app):
             raise Trouble("I couldn’t open that.")
-        end = time.monotonic() + 8
+        if not self.wait_for_focus(lambda win: self.desk_app(win) == app, 8):
+            raise Trouble("That app hasn’t opened a window yet.")
+
+    def wait_for_focus(self, matches, timeout=None):
+        """Wait for a foreground event without reading the previous application's tree."""
+        end = time.monotonic() + (COMES if timeout is None else timeout)
         with self.changed:
             while time.monotonic() < end:
                 self.alive()
                 focus = self.desk["focus"]
-                if focus and self.desk_app(focus) == app:
-                    return
+                if focus and matches(focus):
+                    return True
                 self.changed.wait(0.1)
-        raise Trouble("That app hasn’t opened a window yet.")
+        return False
 
     def desk_app(self, win):
         return self.apps.get(norm(win.get("app") or ""))

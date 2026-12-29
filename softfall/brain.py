@@ -887,6 +887,7 @@ class Brain:
         self.mine.in_undo = from_undo
         self.hands.after = None
         self.hands.observing = None if from_undo else (kind, what, meta.get("canvas", False))
+        check_result = not from_undo and kind in ("click", "menu", "key", "type", "scroll", "drag", "url")
         try:
             if guarded:
                 talk.dispatched.add(guarded)
@@ -901,7 +902,7 @@ class Brain:
         except Trouble as err:
             self.fresh.clear()
             talk.outcome = Observation(self.hands.look_now, "failed", str(err))
-            if not from_undo and kind in ("click", "key", "scroll", "drag", "menu", "type"):
+            if check_result:
                 # A timeout may come after more input landed. Resume only
                 # when we stopped between two pieces before sending the next.
                 if kind == "type" and self.hands.there and isinstance(err, TypingInterrupted):
@@ -926,7 +927,7 @@ class Brain:
         if kind in ("scroll", "url", "open", "window"):
             self.clear(only_placed=True)
         result = None
-        if not from_undo and kind in ("click", "menu", "key", "type", "scroll", "drag"):
+        if check_result:
             try:
                 result = self.observe(look, kind, what, meta, talk, bool(need))
             except Trouble as err:
@@ -982,13 +983,22 @@ class Brain:
     def observe(self, before, kind, what, meta, talk, risky):
         """Read back once. Give a slow app a second chance to update, without repeating the input."""
         inline, self.hands.after = self.hands.after, None
+        if kind == "url" and not self.hands.wait_for_focus(lambda win: BROWSER.search(win.get("app") or "")):
+            return Observation(before, "unverified", "I couldn’t confirm the browser opened.")
         if inline and (inline.win != self.hands.desk["focus"] or self.touched > before.at):
             inline = None
+        waiting_for_tab = False
         for retry in (False, True):
-            if retry:
+            if waiting_for_tab:
+                # An already focused browser may still show its previous tab.
+                # Wait for the title change instead of scanning that page again.
+                self.hands.wait_for_focus(lambda win: (win.get("id"), win.get("title")) != (before.win.get("id"), before.win.get("title")))
+            elif retry:
                 self.hands.pause(0.12)
             elif not inline and kind in ("click", "menu", "scroll"):
                 self.hands.pause(0.06)
+            if kind == "url" and not BROWSER.search((self.hands.desk["focus"] or {}).get("app") or ""):
+                return Observation(before, "unverified", "The browser is no longer in front.")
             self.fresh.clear()
             after = self.see(talk, inline=None if retry else inline)
             status, detail = assess(before, after, self.hands.desk, kind, what, meta, talk.text)
@@ -1001,8 +1011,9 @@ class Brain:
             can_replan = not risky and kind == "click" and not saving(kind, what)
             result = Observation(after, status, detail, can_replan)
             if (not result.problem or status == "failed" and kind in ("key", "click") and not can_replan
-                    or another(before.win, self.hands.desk) or self.touched > before.at):
+                    or (kind != "url" and another(before.win, self.hands.desk)) or self.touched > before.at):
                 break
+            waiting_for_tab = kind == "url" and before.win and after.win == before.win and status == "unverified"
         return result
 
     def focused(self):

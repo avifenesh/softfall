@@ -266,6 +266,81 @@ class Feedback(unittest.TestCase):
         with mock.patch.object(time, "monotonic", side_effect=[0.0, 0.0, 10.0]), self.assertRaises(Trouble):
             self.h.open("music.app")
 
+    def test_link_dispatch_does_not_let_dictation_land_in_the_old_editor(self):
+        self.h.url = lambda _: self.h.actions.append("url")
+        self.talk.update("Go to example.org then type zulu", True)
+        with mock.patch.object(hands, "COMES", 0), self.assertRaisesRegex(Trouble, "browser"):
+            self.b.finish(self.talk, Intent())
+        self.assertEqual(self.h.actions, ["url"])
+        self.assertEqual(self.h.reads, 1)  # no polling the old editor
+
+    def browser(self, address, *, title="Inbox", focused=False):
+        win = dict(WIN, id=19, app="Firefox", title=title)
+        previous = dict(win, title="Old tab")
+        self.h.set_desk({"focus": previous, "windows": [WIN, previous]})
+
+        def launch(_):
+            self.h.actions.append("url")
+            self.h.set_desk({"focus": win, "windows": [WIN, win]})
+
+        def read(win, words=False):
+            self.h.reads += 1
+            bar = node(8, "entry", "Address", "editable", text={"content": address()})
+            typing = {"address_bar": 8, "target": 2, "focused": 8 if focused else 2}
+            return hands.Look(win, win["id"], str(self.h.reads), [bar, *self.h.form()], typing)
+
+        self.h.read, self.h.url = read, launch
+
+    def test_browser_must_show_the_requested_address_before_the_planner_can_continue(self):
+        self.browser(lambda: "example.org.invalid/inbox")
+        self.h.value = "example.org/inbox"
+        self.run_plan("Open the inbox and save", [{"do": "url", "url": "https://example.org/inbox"}],
+                      [{"do": "click", "n": 4}, {"do": "done"}])
+        self.assertEqual(self.h.actions, ["url"])
+        self.assertEqual(self.talk.did[-1]["status"], "unverified")
+        self.assertEqual(len(self.asks), 1)
+
+    def test_wait_for_the_new_address_without_reopening_or_reading_it_again(self):
+        self.browser(lambda: "Example.org/inbox" if self.h.reads >= 3 else "example.org/drafts")
+        self.run_plan("Open the inbox", [{"do": "url", "url": "https://example.org/inbox"}])
+        self.assertEqual(self.h.actions, ["url"])
+        self.assertEqual(self.talk.did[-1]["status"], "ok")
+        self.assertIn("address", self.talk.did[-1]["observed_diff"])
+        self.assertEqual(self.h.reads, 3)
+
+    def test_existing_browser_waits_for_the_tab_event_instead_of_polling_the_old_page(self):
+        self.browser(lambda: "example.org" if self.h.desk["focus"]["title"] == "Inbox" else "example.org/drafts")
+        arrive = self.h.url
+        self.h.url = lambda _: None
+        with mock.patch.object(self.h.changed, "wait", side_effect=arrive):
+            self.run_plan("Open the inbox", [{"do": "url", "url": "https://example.org/"}])
+        self.assertEqual(self.talk.did[-1]["status"], "ok")
+        self.assertEqual(self.h.actions, ["url"])
+        self.assertEqual(self.h.reads, 3)
+
+    def test_loading_error_beats_a_matching_address(self):
+        self.browser(lambda: "https://example.org/", title="Problem loading page")
+        self.b.request(38, "Go to example.org")
+        self.b.jobs.put((None, None, None))
+        self.b.work()
+        reply = [e["text"] for e in self.events if e["t"] == "answer"][-1]
+        self.assertNotIn("Finished.", reply)
+        self.assertIn("error", reply)
+        self.assertEqual(self.h.actions, ["url"])
+
+    def test_an_address_still_being_edited_is_not_a_loaded_page(self):
+        self.browser(lambda: "example.org", focused=True)
+        self.run_plan("Open the inbox", [{"do": "url", "url": "https://example.org"}])
+        self.assertEqual(self.talk.did[-1]["status"], "unverified")
+
+    def test_matching_address_with_a_browser_error_heading_stops_the_following_edit(self):
+        self.browser(lambda: "https://example.org/", title="example.org")
+        self.h.form = lambda: [node(5, "heading", "This site can’t be reached")]
+        self.run_plan("Open the inbox", [{"do": "url", "url": "https://example.org"}],
+                      [{"do": "type", "text": "apricot"}])
+        self.assertEqual(self.talk.did[0]["status"], "failed")
+        self.assertEqual(self.h.actions, ["url"])
+
     def test_close_reports_ignored_shortcut_without_repeating(self):
         self.b.confirm = lambda *_: None
         self.talk.update("Close this window", True)

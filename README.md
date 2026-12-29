@@ -40,7 +40,7 @@ Recorded at real speed on the test desktop, with Claude Code as the model and a 
 
 - **It starts early.** "Put the word banana in the window, and after that save it" is already typing at "after that".
 - **It uses what it can already see.** If the window lists the buttons you asked about, Softfall can answer without a picture. For a question about color it asks for a picture up front, if enabled.
-- **It checks what changed.** If the text you asked for never reaches the field, Softfall stops before sending. If the app gives no sign it saved, Softfall tells you. Your mouse and keyboard stay yours. Touch them and it waits.
+- **It checks what changed.** If the text you asked for never reaches the field, Softfall stops before sending. When you open a link and ask it to type, it checks the address bar first. If the app gives no sign it saved, Softfall tells you. Your mouse and keyboard stay yours. Touch them and it waits.
 - **Your voice stays home** unless you choose otherwise. The microphone is off while the orb is closed.
 - **It knows when it is not meant.** It can learn your voice and ignore everybody else, and it drops most talk that is not a request.
 - **It asks first.** Closing, deleting and buying need your yes, or your own safe word.
