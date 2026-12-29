@@ -557,6 +557,7 @@ class Hands:
         self.pause(0.2 * self.pace)
         self.check_target(look)
         self.shell.send(t="glide", ms=450, x=x2, y=y2, w=0, h=0)
+        self.check_target(look)
         self.deliver("drag", x=x, y=y, x2=x2, y2=y2)
         self.pause(0.6)
 

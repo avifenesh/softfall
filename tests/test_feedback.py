@@ -367,6 +367,84 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.h.checked)
         self.assertEqual(self.talk.did[0]["status"], "ok")
 
+    def test_direction_matters_even_when_the_label_is_not_the_whole_request(self):
+        for request, state in (("Enable wrapping", True), ("Turn off word wrap", False),
+                               ("Please disable wrapping in this document", False)):
+            with self.subTest(request=request):
+                self.setUp()
+                self.h.checked = state
+                self.h.toggle = lambda: setattr(self.h, "checked", not state)
+                self.run_plan(request, [{"do": "click", "n": 1}, {"do": "done"}])
+                self.assertEqual(self.h.actions, [])
+                self.assertEqual(self.talk.did[0]["status"], "ok")
+                self.assertIs(self.h.checked, state)
+
+    def test_different_directions_in_the_same_request_stay_with_the_right_controls(self):
+        self.h.page = lambda: [node(1, "check box", "Wrap", "checked"), node(2, "switch", "Sync")]
+        self.run_plan("Enable Wrap and disable Sync", [{"do": "click", "n": 1}, {"do": "click", "n": 2}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [])
+        self.assertEqual([e["status"] for e in self.talk.did], ["ok", "ok"])
+
+    def test_already_selected_radio_does_not_require_a_change(self):
+        self.h.page = lambda: [node(1, "radio button", "Blue", "checked")]
+        self.run_plan("Choose Blue", [{"do": "click", "n": 1}, {"do": "done"}])
+        self.assertEqual(self.h.actions, [])
+        self.assertEqual(self.talk.did[0]["status"], "ok")
+
+    def test_opposite_result_is_not_success_even_if_state_changed(self):
+        old, new = self.h.form()[0], self.h.form()[0]
+        old["states"].append("checked")
+        before = hands.Look(WIN, nodes=[old])
+        after = hands.Look(WIN, nodes=[new])
+        status, _ = brain.assess(before, after, self.h.desk, "click", "Wrap", {"node": old}, "Enable wrapping")
+        self.assertEqual(status, "failed")
+
+    def test_verification_can_follow_a_renamed_or_moved_toggle(self):
+        for before, after in (
+            (node(1, "switch", "Mute", object_ref="sound"), node(7, "switch", "Unmute", "checked", object_ref="sound")),
+            (node(1, "check box", "Wrap", bounds={"x": 1, "y": 1}), node(7, "check box", "Wrap", "checked", bounds={"x": 15, "y": 1})),
+        ):
+            with self.subTest(label=before["name"]):
+                self.setUp()
+                self.h.page = lambda: [after if self.h.actions else before]
+                self.run_plan("Toggle " + before["name"], [{"do": "click", "n": 1}, {"do": "done"}])
+                self.assertEqual(self.talk.did[0]["status"], "ok")
+                self.assertEqual(len(self.asks), 1)
+
+    def test_disappearing_menu_replans_without_claiming_the_setting_changed(self):
+        self.h.page = lambda: self.h.form() if self.h.actions else [node(1, "check menu item", "Grid")]
+        self.run_plan("Show grid", [{"do": "click", "n": 1}, {"do": "key", "keys": "enter"}])
+        self.assertEqual(self.talk.did[0]["status"], "changed")
+        self.assertEqual(self.h.actions, ["Grid"])
+        self.assertIn("menu", self.asks[1][0].lower())
+
+    def test_a_missed_button_that_focuses_an_entry_must_replan(self):
+        self.h.page = lambda: [node(1, "button", "Next"),
+                               node(2, "entry", "Other", "editable", *(["focused"] if self.h.actions else []))]
+        self.run_plan("Click Next then type apricot", [{"do": "click", "n": 1}, {"do": "type", "text": "apricot"}])
+        self.assertEqual(self.h.actions, ["Next"])
+        self.assertEqual(self.talk.did[0]["status"], "changed")
+        self.assertEqual(len(self.asks), 2)
+
+    def test_save_shortcut_without_english_save_verb_still_requires_confirmation(self):
+        self.run_plan("שמור את הטיוטה", [{"do": "key", "keys": "cmd+s"}, {"do": "click", "n": 3}])
+        self.assertEqual(self.h.actions, ["key"])
+        self.assertEqual(self.talk.did[0]["status"], "unverified")
+
+    def test_window_change_on_destination_glide_stops_drag(self):
+        view = self.h.read(WIN)
+        self.h.picture(view)
+        self.h.send = lambda kind, **kwargs: self.h.actions.append(kind) or True
+
+        def move(**msg):
+            if msg["t"] == "glide" and msg["x"] == 30:
+                self.h.desk["focus"] = dict(WIN, title="Another tab")
+
+        self.h.shell.send = move
+        with self.assertRaises(Trouble):
+            self.h.drag(view, (10, 10), (30, 40))
+        self.assertEqual(self.h.actions, [])
+
     def test_repeated_words_and_explicit_selection_verify_the_expected_edit(self):
         self.h.value = "banana"
         self.h.type = lambda text, *_: setattr(self.h, "value", "ban" + text + "ana")

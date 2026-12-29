@@ -218,20 +218,50 @@ def saving(kind, what):
 
 
 CHECKABLE = {"switch", "check box", "check menu item", "toggle button", "radio button"}
+SETTING_CLAUSE = re.compile(r"(?:[,.;]|\b(?:and|then)\b)\s*(?=(?:enable|check|disable|uncheck|choose|select|turn|switch|set)\b)", re.I)
+
+
+def requested_state(node, request):
+    """Use the same direction before and after a click. 'Toggle' has none."""
+    name = norm(label(node))
+    directions = set()
+    for clause in SETTING_CLAUSE.split(request):
+        words = re.sub(rf"^{FILLER}", "", norm(clause))
+        if match := re.match(r"^(enable|check|disable|uncheck|choose|select|turn on|turn off|switch on|switch off) (.+)", words):
+            verb, target = match.groups()
+            on = verb not in ("disable", "uncheck", "turn off", "switch off")
+        elif match := re.fullmatch(r"(?:turn|set|switch) (.+?) (on|off)", words):
+            target, state = match.groups()
+            on = state == "on"
+        else:
+            continue
+        # A label can be part of a longer request, e.g. Wrap in "enable wrapping".
+        if target in ("it", "this", "that") or name and re.search(rf"\b{re.escape(name)}(?:\b|{re.escape(name[-1])}?ing\b)", target):
+            directions.add(on)
+    if len(directions) == 1:
+        return directions.pop()
+    return True if node.get("role") == "radio button" else None
 
 
 def already_set(node, request):
-    """A request for a specific state is different from 'toggle'."""
-    if not node or node.get("role") not in CHECKABLE or not (name := norm(label(node))):
+    if not node or node.get("role") not in CHECKABLE:
         return False
     checked = "checked" in (node.get("states") or ())
-    for clause in split(request):
-        words = re.sub(rf"^{FILLER}", "", norm(clause))
-        verb, state = ("enable|check", "on") if checked else ("disable|uncheck", "off")
-        target = rf"(?:the )?{re.escape(name)}"
-        if re.fullmatch(rf"(?:(?:{verb}|turn {state}) {target}|turn {target} {state})", words):
-            return True
-    return False
+    return requested_state(node, request) == checked
+
+
+def checked_control(node, before, after):
+    """Allow a changed label or position for readback only, never to dispatch another input."""
+    ref, name = node.get("object_ref"), node.get("name")
+    if not (ref or name):
+        return None
+
+    def candidates(look):
+        return [n for n in look.nodes if n.get("role") == node["role"]
+                and n.get("object_ref") == ref and (ref or n.get("name") == name)]
+
+    matches = candidates(after)
+    return matches[0] if len(matches) == 1 and len(candidates(before)) == 1 else None
 
 
 def inserted(node, original, value, text):
@@ -280,7 +310,7 @@ def assess(before, after, desk, kind, what, meta, request):
             return "failed", "The app reported an error after that action."
         if here and saving(kind, what) and status.intersection(("saved", "all changes saved", "changes saved", "file saved", "saved successfully")):
             return "ok", "app confirmed save"
-        if saving(kind, what) and (kind == "click" or re.search(r"\bsave\b", request, re.I)):
+        if saving(kind, what):
             return "unverified", "I couldn’t confirm the save."
     if kind == "type":
         original, value = field_text(before, node), field_text(after, current)
@@ -315,10 +345,18 @@ def assess(before, after, desk, kind, what, meta, request):
         role = node.get("role")
         states = (current or {}).get("states") or ()
         if role in CHECKABLE:
+            if not current and here:
+                current = checked_control(node, before, after)
             if not current:
+                if here and role == "check menu item" and not any(n.get("role") == role for n in after.nodes):
+                    return "changed", "menu closed, checked state unknown"
                 return "unverified", "I couldn’t find the control to check its state."
-            checked = "checked" in states
-            if checked != ("checked" in (node.get("states") or ())):
+            checked = "checked" in (current.get("states") or ())
+            wanted = requested_state(node, request)
+            changed = checked != ("checked" in (node.get("states") or ()))
+            if wanted is not None and checked != wanted and changed:
+                return "failed", "The control changed to the opposite state."
+            if checked == wanted or changed:
                 return "ok", "checked" if checked else "unchecked"
             return "failed", "The control’s checked state is unchanged."
         if role in EDITABLE or "editable" in (node.get("states") or ()):
@@ -327,10 +365,6 @@ def assess(before, after, desk, kind, what, meta, request):
             return "unverified", "I couldn’t confirm focus in that field."
     diff = diff_looks(snapshot_summary(before), after)
     if diff != "no visible change" and new:
-        if kind == "click" and here and diff.startswith("focus -> ") and any(
-            "focused" in n.get("states", ()) and "editable" in n.get("states", ()) for n in after.nodes
-        ):
-            return "ok", "field focused"
         return "changed", diff
     if kind in ("click", "menu", "drag"):
         return "unverified", "I couldn’t see a change after that action."

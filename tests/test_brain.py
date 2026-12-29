@@ -1696,7 +1696,11 @@ class World:
     def __init__(self, new, seconds=None, pieces=None, step=None):
         self.new, self.seconds, self.pieces, self.step = new, seconds, pieces, step
         self.windows, self.front, self.typed, self.said, self.slow = [LETTER], LETTER, [], [], False
+        self.saved = False
         self.tell = lambda: None
+
+    def notices(self):
+        return [{"index": 9, "role": "status", "name": "Saved", "states": ["showing"]}] if self.saved else []
 
     def opens(self):
         if self.new not in self.windows:
@@ -1732,6 +1736,8 @@ class OnGnome(hands.Hands):
         if t == "type":
             self.shell.world.text(args["text"])
         elif t == "key":
+            if args["keys"][-1] == "s" and "Control_L" in args["keys"]:
+                self.shell.world.saved = True
             self.shell.world.text("\n") if args["keys"][-1] == "Return" else self.shell.world.did("key")
         elif t == "click":
             self.message_focused = True
@@ -1743,7 +1749,8 @@ class OnGnome(hands.Hands):
 
     def read(self, win, words=False):
         states = ["showing", "editable"] + (["focused"] if self.message_focused else [])
-        return Look(win, win["id"], None, [{"index": 7, "role": "text box", "name": "Message", "states": states}, {"index": 8, "role": "button", "name": "Reply"}])
+        return Look(win, win["id"], None, [{"index": 7, "role": "text box", "name": "Message", "states": states},
+                                           {"index": 8, "role": "button", "name": "Reply"}, *self.shell.world.notices()])
 
     def place(self, node, look):
         return {"x": 10, "y": 10, "w": 50, "h": 20}
@@ -1775,7 +1782,7 @@ class OnMac(mac.Hands):
             return {"windows": [{"window_id": w["id"], "title": w["title"], "app": w["app"], "pid": w["pid"], "focused": w is front, "bounds": {"x": w["x"], "y": w["y"], "width": w["w"], "height": w["h"]}} for w in seen]}
         if name == "get_app_state":
             node = {"index": 7, "role": "text box", "name": "Message", "states": ["showing", "editable", "focused"], "bounds": {"x": 10, "y": 10, "width": 50, "height": 20}}
-            return {"snapshot_id": "1", "accessibility_tree": [node], "typing": {"target": 7, "focused": 7}}
+            return {"snapshot_id": "1", "accessibility_tree": [node, *world.notices()], "typing": {"target": 7, "focused": 7}}
         if args.get("text") == "":
             return {"ok": True}
         if "window_id" in args and args["window_id"] != world.front["id"] or world.slow and name == "type_text" and len(world.typed) == 2:
@@ -1784,6 +1791,8 @@ class OnMac(mac.Hands):
         if name == "type_text":
             world.text(args["text"])
         elif name == "press_key":
+            if args["key"] == "ctrl+s":
+                world.saved = True
             world.did("key")
         elif name == "click":
             world.did("click")
@@ -1873,11 +1882,14 @@ class Opening(unittest.TestCase):
                     world.opens()
                     return self.type("my private note")
 
+                # The field confirms its own focus. A button that moves focus
+                # needs a new look before the planner can ask to type.
+                replies = [[click], [note]] if "Reply" in click else [[click, note]]
                 with mock.patch.object(hands, "COMES", 0.3):
-                    asked = self.run_in(OnGnome, world, [click, note])
-                self.assertIs(world.front, SLACK)  # the first action was verified and the late window actually appeared
-                self.assertEqual((world.typed, len(asked)), ([], 2), (click, gap))
-                self.assertIn("This was for “Notes”", asked[1])
+                    asked = self.run_in(OnGnome, world, *replies)
+                self.assertIs(world.front, SLACK)
+                self.assertEqual((world.typed, len(asked)), ([], len(replies) + 1), (click, gap))
+                self.assertIn("This was for “Notes”", asked[-1])
 
 
 if __name__ == "__main__":
