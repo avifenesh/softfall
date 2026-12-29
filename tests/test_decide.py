@@ -271,13 +271,13 @@ class Speech(unittest.TestCase):
         talk.update("My sister is getting divorced.", True)
         planner.steps = lambda *_: None
         planner.run(talk, str, None)
-        self.assertEqual((planner.asks, fresh), ([], []))
+        self.assertEqual((planner.task.asks, fresh), ({}, []))
         planner.steps = lambda *_: planner.__dict__.update(asked=True)
         planner.run(talk, str, None)
-        self.assertEqual((planner.asks, fresh), ([], [1]))  # the planner left it alone
+        self.assertEqual((planner.task.asks, fresh), ({}, [1]))  # the planner left it alone
         planner.steps = lambda *_: planner.__dict__.update(asked=True, took=True)
         planner.run(talk, str, None)
-        self.assertEqual((len(planner.asks), fresh), (1, [1, 1]))
+        self.assertEqual((len(planner.task.asks), fresh), (1, [1, 1]))
 
     def plan(self, text, final, words, doubt=True, then=None, direct=False):
         """How often the planner and the deciding model are asked."""

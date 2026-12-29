@@ -981,7 +981,7 @@ class Brain:
             # Whatever else was asked for was meant for the other window too.
             self.turn += 1
             self.events.put({"t": "left", "talk": talk})
-            self.steps.append((time.monotonic(), "Typing that stopped in the middle" if from_undo else f"Typing that stopped in the middle: {what}", where))
+            self.did("Typing that stopped in the middle" if from_undo else f"Typing that stopped in the middle: {what}", where)
             self.say(str(err))
             raise Stopped(str(err)) from None
         except Trouble as err:
@@ -1039,14 +1039,14 @@ class Brain:
             if result.problem:
                 self.typed = False
                 if line:
-                    self.steps.append((time.monotonic(), f"{line} ({result.status})", where))
+                    self.did(f"{line} ({result.status})", where)
                 if need or result.status == "unverified" and kind == "type":
                     # Never undo an earlier action across a potentially irreversible input.
                     self.undo.record_irreversible(line or "unverified edit", reason=result.detail, window=focus)
                 return result
         if kind in ("window", "open"):
             talk.destination = None
-        self.steps.append((time.monotonic(), "Undid previous action" if from_undo else (line or f"Typing {what}"), where))
+        self.did("Undid previous action" if from_undo else (line or f"Typing {what}"), where)
         if not from_undo and hasattr(self, "undo"):
             if need in ("ask", "wait"):
                 irrev_what = "typing into the terminal" if kind == "type" else (line or what)
@@ -1161,6 +1161,12 @@ class Brain:
         if self.typed and any(n.get("role") in EDITABLE or "editable" in n.get("states", []) for n in nodes):
             return None  # they are in an editable text field that was just typed in
         return next((n for n in nodes if n.get("role") in CLICKABLE and n.get("role") not in EDITABLE and "editable" not in n.get("states", [])), None)
+
+    def did(self, what, where):
+        """A step was taken. What a watch or another agent wanted is no part of the person's task."""
+        self.steps.append((time.monotonic(), what, where))
+        if self.mine.talk.own:
+            self.planner.task.step(what, where)
 
     def engage(self):
         """It just did or answered something, so the next words of this person are likely for it too."""
@@ -1459,6 +1465,7 @@ class Brain:
                 if self.offer_fields(self.mine.talk, look, text):
                     return
                 talk = Talk()
+                talk.own, talk.who = self.mine.talk.own, self.mine.talk.who
                 talk.update(f"Type {json.dumps(text, ensure_ascii=False)}", True)
                 self.think(talk, str)
                 return

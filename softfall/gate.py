@@ -26,8 +26,13 @@ COMPOSE = re.compile(
 OWN = re.compile(
     r"(?:(?:please|ok|okay|now|and|then|can you|could you)[\s,]+)*(?:mute yourself|mute the mic|what can (?:you do|i (?:say|ask))|"
     r"show me what you can do|clear (?:the|all|your|those|that)|remember that (?:i|my)\b|forget (?:that (?:i|my)|what you)|"
-    r"wh(?:at|ere) (?:were|was|are|did) (?:we|i|you) (?:just )?(?:doing|working on|in the middle of|stop|leave off|left off|up to)|where were we|"
     r"watch (?:this|that|the \w+) (?:and|until|for)|(?:tell|let) me (?:know )?when|draw (?:a|an|the|me|around)|(?:circle|highlight) (?:the|that|this|it))\b",
+    re.IGNORECASE,
+)
+# About the task they were in, but people also ask each other, so by itself it only counts as perhaps.
+TASK = re.compile(
+    r"(?:(?:so|ok|okay|wait|now|and)[\s,]+)*(?:what were (?:we|you) (?:just )?(?:doing|working on|in the middle of)|where were we|where did (?:we|you|i) (?:stop|leave off|get to))"
+    r"(?: again| before| just now)?[\s?.!]*$",
     re.IGNORECASE,
 )
 
@@ -550,5 +555,7 @@ def for_me(text, attention, engaged, *, over=None, world=None, context=None):
     stripped = text.strip()
     if COMPOSE.match(stripped) or OWN.match(stripped) or _OWN_MULTI.match(stripped):
         return 2
+    if TASK.match(stripped):
+        return 2 if engaged else 1
     p = chance(text, over=over, world=world, context=context)
     return 2 if p > (0.3 if engaged else 0.5) else 1 if p > 0.15 else 0

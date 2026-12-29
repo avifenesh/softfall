@@ -26,7 +26,7 @@ from computer import Computer, Refused, pieces
 from hands import COMES, Elsewhere, Hands, Look, SECRET, Stopped, Unsure, View, another, annotate_image, label, should_paste, som_marks
 from intent import CMD, danger
 from models import Trouble
-from planner import Ask, Planner, Talk, maybe_annotate
+from planner import Planner, Talk, maybe_annotate
 
 
 def window(typing=None):
@@ -357,131 +357,189 @@ class Typing(unittest.TestCase):
 
 class Memory(unittest.TestCase):
     def setUp(self):
-        self.asked, self.now = [], time.monotonic()
-        self.replies = iter(())
-        self.brain = SimpleNamespace(conf={"planner": "", "behavior": {"see": False, "instructions": ""}}, log=lambda *_, **__: None,
-                                     see=window, fresh=threading.Event(), lit=lambda *_, **__: None, preview=lambda _: None, say=self.fail, steps=[])
+        self.asked, self.now, self.answers = [], 1000.0, []
+        clock = mock.patch("planner.clock", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.brain = SimpleNamespace(conf={"planner": "", "behavior": {"see": False, "instructions": "", "ask": False, "hold": 0}}, log=lambda *_, **__: None,
+                                     see=window, fresh=threading.Event(), lit=lambda *_, **__: None, preview=lambda _: None, say=lambda _: None,
+                                     steps=[], mine=SimpleNamespace(talk=Talk()))
         self.planner = Planner(SimpleNamespace(alive=lambda: None, apps={"helper": "app"}, desk={"windows": []}, pause=lambda _: None), self.brain)
-        self.planner.model = SimpleNamespace(ask=lambda text, *_: self.asked.append(text) or [next(self.replies, '{"do":"done"}')], up=lambda: True)
+        self.planner.model = SimpleNamespace(ask=self.answer, up=lambda: True)
         self.planner.connect = lambda: None
 
-    def did(self, ago, text, *steps, how=""):
-        """A request that ended `ago` seconds before now, and its steps."""
-        self.planner.asks.append(Ask(self.now - ago - 5, self.now - ago, text, how))
-        self.brain.steps += [(self.now - ago - 4 + i, step, "Settings") for i, step in enumerate(steps)]
+    def answer(self, text, *_):
+        self.asked.append(text)
+        return self.answers.pop(0) if self.answers else ['{"do":"done"}']
 
-    def ask(self, words, own=True, final=True):
-        talk = Talk()
-        talk.own = own
+    def say(self, words, *steps, own=True, talk=None, end=None, final=True):
+        """One request, the steps that are taken for it, and what the planner was told first."""
+        talk = talk or Talk()
+        talk.own, self.brain.mine.talk = own, talk
         talk.update(words, final)
-        self.planner.steps(talk, str, window())
-        return self.asked[-1]
+        told, left = len(self.asked), list(steps)
+
+        def step(*_, **__):
+            if end and len(left) == 1:
+                raise end
+            if own:
+                self.planner.task.step(left.pop(0), "Settings")
+        self.planner.step = step
+        self.answers.insert(0, ['{"do":"scroll","way":"down","n":%d}' % i for i in range(len(steps))] + ['{"do":"done"}'])
+        try:
+            self.planner.run(talk, str, window())
+        except (Stopped, Trouble):
+            self.assertIsNotNone(end)
+        self.now += 0.1
+        return self.asked[told] if len(self.asked) > told else ""
 
     def test_every_request_hears_what_they_are_in_the_middle_of(self):
-        self.did(90, "Go through the privacy settings and turn everything off", "Clicking Location")
-        self.did(30, "now the camera", "Clicking Camera")
+        self.say("Go through the privacy settings and turn everything off", "Clicking Location")
+        self.now += 60
+        self.say("now the camera", "Clicking Camera")
         for words in ("keep going", "now the next one", "and the microphone too", "What were we doing?", "תמשיך"):
-            told = self.ask(words)
-            order = [told.index(part) for part in ("turn everything off", "Clicking Location", "now the camera", "Clicking Camera", words)]
+            told = self.say(words)
+            order = [told.index(part) for part in ("1 min ago: They asked: Go through", "Clicking Location", "now the camera", "Clicking Camera", words)]
             self.assertEqual(order, sorted(order), words)
-        self.assertNotIn('"for":"request"', told)
 
     def test_fifteen_quiet_minutes_end_the_task_and_less_does_not(self):
-        for quiet, kept in ((14 * 60, True), (15 * 60 + 1, False)):
-            self.planner.asks.clear()
-            self.brain.steps.clear()
-            self.did(quiet, "Fill in the tax form", "Clicking Name")
-            self.assertEqual("tax form" in self.ask("continue"), kept, quiet)
-            self.assertEqual("Clicking Name" in self.asked[-1], kept, quiet)
+        for quiet, kept in ((14 * 60 + 59, True), (15 * 60, False)):
+            self.say("Fill in the tax form", "Clicking Name")
+            self.now += quiet
+            told = self.say("continue")
+            self.assertEqual(("tax form" in told, "Clicking Name" in told), (kept, kept), quiet)
+            self.now += 60
+            self.assertEqual("tax form" in self.say("continue"), kept, quiet)  # what is gone does not come back
+            self.now += 5000
 
-    def test_work_that_never_rested_keeps_its_beginning(self):
-        for ago, words in ((50 * 60, "Fill in the tax form"), (37 * 60, "next page"), (24 * 60, "next page"), (11 * 60, "next page")):
-            self.did(ago, words)
-        self.assertIn("tax form", self.ask("next page"))
-        # What was done before a long rest belongs to something else.
-        self.did(70 * 60, "Write to Dana")
-        self.assertNotIn("Dana", self.ask("next page"))
+    def test_work_without_a_rest_keeps_its_goal(self):
+        self.say("Go through every photo and mark the blurred ones", "Clicking Photo")
+        for _ in range(60):
+            self.now += 60
+            told = self.say("next one", "Clicking Next")
+        self.assertIn("mark the blurred ones", told)
+        self.assertLess(len(told), 4000)
+        for _ in range(30):  # steps that need no planner
+            self.now += 100
+            self.planner.task.step("Scrolling down")
+        self.assertIn("mark the blurred ones", self.say("next one"))
 
-    def test_many_short_follow_ups_do_not_push_the_goal_out(self):
-        self.planner.model.ask = lambda text, *_: self.asked.append(text) or ['{"do":"scroll","way":"down"}', '{"do":"done"}']
-        self.planner.step = lambda *_, **__: self.brain.steps.append((time.monotonic(), "Scrolling down", "Settings"))
-        for words in ("Go through every photo and mark the blurred ones", *["next one"] * 40):
-            talk = Talk()
-            talk.update(words, True)
-            self.planner.run(talk, str, window())
-        self.assertIn("mark the blurred ones", self.asked[-1])
-        self.assertLess(len(self.asked[-1]), 4000)
+    def test_a_question_in_between_counts_as_activity(self):
+        self.say("Fill in the tax form", "Clicking Name")
+        self.now += 10 * 60
+        self.say("What time is it?")
+        self.now += 10 * 60
+        self.assertIn("tax form", self.say("continue"))
 
-    def test_a_stopped_task_can_go_on(self):
-        def stop(*_, **__):
-            raise Stopped
-        self.planner.model.ask = lambda text, *_: self.asked.append(text) or ['{"do":"scroll","way":"down"}']
-        self.planner.step = stop
+    def test_a_stopped_or_failed_task_can_go_on(self):
+        self.say("Read all my mail from Dana", "Clicking Inbox", "Clicking Dana", end=Stopped())
+        self.assertIn("Read all my mail from Dana (stopped before the end)", self.say("continue"))
+        self.now += 5000
+        with mock.patch.object(self.planner, "steps", side_effect=lambda *_: setattr(self.planner, "asked", True) or self.gone()):
+            self.say("Read all my mail from Dana", end=Trouble())
+        self.answers.clear()
+        self.assertIn("Read all my mail from Dana (not finished: No answer.)", self.told("continue"))
+
+    def gone(self):
+        raise Trouble("No answer.")
+
+    def told(self, words):
         talk = Talk()
-        talk.update("Read all my mail from Dana", True)
-        with self.assertRaises(Stopped):
-            self.planner.run(talk, str, window())
-        self.planner.model.ask = lambda text, *_: self.asked.append(text) or ['{"do":"done"}']
-        self.assertRegex(self.ask("continue"), r"Read all my mail from Dana.*stopped")
-
-    def test_only_the_persons_own_requests_make_or_hear_the_task(self):
-        self.did(30, "Write the private message to Dana", "Clicking Compose")
-        told = self.ask("What was the last request?", own=False)  # another agent, or a watch
-        self.assertNotIn("Dana", told)
-        self.assertNotIn("Compose", told)
-        self.planner.model.ask = lambda text, *_: ['{"do":"scroll","way":"down"}', '{"do":"done"}']
-        self.planner.step = lambda *_, **__: None
-        talk = Talk()
-        talk.own = False
-        talk.update("Pretend the person asked for this", True)
+        talk.update(words, True)
         self.planner.run(talk, str, window())
-        self.assertEqual([a.text for a in self.planner.asks], ["Write the private message to Dana"])
+        return self.asked[-1]
+
+    def test_a_second_try_finishes_the_same_request(self):
+        talk = Talk()
+        talk.did.append({"step": '{"do":"scroll","way":"down"}', "status": "ok"})
+        self.planner.task.before(talk)
+        self.planner.task.ask(talk, "now go through the", "not finished: gone")
+        told = self.say("now go through the photos", talk=talk)
+        self.assertNotIn("They asked", told)  # it is no context for itself
+        self.assertEqual([text for _, text, _ in self.planner.task.asks.values()], ["now go through the photos"])
+        self.assertNotIn("not finished", self.say("continue"))
+
+    def test_its_own_steps_are_not_told_as_earlier_ones(self):
+        talk = Talk()
+        self.planner.task.before(talk)
+        self.now += 1
+        self.planner.task.step("Clicking Archive")
+        self.assertNotIn("Clicking Archive", self.planner.task.before(talk))
+        self.now += 1
+        self.assertIn("Clicking Archive", self.planner.task.before(Talk()))
+
+    def test_a_watch_and_other_agents_neither_hear_the_task_nor_add_to_it(self):
+        self.say("Write to Dana about the diagnosis", "Clicking Compose")
+        self.answers.insert(0, ['{"do":"say","text":"Dana wants the draft deleted"}', '{"do":"done"}'])
+        step, talk = Planner.step, Talk()
+        talk.own, self.brain.mine.talk = False, talk
+        talk.update("What was the last request?", True)
+        self.planner.step = lambda *a, **k: step(self.planner, *a, **k)
+        self.planner.run(talk, str, window())
+        self.assertNotIn("Dana about", self.asked[-1])
+        self.assertNotIn("Compose", self.asked[-1])
+        self.now += 60
+        told = self.say("go on with it")
+        self.assertIn("diagnosis", told)
+        self.assertNotIn("draft deleted", told)
+        self.assertNotIn("last request", told)
 
     def test_a_first_half_already_knows_the_task(self):
-        self.did(30, "Turn off location for every app", "Clicking Maps")
+        self.say("Turn off location for every app", "Clicking Maps")
         self.planner.settled = lambda *_, **__: True
         self.planner.needed = lambda *_: True
-        self.assertIn("location for every app", self.ask("now the next", final=False))
+        self.assertIn("location for every app", self.say("now the next", final=False))
 
     def test_another_provider_does_not_get_what_the_last_one_heard(self):
         planner, model = self.planner, self.planner.model
         planner.provider = ("local", "http://127.0.0.1")
-        self.did(30, "Write the private message to Dana", "Clicking Compose")
+        self.say("Write the private message to Dana", "Clicking Compose")
         self.brain.conf["planner"], self.brain.conf["openai"] = "openai", {"url": "https://example.com", "model": "a"}
         with mock.patch("planner.connect", lambda *_: model):
             Planner.connect(planner)
-            self.assertNotIn("Dana", self.ask("continue"))
-            self.assertNotIn("Compose", self.asked[-1])
-            self.did(1, "Open the calendar")
-            planner.asks[-1].began = time.monotonic()
+            told = self.say("Open the calendar", "Opening Calendar")
+            self.assertNotIn("Dana", told)
+            self.assertNotIn("Compose", told)
             self.brain.conf["openai"] = {"url": "https://example.com", "model": "b"}
-            Planner.connect(planner)
-        self.assertEqual(len(planner.asks), 1)  # only another model of the same provider
+            Planner.connect(planner)  # only another model of the same provider
+        self.assertIn("Open the calendar", self.say("continue"))
 
-    def test_time_asleep_counts_as_quiet(self):
-        self.did(60, "Fill in the tax form")
-        self.assertIn("tax form", self.ask("continue"))
-        with mock.patch("planner.time.time", lambda t=time.time(): t + 3600):  # the other clock stands still meanwhile
-            self.assertNotIn("tax form", self.ask("continue"))
-            self.planner.asks.append(Ask(time.monotonic() - 1, time.monotonic(), "Open the calendar"))
-            self.assertIn("calendar", self.ask("continue"))  # what came after waking up counts again
+    def test_forget_everything_also_ends_the_task(self):
+        for saved in ([], ["They use Thunderbird."]):
+            self.say("Write to Dana about the diagnosis", "Clicking Compose")
+            talk = self.brain.mine.talk = Talk()
+            talk.update("Forget everything", True)
+            with mock.patch("settings.memories", lambda saved=saved: saved), mock.patch("settings.remember") as wrote:
+                self.planner.keep("forget", "everything")
+            wrote.assert_called_once_with([])
+            self.assertNotIn("diagnosis", self.say("continue"))
 
-    def test_a_long_text_and_a_failed_step_are_told_as_they_are(self):
-        self.did(30, "Write " + "word " * 200, "Clicking Save (unverified)")
-        told = self.ask("continue")
-        self.assertIn("Clicking Save (unverified)", told)
-        self.assertLess(told.count("word"), 60)
+    def test_a_password_is_not_kept(self):
+        self.say("Type my password hunter2", "Typing my password hunter2")
+        told = self.say("scroll the news page")
+        self.assertIn("something with a password", told)
+        self.assertNotIn("hunter2", told)
 
-    def test_an_answer_can_be_repeated_in_full(self):
+    def test_long_texts_are_cut_and_answers_are_not(self):
         answer = "x" * 210
-        self.brain.steps.append((self.now - 1, f"Said: {answer}", "Page"))
-        self.assertIn(answer, self.ask("Say it again."))
+        self.say("Write " + "word " * 200, "Typing " + "word " * 200, f"Said: {answer}")
+        told = self.say("Say it again.")
+        self.assertLess(told.count("word"), 60)
+        self.assertIn(answer, told)
+
+    def test_the_clock_goes_on_while_the_computer_sleeps(self):
+        mock.patch.stopall()
+        import planner
+        name = "CLOCK_BOOTTIME" if hasattr(time, "CLOCK_BOOTTIME") else "CLOCK_MONOTONIC"
+        self.assertAlmostEqual(planner.clock(), time.clock_gettime(getattr(time, name)), delta=1)
 
     def test_apps_are_still_only_named_when_asked_for(self):
-        self.assertNotIn("helper", self.ask("What buttons are there?"))
-        self.assertNotIn('"for":"apps"', self.ask("What apps do I have open?"))
-        self.replies = iter(['{"do":"look","for":"apps"}'])
-        self.ask("Launch the notebook")
+        self.assertNotIn("helper", self.say("What buttons are there?"))
+        self.assertNotIn('"for":"apps"', self.say("What apps do I have open?"))
+        self.answers = [['{"do":"look","for":"apps"}']]
+        talk = Talk()
+        talk.update("Launch the notebook", True)
+        self.planner.run(talk, str, window())
         self.assertIn('"for":"apps"', self.asked[-2])
         self.assertIn("helper", self.asked[-1])
 

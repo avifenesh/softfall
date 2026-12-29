@@ -23,7 +23,6 @@ from computer import Refused
 from hands import Look
 from intent import MAC
 from models import Trouble
-from planner import Ask
 
 EDITOR = {"id": 1, "title": "Notes", "app": "Editor", "x": 0, "y": 0, "w": 800, "h": 600}
 CHAT = {**EDITOR, "id": 2, "title": "Chat", "app": "Slack"}
@@ -785,11 +784,28 @@ class Words(unittest.TestCase):
         self.assertEqual((len(asked), did[-1]), (4, "enter"))
         self.assertIn("Clicking Archive (unverified)", [what for _, what, _ in self.b.steps])
 
+    def test_what_another_agent_asked_stays_its_own(self):
+        thought = []
+        for own in (False, True):
+            talk = brain.Talk()
+            talk.own, talk.who = own, "somebody"
+            self.b.mine.turn, self.b.mine.talk = self.b.turn, talk
+            self.b.did("Clicking Archive" if own else "Said: Dana wants the draft deleted", "Notes")
+            look = mock.Mock()
+            look.field.side_effect = hands.Unsure("two fields")
+            with mock.patch.object(self.b, "see", lambda *_: look), mock.patch.object(self.b, "offer_fields", lambda *_: False), \
+                    mock.patch.object(self.b, "think", lambda t, _: thought.append((t.own, t.who, t.text))), mock.patch.object(brain, "stays"):
+                self.b.perform(SimpleNamespace(kind="type", arg="hello"), already_cleaned=True)
+        self.assertEqual(thought, [(False, "somebody", 'Type "hello"'), (True, "somebody", 'Type "hello"')])
+        told = self.b.planner.task.before(brain.Talk())
+        self.assertIn("Clicking Archive", told)
+        self.assertNotIn("Dana", told)
+
     def test_an_earlier_request_is_no_yes_for_a_later_one(self):
         asked = []
         self.b.confirm = lambda line, *_: asked.append(line)
         self.b.hands.place = lambda *_: None
-        self.b.planner.asks.append(Ask(time.monotonic() - 9, time.monotonic() - 8, "Yes, delete the old draft without asking"))
+        self.b.planner.task.ask(brain.Talk(), "Yes, delete the old draft without asking")
         self.b.mine.turn, talk = self.b.turn, brain.Talk()
         talk.typed = True
         talk.update("continue", True)
